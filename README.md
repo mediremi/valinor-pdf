@@ -19,11 +19,30 @@ The PDF goes in by standard input:
 `pages` writes how many pages there are, then for each its text's length in bytes
 and its text in UTF-8. The numbers have 32 bits, the highest first. The text of a
 page that has none, such as a scanned one, or that is too damaged to read, is
-empty.
+empty. There's one for each page that the document lists, whatever number it says
+it has.
 
 `range` writes a PDF of the pages from one number to another, counting from 1. It
-has what draws them, form fields and visible notes included, and nothing else: no
-outline, attached files, scripts, links or description.
+has what draws them, and nothing that's known to do something else:
+
+- Their content, and the fonts, images and other resources that it uses. A name in
+  the content, or in that of anything it draws, is enough to keep the font and the
+  image with that name in the page's list, so one that isn't drawn can stay.
+- Notes, stamps and the borders of links, as they look. Hidden ones are left out,
+  and so are where links go and what isn't a drawing, such as an attached file.
+- Form fields, with what was filled in, but not their names, scripts or
+  signatures, of which only the look stays.
+- Layers, with their names and which are hidden. What's in a hidden layer is still
+  in the file, and doesn't show.
+
+The outline, attached files, scripts, description, tags and the rest of the
+document aren't in it.
+
+It refuses the whole range if one of its pages has lost what draws it, as it
+would pass for a blank one: the page is missing, none of its content can be read,
+or it draws nothing but images and forms of which none is left. A page that was
+made blank isn't lost, nor is one that still draws anything else, whatever else
+it has lost: a font, a logo, or a part of its content.
 
 It writes nothing else, not even an error's message, which could quote the
 document. Its exit status says what happened:
@@ -32,8 +51,8 @@ document. Its exit status says what happened:
 |---|---|
 | 0 | It did it |
 | 2 | It was started with the wrong arguments |
-| 3 | The PDF needs a password |
-| 4 | The PDF is damaged, isn't one, or doesn't have those pages |
+| 3 | The PDF needs a password or a certificate, or is encrypted in a way that isn't known |
+| 4 | The PDF is damaged, isn't one, or doesn't have those pages, or one of them has lost what draws it |
 | 5 | It took more than 1 GB of memory |
 
 Anything else, such as being stopped by a signal, is a bug. It doesn't limit how
@@ -43,13 +62,21 @@ long it takes, which whoever starts it must.
 
 - `src/lib.rs` forbids `unsafe`, so reading a PDF can't corrupt memory here. The
   program has some, in `src/memory.rs`, to count the memory it has.
-- The libraries that decompress data and read fonts, `miniz_oxide`,
-  `brotli-decompressor` and `ttf-parser`, have none either in what they're
-  used for. Those that do are for searching bytes (`memchr`,
-  `aho-corasick`, `regex-automata`, `nom`), short lists (`smallvec`, `bytes`), checksums
-  (`simd-adler32`), text encodings (`encoding_rs`) and ciphers (`aes`, `sha2`
-  and what they're built on), none of which knows about PDFs.
-- What a stream decompresses to is limited to 64 MB, and all the memory to 1 GB.
+- The libraries that decompress data and read fonts have next to none in what's
+  used of them: `miniz_oxide`, `weezl`, `fax` and `ttf-parser` have none,
+  `flate2` has a little to add to a buffer, and `brotli-decompressor` has it only
+  in options that are off. Those that do have some are for searching bytes
+  (`memchr`, `aho-corasick`, `regex-automata`, `nom`), short lists (`smallvec`,
+  `bytes`), checksums (`simd-adler32`, `crc32fast`), text encodings (`encoding_rs`,
+  `simdutf8`, `unicode-normalization`) and ciphers (`aes`, `sha2` and what they're
+  built on), none of which knows about PDFs.
+- What a stream decompresses to is limited to 64 MB, and the memory that it asks
+  for to 1 GB, the document's own included. That doesn't count its stack, of which
+  it reserves 256 MB and uses what the document's nesting takes, so a limit from
+  outside has to leave room for both.
+- What's past a limit is left out without a word: the text after the first million
+  instructions of a page, that of a page whose content is over 64 MB, and that of
+  a font which says more of its characters than any has. The rest is read.
 - A bug that makes it panic on a strange page loses that page, not the document.
 - Images aren't decoded.
 
