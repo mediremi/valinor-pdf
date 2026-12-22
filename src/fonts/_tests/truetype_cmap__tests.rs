@@ -571,6 +571,20 @@ fn test_format4_range_offset_below_the_array_maps_nothing() {
     assert_eq!(cmap.len(), 1, "code 65 maps nothing");
 }
 
+/// A subtable's offset is from the start of the table, and the two can add up
+/// to more than 32 bits hold.
+#[test]
+fn test_a_subtable_past_4_gb_is_refused() {
+    let mut table = Vec::new();
+    table.write_u16::<BigEndian>(0).unwrap(); // version
+    table.write_u16::<BigEndian>(1).unwrap(); // numTables
+    table.write_u16::<BigEndian>(3).unwrap(); // platform
+    table.write_u16::<BigEndian>(1).unwrap(); // encoding
+    table.write_u32::<BigEndian>(u32::MAX).unwrap(); // offset
+    let font = assemble(vec![(0x636D_6170, table)]);
+    assert!(TrueTypeCMap::from_font_data(&font).is_err());
+}
+
 #[test]
 fn test_format12_basic() {
     // One group: chars 65-67 -> gids 1-3

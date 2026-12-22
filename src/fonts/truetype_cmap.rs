@@ -171,7 +171,7 @@ impl TrueTypeCMap {
             subtable_offset
         );
 
-        cursor.set_position((cmap_offset + subtable_offset) as u64);
+        cursor.set_position(u64::from(cmap_offset) + u64::from(subtable_offset));
         let mac_arabic = (platform_id, encoding_id) == (1, 4);
         let mut gid_to_unicode = Self::parse_cmap_subtable(&mut cursor, mac_arabic)?;
         // A Mac Arabic subtable is keyed by Mac Arabic codes; read as
