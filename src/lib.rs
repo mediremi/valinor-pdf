@@ -101,6 +101,7 @@ mod config;
 pub(crate) use document::PdfDocument;
 pub(crate) use error::{Error, Result};
 
+mod letter_spacing;
 mod read;
 pub use read::{pages, Refusal};
 

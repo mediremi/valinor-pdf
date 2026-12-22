@@ -63,6 +63,30 @@ fn a_file_cut_short_has_the_pages_that_are_left() {
 }
 
 #[test]
+fn headings_set_with_room_between_their_letters_are_words() {
+    let below = "0 -30 Td (El juzgado dicta lo siguiente.) Tj ET";
+    for (heading, word) in [
+        ("(R E S U L T A N D O) Tj", "RESULTANDO"),
+        ("(R E S U E L V E :) Tj", "RESUELVE :"),
+        ("(R E S U E L V E:) Tj", "RESUELVE:"),
+        ("(P R I M E R O.- Se declara) Tj", "PRIMERO.- Se declara"),
+        ("(V I S T O S   Y   C O N S I D E R A N D O) Tj", "VISTOS Y CONSIDERANDO"),
+        ("8 Tc (SENTENCIA DEFINITIVA) Tj 0 Tc", "SENTENCIA DEFINITIVA"),
+        ("[(A) -300 (C) -300 (U) -300 (E) -300 (R) -300 (D) -300 (O)] TJ", "ACUERDO"),
+    ] {
+        let read = page(&format!("BT /F1 12 Tf 72 700 Td {heading} {below}"));
+        assert_eq!(read, format!("{word} El juzgado dicta lo siguiente."), "{heading}");
+    }
+}
+
+#[test]
+fn initials_and_options_stay_apart() {
+    for kept in ["J A R", "A B C D E", "a e i o u", "1 2 3 4 5"] {
+        assert_eq!(page(&text(kept)), kept);
+    }
+}
+
+#[test]
 fn ligatures_are_letters() {
     let mut objects = objects(&["BT /F1 12 Tf 72 700 Td (o\\001cio y con\\002icto) Tj ET"]);
     objects[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \

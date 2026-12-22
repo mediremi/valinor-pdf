@@ -9595,6 +9595,7 @@ impl PdfDocument {
         let _sink = self.sink_scope();
         let begun = self.begin_page_result();
         let spans = self.unless_source_changed(self.page_spans(page_index))?;
+        let spans = crate::letter_spacing::join(spans);
         // The page's spans asked for again while its text is assembled (the
         // hyphens it declares) are these.
         let _in_hand = self.hold_page_spans(page_index, begun, std::sync::Arc::clone(&spans));
