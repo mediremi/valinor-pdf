@@ -357,3 +357,6 @@ pub const NAME: &str = env!("CARGO_PKG_NAME");
 #[cfg(test)]
 #[path = "_tests/lib__tests.rs"]
 mod tests;
+
+mod read;
+pub use read::{pages, Refusal};
