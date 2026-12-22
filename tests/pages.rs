@@ -326,6 +326,39 @@ fn initials_and_options_stay_apart() {
     }
 }
 
+/// The number of a note is smaller and raised, right after what it's about.
+#[test]
+fn the_number_of_a_note_is_a_word_of_its_own() {
+    // By raising it, and by moving there. The widths are Helvetica's
+    let read = |word: &str, width: f32, number: &str, size: f32| {
+        [
+            format!("/F1 {size} Tf 5 Ts ({number}) Tj 0 Ts"),
+            format!("/F1 {size} Tf {width} 5 Td ({number}) Tj 20 -5 Td"),
+        ]
+        .map(|raised| {
+            page(&format!("BT /F1 12 Tf 72 700 Td ({word}) Tj {raised} /F1 12 Tf ( fin) Tj ET"))
+        })
+    };
+    for (word, width, number, both) in [
+        ("45/2000", 43.4, "15", "45/2000 15"),
+        ("45/2000", 43.4, "15, 16", "45/2000 15, 16"),
+        ("amparo", 41.4, "3", "amparo 3"),
+        ("amparo.", 44.7, "3", "amparo. 3"),
+        ("20 m", 26.7, "2", "20 m2"),
+        ("20 cm", 32.7, "2", "20 cm2"),
+        ("1", 6.7, "\\272", "1º"),
+        ("1", 6.7, "er", "1er"),
+    ] {
+        for read in read(word, width, number, 7.0) {
+            assert_eq!(read.split_once(" fin").map(|(read, _)| read), Some(both), "{word}");
+        }
+    }
+    let sizes = "BT /F1 12 Tf 72 700 Td (45/) Tj /F1 9 Tf (2000) Tj /F1 12 Tf ( fin) Tj ET";
+    assert_eq!(page(sizes), "45/2000 fin");
+    let lowered = "BT /F1 12 Tf 72 700 Td (A1) Tj /F1 7 Tf -3 Ts (2) Tj ET";
+    assert_eq!(page(lowered), "A12");
+}
+
 #[test]
 fn ligatures_are_letters() {
     let mut objects = objects(&["BT /F1 12 Tf 72 700 Td (o\\001cio y con\\002icto) Tj ET"]);

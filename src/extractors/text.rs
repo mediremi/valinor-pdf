@@ -1011,6 +1011,32 @@ pub(crate) fn strip_prime_decimal_boundary_spaces(text: &str) -> String {
     out
 }
 
+/// How far over its word a note's number is set at least, in the word's em.
+const NOTE_RISE_EM: f32 = 0.1;
+
+/// How many letters a word has at least for a raised number after it to be a
+/// note's rather than a power: `cm²`, `CO²`.
+const LEAST_LETTERS_BEFORE_A_NOTE: usize = 4;
+
+/// Whether a raised and smaller `number` after `base` is that of a note, which is
+/// a word of its own: read together, `45/2000` with note 15 is another
+/// number, and a search for a word doesn't find it with its note's number.
+fn is_note_number(base: &str, number: &str) -> bool {
+    let is_number = number.starts_with(|c: char| c.is_ascii_digit())
+        && number
+            .trim_end()
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '-' | '–'));
+    let letters = || {
+        let letters = base.chars().rev().take_while(|c| c.is_alphabetic());
+        letters.take(LEAST_LETTERS_BEFORE_A_NOTE).count()
+    };
+    is_number
+        && (base.ends_with(|c: char| {
+            c.is_ascii_digit() || matches!(c, '.' | ',' | ';' | ':' | '"' | '”' | '»')
+        }) || letters() == LEAST_LETTERS_BEFORE_A_NOTE)
+}
+
 /// True when a *full intervening glyph* occupies the horizontal gap between
 /// `left` and `right` — e.g. a subscript drawn between a variable and the next
 /// symbol (`λᵢr…`), which inflates the `λ`→`r` gap though both share a
@@ -6258,6 +6284,11 @@ impl<'doc> TextExtractor<'doc> {
                     ) {
                         continue;
                     }
+                }
+                if py - by > NOTE_RISE_EM * snapshot[base].3
+                    && is_note_number(&self.spans[base].text, &self.spans[i].text)
+                {
+                    self.spans[i].start_word();
                 }
                 let moved = &mut self.spans[i];
                 moved.snap_shift += moved.bbox.y - by;

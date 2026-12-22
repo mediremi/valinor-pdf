@@ -332,6 +332,17 @@ impl TextSpan {
         }
     }
 
+    /// Parts this span from the word before it, with a space that takes no room.
+    pub(crate) fn start_word(&mut self) {
+        let chars = self.text.chars().count();
+        self.text.insert(0, ' ');
+        for per_char in [&mut self.char_widths, &mut self.char_x_offsets] {
+            if per_char.len() == chars {
+                per_char.insert(0, 0.0);
+            }
+        }
+    }
+
     /// The parts a merge records for this span: its explicit parts, or its
     /// own drawn part when it has none.
     pub(crate) fn drawn_parts_or_own(&self) -> Vec<DrawnPart> {
