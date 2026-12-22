@@ -196,7 +196,7 @@ fn looks_like_real_stream(output: &[u8]) -> bool {
         b"BT", b"ET", b"Tj", b"TJ", b"Tm", b"Td", b"stream", b"endobj", b"%PDF-",
     ];
     for m in MARKERS {
-        if output.windows(m.len()).any(|w| w == *m) {
+        if memchr::memmem::find(output, m).is_some() {
             return true;
         }
     }
