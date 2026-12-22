@@ -71,6 +71,14 @@ fn a_stream_without_its_end_is_read_by_its_length() {
 }
 
 #[test]
+fn a_page_whose_type_is_damaged_keeps_its_place() {
+    let whole = with_texts(&["uno", "dos", "tres"]);
+    let page = b"/Page /Parent 2 0 R /Contents 7";
+    let damaged = replaced(&whole, page, b"/Fage /Parent 2 0 R /Contents 7");
+    assert_eq!(trimmed(damaged), ["uno", "dos", "tres"]);
+}
+
+#[test]
 fn a_name_with_a_space_costs_only_itself() {
     let mut objects = objects(&[&text("uno")]);
     objects[2] = b"<< /BaseFont /Arial Unicode MS /Type /Font /Subtype /TrueType \

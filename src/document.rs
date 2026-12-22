@@ -4984,14 +4984,28 @@ impl PdfDocument {
     /// pdfium reads every node this way and pdf.js treats any dictionary
     /// with `/Kids` as an intermediate node; failing the lookup instead left
     /// a document whose page count was right with no page that could be
-    /// opened. A `/Type` that is neither name is returned as it is, for the
+    /// opened. So does it when `/Type` is neither name but the node has what
+    /// only one of them does: a page left out would give the pages after it
+    /// the wrong numbers. Any other node's `/Type` is returned as it is, for the
     /// caller to report.
     pub(crate) fn page_tree_node_kind(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
         if let Some(name) = self.entry_name(dict, "Type") {
-            return Some(name);
+            let shape = if name == "Page" || name == "Pages" {
+                None
+            } else if dict.contains_key("Kids") {
+                Some("Pages")
+            } else if ["Contents", "MediaBox", "Resources"]
+                .iter()
+                .any(|k| dict.contains_key(*k))
+            {
+                Some("Page")
+            } else {
+                None
+            };
+            return Some(shape.map_or(name, str::to_string));
         }
         self.report_page_tree_repair(
             &self.untyped_node_reported,
@@ -5015,7 +5029,7 @@ impl PdfDocument {
     /// page list answer differently for the same file.
     fn page_tree_kid_is_foreign(&self, dict: &std::collections::HashMap<String, Object>) -> bool {
         let foreign = self
-            .entry_name(dict, "Type")
+            .page_tree_node_kind(dict)
             .filter(|name| name != "Page" && name != "Pages");
         if let Some(name) = &foreign {
             self.report_page_tree_repair(
