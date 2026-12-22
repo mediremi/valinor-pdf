@@ -138,6 +138,12 @@ fn words_hyphenated_in_a_tagged_pdf_are_whole() {
 }
 
 #[test]
+fn text_far_from_any_page_takes_no_time() {
+    let far = "BT /F1 4294967296 Tf 1 0 0 1 9000000000 9000000000 Tm (b) Tj ET";
+    assert_eq!(page(&format!("{} {far}", text("uno"))), "uno");
+}
+
+#[test]
 fn what_needs_a_password_is_told_from_what_is_damaged() {
     let read = |name: &str| pages(std::fs::read(format!("tests/files/{name}.pdf")).unwrap());
     for name in [

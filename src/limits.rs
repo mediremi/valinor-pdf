@@ -14,3 +14,18 @@
 /// grey 139 MB, so a legitimate image does not reach it; a hostile
 /// `/Width` × `/Height` does.
 pub(crate) const MAX_SAMPLE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+
+/// The furthest from a page's corner that text is read, and the biggest it
+/// can be, in points: seven times the biggest page (ISO 32000-1 Annex C.2). The
+/// passes that order a page's text go through all its rows, which a damaged
+/// number can make four thousand million.
+const FURTHEST_TEXT: f32 = 100_000.0;
+
+/// Whether text is where and as big as a page's could be.
+pub(crate) fn text_fits_a_page(span: &crate::layout::TextSpan) -> bool {
+    let b = &span.bbox;
+    [b.x, b.y, b.width, b.height, span.font_size]
+        .iter()
+        // Not a number is no further than anything, so it's asked for this way
+        .all(|n| n.abs() <= FURTHEST_TEXT)
+}

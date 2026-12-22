@@ -20628,6 +20628,7 @@ impl PdfDocument {
     ) -> Result<Vec<crate::layout::TextSpan>> {
         let mut spans = raw_spans;
 
+        spans.retain(crate::limits::text_fits_a_page);
         self.drop_offpage_spans(page_index, &mut spans);
         // Pre-base vowel signs a producer mapped in visual order are put
         // after their consonant (see `reorder_pre_base_vowel_signs`).
