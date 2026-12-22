@@ -103,6 +103,7 @@ pub(crate) use document::PdfDocument;
 pub(crate) use error::{Error, Result};
 
 mod letter_spacing;
+mod lost;
 mod range;
 mod read;
 pub use read::{pages, range, Refusal};

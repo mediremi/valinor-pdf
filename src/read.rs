@@ -4,7 +4,6 @@
 //! PDF has in it.
 
 use crate::converters::ConversionOptions;
-use crate::object::Object;
 use crate::{Error, PdfDocument};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -13,7 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub enum Refusal {
     /// It opens only with a password, or a certificate.
     Protected,
-    /// It's damaged, isn't a PDF, or doesn't have the pages asked for.
+    /// It's damaged, isn't a PDF, or doesn't have all the pages asked for.
     Unreadable,
 }
 
@@ -61,7 +60,9 @@ pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal
     if first < 1 || last < first || last > count {
         return Err(Refusal::Unreadable);
     }
-    if (first..=last).all(|page| is_lost(&document, page - 1)) {
+    // The pages are looked at, which costs more than reading them, and one
+    // that's lost would pass for a blank one
+    if (first..=last).any(|page| is_lost(&document, page - 1)) {
         return Err(Refusal::Unreadable);
     }
     attempt(|| crate::range::write(&document, first - 1, last - 1)).ok_or(Refusal::Unreadable)
@@ -100,31 +101,10 @@ fn count(document: &PdfDocument) -> Result<usize, Refusal> {
     })
 }
 
-/// Whether nothing is left of what draws a page, as in a file that was cut
-/// short. A page that says it has nothing is a blank one.
+/// Whether a page has lost what draws it. One that brings out a bug is lost
+/// too.
 fn is_lost(document: &PdfDocument, page: usize) -> bool {
-    let Some(page) = attempt(|| document.page_object(page)) else {
-        return true;
-    };
-    let Some(contents) = page.as_dict().and_then(|page| page.get("Contents")) else {
-        return false;
-    };
-    // Streams are never inside another object, but a list of them can be
-    let is_left = |object: &Object| {
-        let Object::Reference(of) = object else {
-            return false;
-        };
-        match attempt(|| document.load_object(*of)) {
-            Some(Object::Stream { dict, data }) if crate::range::draws(document, &dict) => {
-                attempt(|| document.decrypted_stream(&dict, &data, *of)).is_some()
-            },
-            _ => false,
-        }
-    };
-    match attempt(|| document.resolve_object(contents)) {
-        Some(Object::Array(parts)) => !parts.is_empty() && !parts.iter().any(is_left),
-        _ => !is_left(contents),
-    }
+    attempt(|| crate::lost::is_lost(document, page)).unwrap_or(true)
 }
 
 /// What `read` gives, or `None` if it fails or has a bug that a strange PDF

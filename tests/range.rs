@@ -226,13 +226,100 @@ fn a_form_keeps_what_was_filled_in() {
     assert!(texts(made)[0].contains("uno-dos"));
 }
 
+/// They'd pass for blank ones among the others.
 #[test]
 fn pages_that_have_lost_what_draws_them_are_refused() {
-    let mut objects = objects(&[&text("uno"), &text("dos")]);
+    let mut objects = objects(&[&text("uno"), &text("dos"), ""]);
+    let blank = objects.split_off(7);
     objects.truncate(6);
-    assert_eq!(range(pdf(&objects), 2, 2), Err(Refusal::Unreadable));
-    let both = range(pdf(&objects), 1, 2).unwrap();
-    assert_eq!(pages(both).unwrap().len(), 2);
+    objects.push(b"null".to_vec());
+    objects.extend(blank);
+    for (first, last) in [(2, 2), (1, 2), (2, 3), (1, 3)] {
+        assert_eq!(range(pdf(&objects), first, last), Err(Refusal::Unreadable));
+    }
+    assert_eq!(texts(range(pdf(&objects), 1, 1).unwrap()), ["uno"]);
+    assert_eq!(texts(range(pdf(&objects), 3, 3).unwrap()), [""]);
+}
+
+fn deflated(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A page is lost with its content, but a part of it is enough.
+#[test]
+fn a_page_with_a_part_of_its_content_is_not_lost() {
+    let noise: Vec<u8> = (100..200).collect();
+    let whole = deflated(text(&"palabra ".repeat(500)).as_bytes());
+    let mut damaged = whole.clone();
+    let half = damaged.len() / 2;
+    damaged[half..].fill(0xFF);
+    for (content, is_left) in [
+        (&noise[..], false),
+        (&whole, true),
+        (&whole[..half], true),
+        (&damaged, true),
+        (&deflated(b""), true),
+        (b"", true),
+        // More than is read of any page
+        (&deflated(&[b' '; 65 << 20]), true),
+    ] {
+        for contents in ["5 0 R", "[5 0 R]"] {
+            let mut objects = objects(&[""]);
+            objects[3] =
+                format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>").into_bytes();
+            objects[4] = stream("/Filter /FlateDecode", content);
+            assert_eq!(
+                range(pdf(&objects), 1, 1).is_ok(),
+                is_left,
+                "{:?}",
+                content.first_chunk::<9>()
+            );
+            assert_eq!(pages(pdf(&objects)).is_ok(), is_left, "{:?}", content.first_chunk::<9>());
+        }
+    }
+}
+
+/// A scanned page without its image is blank, but a letter without its logo
+/// or its font can be read. Object 6 is an image, 7 a form that draws it, and
+/// there's no object 9.
+#[test]
+fn a_page_that_only_draws_what_is_lost_is_refused() {
+    let page = |content: &str, image: Vec<u8>, font: &str| {
+        let mut objects = objects(&[content]);
+        objects[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << \
+             /Font << /F1 {font} >> \
+             /XObject << /Im1 6 0 R /Fx1 7 0 R /Gone 9 0 R /Fx2 8 0 R >> >> >>"
+        )
+        .into_bytes();
+        objects.push(image);
+        let form = "/Subtype /Form /BBox [0 0 9 9]";
+        objects.push(stream(form, b"q /Im1 Do Q"));
+        objects.push(stream(form, b"/Fx2 Do"));
+        range(pdf(&objects), 1, 1).is_ok()
+    };
+    let entries = "/Subtype /Image /Width 9 /Height 9 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = || stream(entries, &[0; 81]);
+    let noise = || stream(&format!("{entries} /Filter /FlateDecode"), &[0xAA; 81]);
+    let words = text("uno");
+    for (content, is_left) in [
+        ("/Im1 Do", false),
+        ("1 g 0 0 612 792 re f q 612 0 0 792 0 0 cm /Im1 Do Q", false),
+        ("/Fx1 Do", false),
+        ("/Fx1 Do /Im1 Do /Gone Do", false),
+        ("/Im1 Do 0 0 m 9 9 l S", true),
+        ("/Fx2 Do", true),
+        ("/Unknown Do", true),
+        ("0 0 9 9 re f", true),
+    ] {
+        assert!(page(content, image(), "3 0 R"), "{content}");
+        assert_eq!(page(content, b"null".to_vec(), "3 0 R"), is_left, "{content}");
+        assert_eq!(page(content, noise(), "3 0 R"), is_left, "{content}");
+        assert!(page(&format!("{content} {words}"), noise(), "9 0 R"), "{content}");
+    }
+    assert!(!page("/Gone Do", image(), "3 0 R"));
 }
 
 /// A form should have all that it draws with, but readers look in the page's
