@@ -61,27 +61,6 @@ fn test_a_chain_output_keeps_the_whole_limit_beside_its_encoded_layer() {
     assert_eq!(out.len(), 65536);
 }
 
-/// The public decode functions run the same chain: its length cap holds
-/// for each of them.
-#[test]
-fn test_every_public_decode_function_refuses_an_over_long_chain() {
-    let filters: Vec<String> = (0..=MAX_FILTER_CHAIN)
-        .map(|_| "FlateDecode".to_string())
-        .collect();
-    let data = deflate(b"x");
-    for (what, r) in [
-        ("decode_stream", decode_stream(&data, &filters)),
-        ("decode_stream_with_params", decode_stream_with_params(&data, &filters, None)),
-        (
-            "decode_stream_with_options",
-            decode_stream_with_options(&data, &filters, None, None),
-        ),
-    ] {
-        let err = r.expect_err(what);
-        assert!(format!("{err}").contains("longer than"), "{what}: {err}");
-    }
-}
-
 /// A chain of more filters than the cap is refused before any is run;
 /// one at the cap decodes. Hex-encoding a byte 17 times and naming
 /// `ASCIIHexDecode` 17 times gives a chain every filter of which is valid.
@@ -125,36 +104,6 @@ fn test_one_filter_within_the_budget_decodes_as_before() {
 }
 
 #[test]
-fn test_decode_stream_no_filters() {
-    let data = b"Hello, World!";
-    let result = decode_stream(data, &[]).unwrap();
-    assert_eq!(result, data);
-}
-
-#[test]
-fn test_decode_stream_unsupported_filter() {
-    let data = b"test";
-    let filters = vec!["UnsupportedFilter".to_string()];
-    let result = decode_stream(data, &filters);
-    assert!(result.is_err());
-    match result {
-        Err(crate::error::Error::UnsupportedFilter(name)) => {
-            assert_eq!(name, "UnsupportedFilter");
-        },
-        _ => panic!("Expected UnsupportedFilter error"),
-    }
-}
-
-#[test]
-fn test_decode_stream_pipeline() {
-    // Test with ASCIIHexDecode
-    let data = b"48656C6C6F"; // "Hello" in hex
-    let filters = vec!["ASCIIHexDecode".to_string()];
-    let result = decode_stream(data, &filters).unwrap();
-    assert_eq!(result, b"Hello");
-}
-
-#[test]
 fn test_normalize_filter_abbreviations() {
     assert_eq!(normalize_filter_name("A85").unwrap(), "ASCII85Decode");
     assert_eq!(normalize_filter_name("AHx").unwrap(), "ASCIIHexDecode");
@@ -184,12 +133,4 @@ fn test_normalize_filter_unknown() {
         },
         _ => panic!("Expected UnsupportedFilter error"),
     }
-}
-
-#[test]
-fn test_decode_stream_with_abbreviation() {
-    let data = b"48656C6C6F"; // "Hello" in hex
-    let filters = vec!["AHx".to_string()];
-    let result = decode_stream(data, &filters).unwrap();
-    assert_eq!(result, b"Hello");
 }

@@ -55,7 +55,7 @@
 //! (absolute, five ways) are about; deleting a variant is the shape those
 //! ask for.
 
-use crate::layout::text_block::{TextBlock, TextChar};
+use crate::layout::text_block::TextChar;
 
 /// Cluster characters into words by spatial proximity.
 ///
@@ -80,8 +80,8 @@ use crate::layout::text_block::{TextBlock, TextChar};
 /// Two characters 1.0 unit apart, under an `epsilon` of 3.0, are one word:
 ///
 /// ```
-/// use pdf_oxide::geometry::Rect;
-/// use pdf_oxide::layout::{TextChar, FontWeight, Color, clustering::cluster_chars_into_words};
+/// use crate::geometry::Rect;
+/// use crate::layout::{TextChar, FontWeight, Color, clustering::cluster_chars_into_words};
 ///
 /// fn glyph(c: char, x: f32, width: f32) -> TextChar {
 ///     TextChar {
@@ -182,145 +182,6 @@ pub fn cluster_chars_into_words(chars: &[TextChar], epsilon: f32) -> Vec<Vec<usi
         }
         // Don't forget the last cluster
         by_x(&mut cluster);
-        clusters.push(cluster);
-    }
-
-    clusters
-}
-
-/// Cluster words into lines using column-aware Y-coordinate grouping.
-///
-/// Words are banded by Y coordinate within `epsilon_y`, then each band is
-/// split wherever the horizontal distance between neighbours reaches the
-/// font-relative column-gap threshold — so two words on the same baseline but
-/// in different columns do not become one line.
-///
-/// # Arguments
-///
-/// * `words` - The word blocks to cluster
-/// * `epsilon_y` - The largest vertical distance that still joins two words
-///
-/// # Returns
-///
-/// A vector of line clusters, each a vector of indices into `words`, sorted
-/// left-to-right within the cluster.
-///
-/// # Examples
-///
-/// Sharing a baseline is not enough. These two words are 1.0 unit apart
-/// vertically — well inside `epsilon_y` — but 40 units apart horizontally, and
-/// the column-gap threshold for 12 pt text is `12.0 * 3.0 = 36.0`, so they are
-/// two lines, not one:
-///
-/// ```
-/// use pdf_oxide::geometry::Rect;
-/// use pdf_oxide::layout::{TextChar, TextBlock, FontWeight, Color, clustering::cluster_words_into_lines};
-///
-/// fn word(c: char, x: f32, y: f32) -> TextBlock {
-///     TextBlock::from_chars(vec![TextChar {
-///         char: c,
-///         bbox: Rect::new(x, y, 10.0, 12.0),
-///         font_name: "Times".to_string(),
-///         font_size: 12.0,
-///         font_weight: FontWeight::Normal,
-///         is_italic: false,
-///         is_monospace: false,
-///         color: Color::black(),
-///         mcid: None,
-///         origin_x: x,
-///         origin_y: y,
-///         rotation_degrees: 0.0,
-///         advance_width: 10.0,
-///         rendered_advance: 10.0,
-///         ascent: 11.4,
-///         descent: -4.2,
-///         matrix: None,
-///         ..Default::default()
-///     }])
-/// }
-///
-/// let split = vec![word('H', 0.0, 0.0), word('W', 50.0, 1.0)];
-/// assert_eq!(cluster_words_into_lines(&split, 5.0).len(), 2);
-///
-/// // Move the second word inside the 36-unit threshold and they join.
-/// let joined = vec![word('H', 0.0, 0.0), word('W', 40.0, 1.0)];
-/// assert_eq!(cluster_words_into_lines(&joined, 5.0), vec![vec![0, 1]]);
-/// ```
-pub fn cluster_words_into_lines(words: &[TextBlock], epsilon_y: f32) -> Vec<Vec<usize>> {
-    if words.is_empty() {
-        return vec![];
-    }
-
-    // Optimized clustering using sort-based approach: O(n log n)
-    // Sort words by Y coordinate, then group consecutive words within epsilon_y.
-    // Within each Y-group, split by column gaps, font-size-relative.
-
-    // Sort indices by Y coordinate
-    let mut indices: Vec<usize> = (0..words.len()).collect();
-    indices.sort_by(|&a, &b| {
-        let y_cmp = crate::utils::safe_float_cmp(words[b].bbox.y, words[a].bbox.y);
-        if y_cmp != std::cmp::Ordering::Equal {
-            return y_cmp;
-        }
-        crate::utils::safe_float_cmp(words[a].bbox.x, words[b].bbox.x)
-    });
-
-    // Group into Y-bands (words within epsilon_y vertically)
-    let mut y_bands: Vec<Vec<usize>> = vec![];
-    let mut current_band: Vec<usize> = vec![indices[0]];
-    let mut band_y = words[indices[0]].bbox.y;
-
-    for &idx in &indices[1..] {
-        if (words[idx].bbox.y - band_y).abs() <= epsilon_y {
-            current_band.push(idx);
-        } else {
-            y_bands.push(std::mem::take(&mut current_band));
-            current_band.push(idx);
-            band_y = words[idx].bbox.y;
-        }
-    }
-    if !current_band.is_empty() {
-        y_bands.push(current_band);
-    }
-
-    // Within each Y-band, sort by X and split by column gaps
-    let mut clusters: Vec<Vec<usize>> = vec![];
-
-    for band in &mut y_bands {
-        // Sort by X within band
-        band.sort_by(|&a, &b| crate::utils::safe_float_cmp(words[a].bbox.x, words[b].bbox.x));
-
-        let mut cluster = vec![band[0]];
-
-        for &idx in &band[1..] {
-            let prev_idx = *cluster.last().unwrap();
-            let x_dist = (words[idx].bbox.left() - words[prev_idx].bbox.right())
-                .abs()
-                .min((words[prev_idx].bbox.left() - words[idx].bbox.right()).abs());
-
-            // Font-size-relative line-break threshold, shared with
-            // `is_column_gap` in the markdown converter — one function
-            // now rather than two copies kept in step by a comment in
-            // each. A flat 50 pt split made the gap-between-cells
-            // decision depend only on how wide a row's words happened to
-            // be: a header row of short words ("CEP"/"Cidade"/"UF")
-            // cleared 50 pt and split into one line per cell, while the
-            // value row directly below it ("73751-452"/"PLANALTINA"/"GO")
-            // ate into the same column width and stayed under 50 pt,
-            // merging into one line — though both rows share the same
-            // column gutters.
-            let font_size_ref = words[idx].avg_font_size.max(words[prev_idx].avg_font_size);
-            let column_gap_threshold =
-                crate::layout::column_thresholds::line_break_gap_pt(font_size_ref);
-
-            if x_dist < column_gap_threshold {
-                cluster.push(idx);
-            } else {
-                clusters.push(std::mem::take(&mut cluster));
-                cluster.push(idx);
-            }
-        }
-
         clusters.push(cluster);
     }
 

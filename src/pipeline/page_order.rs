@@ -24,47 +24,6 @@ use crate::error::Result;
 use crate::geometry::Rect;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderContext, TextPipeline, TextPipelineConfig};
 
-/// Compute the canonical reading-order span sequence for a single page.
-///
-/// Returns an empty vector when the page has no extractable text.
-///
-/// All extracted spans are returned by default — including any that the
-/// upstream extractor tagged as `/Artifact` (running headers, footers,
-/// page numbers, watermarks; ISO 32000-1:2008 §14.8.2.2.1). Some
-/// downstream callers (e.g. `extract_text` on untagged PDFs) apply
-/// their own artifact filter. Use
-/// [`page_reading_order_no_artifacts`] for the spec-correct
-/// "exclude artifacts" variant.
-///
-/// # Errors
-///
-/// Returns the underlying parse / extraction error if span extraction
-/// itself fails. Structure-tree resolution errors are tolerated and the
-/// helper falls back to geometric order.
-pub fn page_reading_order(doc: &PdfDocument, page_index: usize) -> Result<Vec<OrderedTextSpan>> {
-    page_reading_order_inner(doc, page_index, /*include_artifacts*/ true)
-}
-
-/// Variant of [`page_reading_order`] that drops spans flagged as
-/// `/Artifact` (running headers, footers, page numbers, watermarks;
-/// ISO 32000-1:2008 §14.8.2.2.1).
-pub fn page_reading_order_no_artifacts(
-    doc: &PdfDocument,
-    page_index: usize,
-) -> Result<Vec<OrderedTextSpan>> {
-    page_reading_order_inner(doc, page_index, /*include_artifacts*/ false)
-}
-
-fn page_reading_order_inner(
-    doc: &PdfDocument,
-    page_index: usize,
-    include_artifacts: bool,
-) -> Result<Vec<OrderedTextSpan>> {
-    let order = doc.page_order_shared(page_index, include_artifacts)?;
-    crate::work::add(crate::work::Work::OrderSpanCopies, order.len());
-    Ok(order.as_ref().clone())
-}
-
 #[cfg(test)]
 thread_local! {
     /// How many reading orders of a page's runs this thread has computed, for
@@ -363,7 +322,3 @@ pub(crate) fn build_context(doc: &PdfDocument, page_index: usize) -> ReadingOrde
     ctx = ctx.with_suspects(false);
     ctx
 }
-
-#[cfg(test)]
-#[path = "_tests/page_order__tests.rs"]
-mod tests;

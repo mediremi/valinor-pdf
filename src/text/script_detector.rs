@@ -73,6 +73,7 @@ pub enum CJKScript {
 /// Language detection helps determine appropriate word boundary rules
 /// for script transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum DocumentLanguage {
     /// Japanese text (contains Hiragana or Katakana)
     Japanese,
@@ -234,63 +235,6 @@ fn handle_korean_transition(prev: CJKScript, curr: CJKScript) -> Option<bool> {
 /// Chinese primarily uses Han characters with minimal script mixing.
 fn handle_chinese_transition(_prev: CJKScript, _curr: CJKScript) -> Option<bool> {
     // For Chinese, rely on other signals (TJ offset, geometry, punctuation)
-    None
-}
-
-/// Infer document language from script distribution.
-///
-/// Analyzes the frequency of different scripts to determine the document's
-/// primary language. This helps apply appropriate word boundary rules.
-///
-/// # Algorithm
-///
-/// 1. If Hiragana or Katakana present: Japanese
-/// 2. If Hangul present: Korean
-/// 3. If only Han: Chinese (default)
-///
-/// # Arguments
-///
-/// * `scripts` - List of (script, count) pairs from text analysis
-///
-/// # Returns
-///
-/// - `Some(DocumentLanguage)` if language can be inferred
-/// - `None` if insufficient data or no CJK content
-pub fn infer_document_language(scripts: &[(CJKScript, usize)]) -> Option<DocumentLanguage> {
-    if scripts.is_empty() {
-        return None;
-    }
-
-    let mut has_hiragana = false;
-    let mut has_katakana = false;
-    let mut has_hangul = false;
-    let mut has_han = false;
-
-    for (script, _count) in scripts {
-        match script {
-            CJKScript::Hiragana => has_hiragana = true,
-            CJKScript::Katakana | CJKScript::HalfwidthKatakana => has_katakana = true,
-            CJKScript::Hangul => has_hangul = true,
-            CJKScript::Han | CJKScript::HanExtensionA | CJKScript::HanExtensionBF => has_han = true,
-            _ => {},
-        }
-    }
-
-    // Japanese: presence of phonetic scripts
-    if has_hiragana || has_katakana {
-        return Some(DocumentLanguage::Japanese);
-    }
-
-    // Korean: presence of Hangul
-    if has_hangul {
-        return Some(DocumentLanguage::Korean);
-    }
-
-    // Chinese: only Han characters
-    if has_han {
-        return Some(DocumentLanguage::Chinese);
-    }
-
     None
 }
 

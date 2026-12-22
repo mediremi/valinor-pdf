@@ -8,11 +8,7 @@ mod mcid;
 pub(crate) mod page_labels;
 pub mod provenance;
 pub(crate) mod text;
-pub(crate) mod xmp;
-
 pub use artifact::{ArtifactType, PaginationSubtype};
 pub use mcid::McidScope;
-pub use page_labels::{PageLabelRange, PageLabelStyle};
 pub use provenance::MappingProvenance;
-pub use text::{Color, DrawnPart, FontCaps, FontWeight, TextChar, TextSpan};
-pub use xmp::XmpMetadata;
+pub use text::{Color, FontCaps, FontWeight, TextChar, TextSpan};

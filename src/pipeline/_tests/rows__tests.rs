@@ -789,50 +789,6 @@ fn test_letters_under_a_wide_accent_join_their_row() {
 use super::*;
 use std::cmp::Ordering;
 
-/// The quickselect medians agree with the sort they replace on every
-/// length and on ties, NaNs and negative values.
-#[test]
-fn test_medians_match_the_sorted_definition() {
-    let mut seed = 0x9E37_79B9u32;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    for len in 1..40usize {
-        for _ in 0..20 {
-            let values: Vec<f32> = (0..len)
-                .map(|_| match next() % 7 {
-                    0 => f32::NAN,
-                    1 => 0.0,
-                    2 => -((next() % 5) as f32),
-                    _ => (next() % 9) as f32 * 0.5,
-                })
-                .collect();
-            let mut sorted = values.clone();
-            sorted.sort_by(|a, b| safe_float_cmp(*a, *b));
-            let mid = len / 2;
-            let expect_upper = sorted[mid];
-            let expect_interp = if len % 2 == 0 {
-                (sorted[mid - 1] + sorted[mid]) / 2.0
-            } else {
-                sorted[mid]
-            };
-            let mut v = values.clone();
-            let got_upper = median_upper(&mut v);
-            let mut v = values.clone();
-            let got_interp = median_interpolated(&mut v);
-            // Elements the comparator calls equal (0.0 and -0.0) may
-            // land at `mid` in either order; both answers are the
-            // same number.
-            let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
-            assert!(same(got_upper, expect_upper), "{values:?}: {got_upper} vs {expect_upper}");
-            assert!(same(got_interp, expect_interp), "{values:?}: {got_interp} vs {expect_interp}");
-        }
-    }
-}
-
 /// Build a span at an explicit baseline/height for the row-snapping
 /// tests below.
 fn row_span(y: f32, height: f32, text: &str) -> crate::model::TextSpan {
@@ -1651,61 +1607,6 @@ fn test_a_script_inside_a_run_is_not_a_script_of_the_run() {
     assert!(!is_script_of(&p, &base));
 }
 
-/// A run `F rs` merged from `F r` and its superscript `s`, with the
-/// subscript `q` stacked under the `s`, drawn where the `F r` part ends.
-fn merged_stack() -> (crate::model::TextSpan, crate::model::TextSpan) {
-    let mut base = run(230.0, 30.8, 500.0, 11.96, "F rs");
-    base.drawn_parts = vec![
-        crate::model::DrawnPart {
-            rect: crate::geometry::Rect::new(230.0, 500.0, 26.43, 11.96),
-            font_size: 11.96,
-        },
-        crate::model::DrawnPart {
-            rect: crate::geometry::Rect::new(256.8, 504.32, 4.0, 7.97),
-            font_size: 7.97,
-        },
-    ];
-    let q = run(256.44, 4.0, 497.0, 7.97, "q");
-    (base, q)
-}
-
-/// A subscript beginning where a part of a merged run ends is a script
-/// of that part; a run with no parts keeps refusing a script inside it.
-#[test]
-fn test_a_script_at_the_end_of_a_merged_runs_part_is_its_script() {
-    let (base, q) = merged_stack();
-    assert!(!is_script_of(&q, &base), "inside the run as a whole");
-    assert!(script_of_a_drawn_part(&q, &base), "at the end of the `F r` part");
-    let mut whole = base.clone();
-    whole.drawn_parts.clear();
-    assert!(!script_of_a_drawn_part(&q, &whole), "a run read whole has no parts");
-    // The same stack in a run whose base text goes on after it: the
-    // script would be read after the run's last word.
-    let mut goes_on = base.clone();
-    goes_on.drawn_parts.push(crate::model::DrawnPart {
-        rect: crate::geometry::Rect::new(262.0, 500.0, 30.0, 11.96),
-        font_size: 11.96,
-    });
-    assert!(!script_of_a_drawn_part(&q, &goes_on), "the run goes on past the stack");
-}
-
-/// The subscript under a superscript merged into its base stays on the
-/// base's row, not on a row of its own.
-#[test]
-fn test_a_subscript_under_a_merged_superscript_stays_on_its_bases_row() {
-    let (base, q) = merged_stack();
-    let spans = vec![
-        run(72.0, 155.0, 500.0, 11.96, "consider a composition"),
-        base,
-        run(266.0, 120.0, 500.0, 11.96, "where it is an integer"),
-        run(72.0, 200.0, 485.0, 11.96, "the next line of the paragraph"),
-        q,
-    ];
-    let idx: Vec<usize> = (0..spans.len()).collect();
-    let rows = snap_baselines_to_rows(&spans, &idx);
-    assert_eq!(rows[4], rows[1], "`q` stays on its base's row; got {rows:?}");
-}
-
 /// A script set as several runs is placed by its first. `n´₁`, the
 /// superscript of `Bₚ`, begins inside the `Bp` run, and its `´₁`
 /// begins where the run ends; taken alone as a script of `Bp`, the
@@ -2384,40 +2285,6 @@ fn test_different_band_still_wins_over_x() {
 #[test]
 fn test_identical_geometry_is_equal() {
     assert_eq!(row_aware_span_cmp(98.36, 232.08, 98.36, 232.08), Ordering::Equal);
-}
-
-#[test]
-fn test_row_aware_span_cmp_rtl_within_row_is_descending() {
-    // Same row (Y within band), laid out left-to-right by X.
-    let mut row = [
-        (100.0f32, 10.0f32, "leftmost"),
-        (100.0, 50.0, "mid"),
-        (100.0, 90.0, "rightmost"),
-    ];
-    row.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
-    // Rightmost (highest X) reads first in RTL.
-    assert_eq!(["rightmost", "mid", "leftmost"], [row[0].2, row[1].2, row[2].2]);
-}
-
-/// Rows still order top-to-bottom regardless of the within-row flip.
-#[test]
-fn test_row_aware_span_cmp_rtl_rows_top_to_bottom() {
-    let mut rows = [
-        (10.0f32, 0.0f32, "bottom"),
-        (100.0, 0.0, "top"),
-        (50.0, 0.0, "middle"),
-    ];
-    rows.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
-    assert_eq!(["top", "middle", "bottom"], [rows[0].2, rows[1].2, rows[2].2]);
-}
-
-/// Must be a valid total order for `sort_by` (no transitivity panic).
-#[test]
-fn test_row_aware_span_cmp_rtl_is_total_order() {
-    let mut v: Vec<(f32, f32)> = (0..200)
-        .map(|i| ((i as f32) * 0.73, ((i * 17) % 500) as f32))
-        .collect();
-    v.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
 }
 
 /// Sort a large array with mixed NaN/normal values to stress-test.

@@ -53,9 +53,3 @@ fn test_basic_letter_detection() {
     assert!(is_hebrew_letter(0x05D1)); // BET
     assert!(!is_arabic_letter(0x064B)); // FATHATAN (diacritic)
 }
-
-#[test]
-fn test_lam_alef_basic() {
-    assert!(is_lam_alef_ligature(0xFEFC));
-    assert_eq!(decompose_lam_alef(0xFEFC), Some((0x0644, 0x0627)));
-}

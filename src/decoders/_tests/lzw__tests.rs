@@ -1,62 +1,6 @@
 use super::*;
 use weezl::{encode::Encoder as LzwEncoder, BitOrder};
 
-/// `n` CLEAR codes (256, nine bits each), then EOD.
-fn clear_codes(n: usize) -> Vec<u8> {
-    let mut bits: Vec<bool> = Vec::with_capacity(9 * (n + 1));
-    for code in std::iter::repeat_n(256u16, n).chain([257]) {
-        bits.extend((0..9).rev().map(|b| code >> b & 1 == 1));
-    }
-    bits.chunks(8)
-        .map(|c| {
-            c.iter()
-                .enumerate()
-                .fold(0u8, |acc, (i, &b)| acc | (u8::from(b) << (7 - i)))
-        })
-        .collect()
-}
-
-/// A CLEAR code resets the table to its 258 initial codes. Rebuilding
-/// those from scratch at every CLEAR made a stream of CLEARs cost 256
-/// allocations per nine bits. A comparison, not a duration: the same
-/// number of literal codes sets the scale on any machine.
-#[test]
-fn test_clear_codes_cost_no_more_than_literal_codes() {
-    let n = 200_000;
-    let clears = clear_codes(n);
-    // The same number of nine-bit codes, each a literal byte, with a CLEAR
-    // before the table fills.
-    let mut bits: Vec<bool> = Vec::new();
-    for i in 0..n {
-        let code: u16 = if i % 200 == 0 { 256 } else { 65 };
-        bits.extend((0..9).rev().map(|b| code >> b & 1 == 1));
-    }
-    bits.extend((0..9).rev().map(|b| 257u16 >> b & 1 == 1));
-    let literals: Vec<u8> = bits
-        .chunks(8)
-        .map(|c| {
-            c.iter()
-                .enumerate()
-                .fold(0u8, |acc, (i, &b)| acc | (u8::from(b) << (7 - i)))
-        })
-        .collect();
-    let time = |data: &[u8]| {
-        (0..3)
-            .map(|_| {
-                let start = crate::test_clock::thread_cpu();
-                let _ = decode_lzw_custom(data, u64::MAX, true);
-                crate::test_clock::thread_cpu().saturating_sub(start)
-            })
-            .min()
-            .expect("three runs")
-    };
-    let (clear, literal) = (time(&clears), time(&literals));
-    assert!(
-        clear.as_secs_f64() < 4.0 * literal.as_secs_f64().max(1e-4),
-        "{n} CLEAR codes took {clear:?}, {n} literal codes {literal:?}"
-    );
-}
-
 /// Text long enough for the table to pass 511 and 1023 entries, so the
 /// code-size switch matters.
 fn switch_crossing_text() -> Vec<u8> {
@@ -231,20 +175,6 @@ fn lost_reports() -> Vec<crate::extractors::warnings::Warning> {
         .collect()
 }
 
-/// The text decoded before an invalid code is kept, and the loss is
-/// reported.
-#[test]
-fn test_a_stream_broken_by_an_invalid_code_keeps_what_was_decoded() {
-    // CLEAR, "BT (", then a code past the table, then more text.
-    let mut stream = vec![256, u16::from(b'B'), u16::from(b'T'), 32, u16::from(b'(')];
-    stream.extend([500, u16::from(b'x'), 257]);
-    let _ = crate::extractors::warnings::drain_global_warnings();
-    assert_eq!(decode_lzw(&codes(&stream), true).unwrap(), b"BT (");
-    let reports = lost_reports();
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    assert_eq!(reports[0].spec_section, Some("7.4.4"));
-}
-
 /// A stream read only under the switch it did not declare is reported.
 #[test]
 fn test_a_stream_read_with_the_other_switch_is_reported() {
@@ -264,10 +194,4 @@ fn test_a_stream_read_with_the_other_switch_is_reported() {
     // **The control.** Read under its own switch, nothing is reported.
     assert_eq!(decode_lzw(&late, false).unwrap(), data);
     assert!(crate::extractors::warnings::drain_global_warnings().is_empty());
-}
-
-#[test]
-fn test_lzw_decoder_name() {
-    let decoder = LzwDecoder;
-    assert_eq!(decoder.name(), "LZWDecode");
 }

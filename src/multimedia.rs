@@ -24,7 +24,7 @@ pub const MAX_RENDITION_DEPTH: usize = 32;
 pub const MAX_RENDITION_NODES: usize = 1024;
 
 /// A sound stream's parameters (Table 294).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SoundParams {
     /// `/R`: samples per second. Required; `None` when absent or not a number.
@@ -39,51 +39,18 @@ pub struct SoundParams {
     /// `/CO`: the sound compression format, if any.
     pub compression: Option<String>,
     /// `/CP`: the compression parameters, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub compression_parameters: Option<Object>,
-}
-
-/// What a movie shows before it plays (Table 295 `/Poster`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub enum Poster {
-    /// No poster (`false`, the default).
-    None,
-    /// The movie's own first frame (`true`).
-    FromMovie,
-    /// An image XObject.
-    Image(Option<ObjectRef>),
-}
-
-/// A movie dictionary (Table 295).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub struct MovieInfo {
-    /// `/F`: the file containing the movie, as its file specification string
-    /// when it is one, else `None` (see [`MovieInfo::file_object`]).
-    pub file: Option<String>,
-    /// `/F` resolved, whatever form it takes (string or dictionary).
-    #[serde(serialize_with = "crate::read_json::object_opt")]
-    pub file_object: Option<Object>,
-    /// `/Aspect`: the width and height of the bounding box, in pixels.
-    pub aspect: Option<(i64, i64)>,
-    /// `/Rotate`: degrees clockwise, a multiple of 90 (default 0).
-    pub rotate: i64,
-    /// `/Poster`.
-    pub poster: Poster,
 }
 
 /// A movie activation dictionary (Table 296), read with its defaults; an
 /// annotation's `/A true` reads as all defaults.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MovieActivation {
     /// `/Start`: where the movie starts (a time value, resolved); `None` is
     /// its beginning.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub start: Option<Object>,
     /// `/Duration`: how long it plays; `None` is to its end.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub duration: Option<Object>,
     /// `/Rate`: the play rate, negative to play backwards (default 1.0).
     pub rate: f64,
@@ -102,7 +69,7 @@ pub struct MovieActivation {
 }
 
 /// One node of a rendition tree (§13.2.3).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Rendition {
     /// A media rendition (`/S /MR`, Table 271).
@@ -115,10 +82,8 @@ pub enum Rendition {
         /// `/R`: the renditions to choose from, in order.
         renditions: Vec<Rendition>,
         /// `/MH`, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         must_honour: Option<Object>,
         /// `/BE`, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         best_effort: Option<Object>,
     },
     /// A rendition of another `/S`, kept resolved.
@@ -126,13 +91,12 @@ pub enum Rendition {
         /// Its `/S`.
         subtype: String,
         /// The dictionary.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         dictionary: Option<Object>,
     },
 }
 
 /// A media rendition (Table 271).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MediaRendition {
     /// `/N`: its name.
@@ -140,21 +104,17 @@ pub struct MediaRendition {
     /// `/C`: the media clip it plays.
     pub clip: Option<MediaClip>,
     /// `/P`: the media play parameters (Table 279), resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub play_parameters: Option<Object>,
     /// `/SP`: the media screen parameters (Table 282), resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub screen_parameters: Option<Object>,
     /// `/MH` (§13.2.2): what a player must honour, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub must_honour: Option<Object>,
     /// `/BE`, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub best_effort: Option<Object>,
 }
 
 /// A media clip (§13.2.4).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum MediaClip {
     /// Media clip data (`/S /MCD`, Table 274).
@@ -168,10 +128,8 @@ pub enum MediaClip {
         /// `/Alt`: alternate text, as (language, text) pairs.
         alternate_text: Vec<(String, String)>,
         /// `/MH`, resolved: where the section begins and ends.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         must_honour: Option<Object>,
         /// `/BE`, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         best_effort: Option<Object>,
     },
     /// A clip of another `/S`, kept resolved.
@@ -179,19 +137,17 @@ pub enum MediaClip {
         /// Its `/S`.
         subtype: String,
         /// The dictionary.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
         dictionary: Option<Object>,
     },
 }
 
 /// Media clip data (Tables 274 to 276).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MediaClipData {
     /// `/N`: its name.
     pub name: Option<String>,
     /// `/D`: the data, a file specification or a form XObject, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub data: Option<Object>,
     /// `/CT`: the content type (MIME type).
     pub content_type: Option<String>,
@@ -201,13 +157,10 @@ pub struct MediaClipData {
     /// `/Alt`: alternate text, as (language, text) pairs.
     pub alternate_text: Vec<(String, String)>,
     /// `/PL`: the media players (§13.2.7), resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub players: Option<Object>,
     /// `/MH` (Table 276): what a player must honour, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub must_honour: Option<Object>,
     /// `/BE`, resolved.
-    #[serde(serialize_with = "crate::read_json::object_opt")]
     pub best_effort: Option<Object>,
 }
 
@@ -277,31 +230,6 @@ pub(crate) fn sound_params(dict: &HashMap<String, Object>, resolve: &Resolve<'_>
         encoding: name(get(dict, "E", resolve)).unwrap_or_else(|| "Raw".to_string()),
         compression: name(get(dict, "CO", resolve)),
         compression_parameters: get(dict, "CP", resolve),
-    }
-}
-
-/// A movie dictionary, read.
-pub(crate) fn movie_info(dict: &HashMap<String, Object>, resolve: &Resolve<'_>) -> MovieInfo {
-    let file_object = get(dict, "F", resolve);
-    let file = text(file_object.clone());
-    let poster = match dict.get("Poster") {
-        Some(Object::Reference(r)) => match resolve(&Object::Reference(*r)) {
-            Some(Object::Boolean(true)) => Poster::FromMovie,
-            Some(Object::Boolean(false)) | None => Poster::None,
-            Some(_) => Poster::Image(Some(*r)),
-        },
-        Some(Object::Boolean(true)) => Poster::FromMovie,
-        Some(Object::Stream { .. }) => Poster::Image(None),
-        _ => Poster::None,
-    };
-    MovieInfo {
-        file,
-        file_object,
-        aspect: integer_pair(get(dict, "Aspect", resolve), resolve),
-        rotate: get(dict, "Rotate", resolve)
-            .and_then(|o| o.as_integer())
-            .unwrap_or(0),
-        poster,
     }
 }
 

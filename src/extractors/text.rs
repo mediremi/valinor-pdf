@@ -13,11 +13,9 @@ use crate::content::graphics_state::{GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parse_and_execute_text_only;
 use crate::error::Result;
-use crate::extract_log_debug;
 use crate::fonts::unicode_decode::{unmapped_code_text, DecodePolicy, TextCharIter};
 use crate::fonts::FontInfo;
 use crate::geometry::Rect;
-use crate::layout::text_block::{DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
 
 /// The gap, in thousandths of an em, a `TJ` number must leave between two
 /// glyphs of a tracked run, once the tracking is given back, to part words:
@@ -71,25 +69,6 @@ use std::sync::Arc;
 /// boolean with no other state dependencies.
 static PRESERVE_UNMAPPED_GLYPHS: AtomicBool = AtomicBool::new(false);
 
-/// Set the global U+FFFD preservation flag. When `true`, the high-level
-/// text accessors (`extract_text` / `extract_words` / `extract_spans`)
-/// emit U+FFFD chars for glyphs that map to the REPLACEMENT
-/// CHARACTER, matching the behaviour of `extract_chars` which has
-/// always preserved them. Returns the previous flag value.
-///
-/// Resolves the filter divergence where the high-level accessors
-/// silently drop FFFD while `extract_chars` keeps them, producing
-/// empty `extract_text` output on pages whose visible glyphs all
-/// map to FFFD (e.g. the MSAM10 math-symbol font).
-///
-/// The default is `false` to preserve historical fixture output
-/// byte-identical for the no-FFFD-glyph case; downstream callers
-/// that want to surface unmapped glyphs to the user opt in by
-/// setting `true`.
-pub fn set_preserve_unmapped_glyphs(preserve: bool) -> bool {
-    PRESERVE_UNMAPPED_GLYPHS.swap(preserve, Ordering::SeqCst)
-}
-
 /// Whether a colour that `plan`, the space the resource `name` names, did not
 /// convert leaves the reported colour as it was: always for a space with no
 /// colour of its own (the `/None` colorant, a Pattern: §8.6.6.4, §8.6.6.5),
@@ -127,6 +106,7 @@ pub(crate) fn preserve_unmapped_glyphs() -> bool {
 /// This enum tracks why a space was inserted (or not), which helps with
 /// debugging and understanding the text extraction behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum SpaceSource {
     /// Space triggered by TJ offset value (negative offset > threshold)
     /// Confidence: 0.95 (explicit PDF positioning signal)
@@ -337,113 +317,13 @@ impl TextExtractionConfig {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
+    /// use crate::extractors::TextExtractionConfig;
     ///
     /// let config = TextExtractionConfig::new();
     /// assert_eq!(config.space_insertion_threshold, -120.0);
     /// ```
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Create a configuration with custom space insertion threshold.
-    ///
-    /// # Arguments
-    ///
-    /// * `threshold` - Negative offset threshold for space insertion (in text space units)
-    ///
-    /// **Note**: This uses the static threshold. For better results, consider using
-    /// `with_word_margin_ratio()` with adaptive thresholds enabled.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
-    ///
-    /// // More aggressive space insertion
-    /// let config = TextExtractionConfig::with_space_threshold(-80.0);
-    ///
-    /// // Disable space insertion entirely
-    /// let no_spaces = TextExtractionConfig::with_space_threshold(f32::NEG_INFINITY);
-    /// ```
-    pub fn with_space_threshold(threshold: f32) -> Self {
-        Self {
-            profile: None,
-            space_insertion_threshold: threshold,
-            word_margin_ratio: 0.1,
-            use_adaptive_tj_threshold: false, // Static threshold mode
-            word_boundary_mode: WordBoundaryMode::default(),
-        }
-    }
-
-    /// Create a configuration with custom word margin ratio for adaptive TJ thresholds.
-    ///
-    /// # Arguments
-    ///
-    /// * `ratio` - Word margin ratio as fraction of average glyph width (typically 0.05-0.15)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
-    ///
-    /// // Standard adaptive thresholds (matches pdfplumber)
-    /// let config = TextExtractionConfig::with_word_margin_ratio(0.1);
-    ///
-    /// // More aggressive (wider thresholds, more spaces)
-    /// let aggressive = TextExtractionConfig::with_word_margin_ratio(0.15);
-    ///
-    /// // More conservative (narrower thresholds, fewer spaces)
-    /// let conservative = TextExtractionConfig::with_word_margin_ratio(0.05);
-    /// ```
-    pub fn with_word_margin_ratio(ratio: f32) -> Self {
-        Self {
-            profile: None,
-            space_insertion_threshold: -120.0, // Fallback value
-            word_margin_ratio: ratio,
-            use_adaptive_tj_threshold: true, // Adaptive threshold mode
-            word_boundary_mode: WordBoundaryMode::default(),
-        }
-    }
-
-    /// Set the word margin ratio on an existing configuration (builder pattern).
-    ///
-    /// # Arguments
-    ///
-    /// * `ratio` - Word margin ratio as fraction of average glyph width
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
-    ///
-    /// let config = TextExtractionConfig::new()
-    ///     .set_word_margin_ratio(0.15);
-    /// ```
-    pub fn set_word_margin_ratio(mut self, ratio: f32) -> Self {
-        self.word_margin_ratio = ratio;
-        self.use_adaptive_tj_threshold = true;
-        self
-    }
-
-    /// Enable or disable adaptive TJ thresholds (builder pattern).
-    ///
-    /// # Arguments
-    ///
-    /// * `enabled` - Whether to use adaptive thresholds based on font metrics
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
-    ///
-    /// // Use static threshold only
-    /// let config = TextExtractionConfig::new()
-    ///     .set_adaptive_tj_threshold(false);
-    /// ```
-    pub fn set_adaptive_tj_threshold(mut self, enabled: bool) -> Self {
-        self.use_adaptive_tj_threshold = enabled;
-        self
     }
 
     /// Set the extraction profile and apply its threshold configuration (builder pattern).
@@ -458,8 +338,8 @@ impl TextExtractionConfig {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::extractors::TextExtractionConfig;
-    /// use pdf_oxide::config::ExtractionProfile;
+    /// use crate::extractors::TextExtractionConfig;
+    /// use crate::config::ExtractionProfile;
     ///
     /// // Use ACADEMIC profile for research papers
     /// let config = TextExtractionConfig::new()
@@ -692,233 +572,6 @@ impl Default for SpanMergingConfig {
             column_boundary_threshold_pt: 5.0,
             severe_overlap_threshold_pt: -0.5,
             use_adaptive_threshold: true, // Enabled by default for better quality
-            adaptive_config: None,
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-}
-
-#[allow(deprecated)] // initialises the fields kept for compatibility
-impl SpanMergingConfig {
-    /// Create a new configuration with default values.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::new();
-    /// assert_eq!(config.space_threshold_em_ratio, 0.25);
-    /// ```
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Create a configuration with aggressive space insertion (for dense layouts).
-    ///
-    /// Records lower spacing thresholds:
-    /// - space_threshold_em_ratio: 0.15 (instead of 0.25)
-    /// - conservative_threshold_pt: 0.1 (instead of 0.3)
-    ///
-    /// The extractor reads neither (see the struct documentation), so the word
-    /// gaps are the same as the default's.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::aggressive();
-    /// ```
-    pub fn aggressive() -> Self {
-        Self {
-            space_threshold_em_ratio: 0.15,
-            conservative_threshold_pt: 0.1,
-            column_boundary_threshold_pt: 5.0,
-            severe_overlap_threshold_pt: -0.5,
-            use_adaptive_threshold: false,
-            adaptive_config: None,
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-
-    /// Create a configuration with conservative space insertion (for formal documents).
-    ///
-    /// Records higher spacing thresholds:
-    /// - space_threshold_em_ratio: 0.33 (instead of 0.25)
-    /// - conservative_threshold_pt: 0.3 (instead of 0.1)
-    ///
-    /// The extractor reads neither (see the struct documentation), so the word
-    /// gaps are the same as the default's.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::conservative();
-    /// ```
-    pub fn conservative() -> Self {
-        Self {
-            space_threshold_em_ratio: 0.33,
-            conservative_threshold_pt: 0.3, // Reduced from 0.5 (was too aggressive for policy docs)
-            column_boundary_threshold_pt: 5.0,
-            severe_overlap_threshold_pt: -0.5,
-            use_adaptive_threshold: false,
-            adaptive_config: None,
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-
-    /// Create a configuration with custom thresholds.
-    ///
-    /// # Arguments
-    ///
-    /// * `space_threshold_em` - Space threshold as em ratio (recorded, not read)
-    /// * `conservative_pt` - Conservative gap threshold in points (recorded, not read)
-    /// * `column_boundary_pt` - Column boundary threshold in points
-    /// * `overlap_pt` - Severe overlap threshold in points
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::custom(0.2, 0.2, 6.0, -0.3);
-    /// ```
-    pub fn custom(
-        space_threshold_em: f32,
-        conservative_pt: f32,
-        column_boundary_pt: f32,
-        overlap_pt: f32,
-    ) -> Self {
-        Self {
-            space_threshold_em_ratio: space_threshold_em,
-            conservative_threshold_pt: conservative_pt,
-            column_boundary_threshold_pt: column_boundary_pt,
-            severe_overlap_threshold_pt: overlap_pt,
-            use_adaptive_threshold: false,
-            adaptive_config: None,
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-
-    /// Create a configuration with adaptive threshold enabled (default settings).
-    ///
-    /// Sets `use_adaptive_threshold` and `adaptive_config`, which the extractor
-    /// does not read (see the struct documentation), so the word gaps are the
-    /// same as the default's. Values recorded:
-    /// - space_threshold_em_ratio: 0.25
-    /// - conservative_threshold_pt: 0.1
-    /// - column_boundary_threshold_pt: 5.0
-    /// - severe_overlap_threshold_pt: -0.5
-    /// - adaptive_config: AdaptiveThresholdConfig::default()
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::adaptive();
-    /// assert!(config.use_adaptive_threshold);
-    /// ```
-    pub fn adaptive() -> Self {
-        Self {
-            space_threshold_em_ratio: 0.25,
-            conservative_threshold_pt: 0.1,
-            column_boundary_threshold_pt: 5.0,
-            severe_overlap_threshold_pt: -0.5,
-            use_adaptive_threshold: true,
-            adaptive_config: Some(
-                crate::extractors::gap_statistics::AdaptiveThresholdConfig::default(),
-            ),
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-
-    /// Create a configuration with adaptive threshold and custom settings.
-    ///
-    /// # Arguments
-    ///
-    /// * `adaptive_config` - Custom adaptive threshold configuration
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::{SpanMergingConfig, AdaptiveThresholdConfig};
-    ///
-    /// let config = SpanMergingConfig::adaptive_with_config(
-    ///     AdaptiveThresholdConfig::policy_documents()
-    /// );
-    /// assert!(config.use_adaptive_threshold);
-    /// ```
-    pub fn adaptive_with_config(
-        adaptive_config: crate::extractors::gap_statistics::AdaptiveThresholdConfig,
-    ) -> Self {
-        Self {
-            space_threshold_em_ratio: 0.25,
-            conservative_threshold_pt: 0.1,
-            column_boundary_threshold_pt: 5.0,
-            severe_overlap_threshold_pt: -0.5,
-            use_adaptive_threshold: true,
-            adaptive_config: Some(adaptive_config),
-            detect_email_patterns: false,
-            email_threshold_multiplier: 2.5,
-            detect_citation_markers: false,
-            citation_font_size_ratio: 0.75,
-            merge_tm_tj_runs: true,
-        }
-    }
-
-    /// Create a configuration using the legacy fixed-threshold approach.
-    ///
-    /// The extractor reads neither the fixed threshold nor the adaptive switch
-    /// (see the struct documentation), so this gives the same word gaps as
-    /// `SpanMergingConfig::default()`; it differs only in the fields recorded.
-    ///
-    /// **Default values**:
-    /// - space_threshold_em_ratio: 0.25 (standard word spacing)
-    /// - conservative_threshold_pt: 0.1 (tight font metric threshold)
-    /// - column_boundary_threshold_pt: 5.0 (standard column separation)
-    /// - severe_overlap_threshold_pt: -0.5 (standard overlap tolerance)
-    /// - use_adaptive_threshold: false (no automatic adjustment)
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::SpanMergingConfig;
-    ///
-    /// let config = SpanMergingConfig::legacy();
-    /// assert!(!config.use_adaptive_threshold);
-    /// assert_eq!(config.conservative_threshold_pt, 0.1);
-    /// ```
-    pub fn legacy() -> Self {
-        Self {
-            space_threshold_em_ratio: 0.25,
-            conservative_threshold_pt: 0.1,
-            column_boundary_threshold_pt: 5.0,
-            severe_overlap_threshold_pt: -0.5,
-            use_adaptive_threshold: false, // Fixed thresholds, no adaptive
             adaptive_config: None,
             detect_email_patterns: false,
             email_threshold_multiplier: 2.5,
@@ -1535,7 +1188,6 @@ impl InkIndex {
                     category: crate::extractors::warnings::WarningCategory::OperatorCapExceeded,
                     page: None,
                     message,
-                    spec_section: None,
                 },
             );
             return false;
@@ -2250,7 +1902,6 @@ fn build_boundary_characters(
             },
             font_size,
             is_ligature: false, // Not relevant for tiebreaker mode
-            original_ligature: None,
             protected_from_split: false,
         },
         CharacterInfo {
@@ -2261,7 +1912,6 @@ fn build_boundary_characters(
             tj_offset: None,
             font_size,
             is_ligature: false, // Not relevant for tiebreaker mode
-            original_ligature: None,
             protected_from_split: false,
         },
     ];
@@ -3193,10 +2843,6 @@ struct MarkedContentContext {
     /// flips this flag; subsequent Tj operators see it and skip the
     /// replacement path.
     actual_text_emitted: bool,
-    /// Expansion text for abbreviations (PDF Spec Section 14.9.5)
-    /// The /E entry provides the expansion of an abbreviation or acronym.
-    /// e.g., "PDF" might expand to "Portable Document Format"
-    expansion: Option<String>,
     /// Whether this marked content context is an excluded Optional Content Group (layer).
     ///
     /// Set when tag is "OC" and the OCG /Name matches one of the excluded layers.
@@ -3231,20 +2877,6 @@ std::thread_local! {
     /// Whether a walk on this thread left out text a clip hides since this
     /// was last taken (see [`take_clipped_text_left_out`]).
     static CLIPPED_LEFT_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Run `f` with every walk on this thread keeping the text a clip hides,
-/// flagged: the reading of a page's spans and characters, which carry it.
-pub(crate) fn with_clipped_text_kept<T>(f: impl FnOnce() -> T) -> T {
-    let before = KEEP_CLIPPED.with(|k| k.replace(true));
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            KEEP_CLIPPED.with(|k| k.set(self.0));
-        }
-    }
-    let _restore = Restore(before);
-    f()
 }
 
 /// Whether a walk on this thread left out text a clip hides since the last
@@ -3773,7 +3405,7 @@ impl<'doc> TextExtractor<'doc> {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::extractors::TextExtractor;
+    /// use crate::extractors::TextExtractor;
     ///
     /// let extractor = TextExtractor::new();
     /// ```
@@ -3790,7 +3422,7 @@ impl<'doc> TextExtractor<'doc> {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::extractors::{TextExtractor, TextExtractionConfig};
+    /// use crate::extractors::{TextExtractor, TextExtractionConfig};
     ///
     /// // Use custom space threshold
     /// let config = TextExtractionConfig::with_space_threshold(-80.0);
@@ -4075,29 +3707,6 @@ impl<'doc> TextExtractor<'doc> {
             .unwrap_or(crate::structure::McidScope::Page(0))
     }
 
-    /// Create a new text extractor with custom merging configuration.
-    ///
-    /// This allows fine-tuning how adjacent spans are merged and when spaces
-    /// are inserted, useful for documents with unusual spacing patterns.
-    ///
-    /// # Arguments
-    ///
-    /// * `merging_config` - Configuration for span merging thresholds
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::extractors::{TextExtractor, SpanMergingConfig};
-    ///
-    /// // Use aggressive space insertion for dense layouts
-    /// let config = SpanMergingConfig::aggressive();
-    /// let extractor = TextExtractor::new().with_merging_config(config);
-    /// ```
-    pub fn with_merging_config(mut self, merging_config: SpanMergingConfig) -> Self {
-        self.merging_config = merging_config;
-        self
-    }
-
     /// Set the resources dictionary for this extractor.
     ///
     /// This allows the extractor to access XObjects and fonts during extraction.
@@ -4186,32 +3795,11 @@ impl<'doc> TextExtractor<'doc> {
     // Debug/profiling helpers — exposed for examples/debug_katalog.rs
     // ========================================================================
 
-    /// Convenience wrapper: identical to `set_document`.
-    pub fn set_document_ptr(&mut self, doc: &'doc crate::document::PdfDocument) {
-        self.set_document(doc);
-    }
-
-    /// Prepare for span extraction mode (same setup as extract_text_spans preamble).
-    pub fn prepare_for_span_extraction(&mut self) {
-        self.extract_spans = true;
-        self.spans.clear();
-        self.span_sequence_counter = 0;
-        self.span_fonts.clear();
-        self.glued_span_fonts.clear();
-        self.spacing_records.clear();
-    }
-
     /// Runs one operator, for tests that drive the extractor operator by
     /// operator.
     #[cfg(test)]
     pub(crate) fn execute_operator_public(&mut self, op: crate::content::Operator) -> Result<()> {
         self.execute_operator(op)
-    }
-
-    /// Flushes the buffered `TJ` span, for the same tests.
-    #[cfg(test)]
-    pub(crate) fn flush_public(&mut self) -> Result<()> {
-        self.flush_tj_span_buffer()
     }
 
     /// A `TJ` number as the value the word-space test weighs, in thousandths
@@ -4543,7 +4131,6 @@ impl<'doc> TextExtractor<'doc> {
                  from its middle, without the point it begins at, so its shape is unknown; \
                  the text it bounds is kept"
             ),
-            spec_section: Some("8.5.2"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -5158,60 +4745,6 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
-    /// Calculate the average glyph width for a font.
-    ///
-    /// Computes the mean width of printable ASCII characters (codes 32-126)
-    /// in the given font, expressed in thousandths of em.
-    ///
-    /// # Fallback
-    ///
-    /// If the font doesn't have a widths array, uses the font's default width.
-    ///
-    /// # Performance
-    ///
-    /// This is relatively efficient, typically iterating over 95 ASCII characters.
-    /// In practice, most fonts have widths arrays, so this completes quickly.
-    fn calculate_average_glyph_width(&self, font: &FontInfo) -> f32 {
-        const PRINTABLE_ASCII_START: u32 = 32; // Space
-        const PRINTABLE_ASCII_END: u32 = 126; // Tilde
-
-        // If no widths array, use default width
-        let Some(ref widths) = font.widths else {
-            return font.default_width;
-        };
-
-        // We need FirstChar and LastChar to map character codes to width indices
-        let Some(first_char) = font.first_char else {
-            return font.default_width;
-        };
-        let Some(last_char) = font.last_char else {
-            return font.default_width;
-        };
-
-        // Collect widths for all printable ASCII characters
-        let mut total_width = 0.0;
-        let mut count = 0;
-
-        for char_code in PRINTABLE_ASCII_START..=PRINTABLE_ASCII_END {
-            if char_code >= first_char && char_code <= last_char {
-                // This character is in the widths array
-                let index = (char_code - first_char) as usize;
-                if index < widths.len() {
-                    total_width += widths[index];
-                    count += 1;
-                }
-            }
-        }
-
-        // Return average if we found any widths
-        if count > 0 {
-            total_width / count as f32
-        } else {
-            // Fallback if no widths in range
-            font.default_width
-        }
-    }
-
     /// Select font resource `font` at `size`, as `Tf` does (§9.3.1).
     fn select_font(&mut self, font: String, size: f32) -> Result<()> {
         // Skip the flush and the reports when the same font is selected again
@@ -5352,8 +4885,8 @@ impl<'doc> TextExtractor<'doc> {
     /// # Examples
     ///
     /// ```no_run
-    /// # use pdf_oxide::extractors::TextExtractor;
-    /// # use pdf_oxide::fonts::FontInfo;
+    /// # use crate::extractors::TextExtractor;
+    /// # use crate::fonts::FontInfo;
     /// # fn example(font: FontInfo) {
     /// let mut extractor = TextExtractor::new();
     /// extractor.add_font("F1".to_string(), font);
@@ -5522,28 +5055,6 @@ impl<'doc> TextExtractor<'doc> {
         Ok(Some(font))
     }
 
-    /// Build every font the extractor names and has not built, for a caller
-    /// that reads the whole font set. Each build that fails is reported.
-    pub(crate) fn build_named_fonts(&mut self, doc: &crate::document::PdfDocument) {
-        let mut named: Vec<(String, ObjectRef)> = self
-            .pending_fonts
-            .iter()
-            .map(|(k, r)| (k.clone(), *r))
-            .collect();
-        named.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        for (name, font_ref) in named {
-            match doc.build_named_font(self, &name, font_ref) {
-                Some(font) => self.set_font(name, font),
-                None => {
-                    self.note_font_change(&name);
-                    self.pending_fonts.remove(&name);
-                    self.pending_version += 1;
-                },
-            }
-        }
-        self.share_truetype_cmaps();
-    }
-
     /// The fonts the extractor holds and the ones it names to build, for a
     /// font set the document caches.
     pub(crate) fn font_slots(&self) -> Vec<(String, crate::document::FontSlot)> {
@@ -5629,14 +5140,6 @@ impl<'doc> TextExtractor<'doc> {
             return;
         }
         self.set_font(name.to_string(), Arc::clone(font));
-    }
-
-    /// Return the current font set for caching purposes.
-    pub fn get_font_set(&self) -> Vec<(String, Arc<FontInfo>)> {
-        self.fonts
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
-            .collect()
     }
 
     /// Share TrueType cmap tables between fonts with matching base font names.
@@ -5925,7 +5428,7 @@ impl<'doc> TextExtractor<'doc> {
     /// # Examples
     ///
     /// ```no_run
-    /// # use pdf_oxide::extractors::TextExtractor;
+    /// # use crate::extractors::TextExtractor;
     /// # fn example(content_data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     /// let mut extractor = TextExtractor::new();
     /// let chars = extractor.extract(content_data)?;
@@ -6282,16 +5785,6 @@ impl<'doc> TextExtractor<'doc> {
     /// overlaps, touching runs).
     pub(crate) fn keep_stream_order(&mut self) {
         self.keep_stream_order = true;
-    }
-
-    /// Same extraction as [`Self::extract`], but hands the buffer over instead
-    /// of copying it. Every `TextChar` owns a `font_name` String, so `extract`'s
-    /// clone re-allocates once per glyph — measurable on long documents. Leaves
-    /// `self.chars` empty, so callers that read `char_count`/`chars` afterwards
-    /// must keep using [`Self::extract`].
-    pub fn extract_owned(&mut self, content_stream: &[u8]) -> Result<Vec<TextChar>> {
-        self.extract_into_self(content_stream)?;
-        Ok(std::mem::take(&mut self.chars))
     }
 
     /// Deduplicate overlapping characters on the same line.
@@ -10813,7 +10306,7 @@ impl<'doc> TextExtractor<'doc> {
                     pagination_by_position: false,
                     actual_text: None, // BMC doesn't have ActualText
                     actual_text_emitted: false,
-                    expansion: None,          // BMC doesn't have expansion
+                    // BMC doesn't have expansion
                     is_excluded_layer: false, // BMC cannot carry OCG properties
                     own_mcid: None,           // BMC carries no MCID
                     bdc_seq: self.next_bdc_seq,
@@ -10836,7 +10329,6 @@ impl<'doc> TextExtractor<'doc> {
                 // Properties can be an inline dictionary or a name referencing /Properties resource
                 let mut actual_text = None;
                 let mut artifact_type = None;
-                let mut expansion = None;
                 let mut own_mcid: Option<u32> = None;
 
                 let mut is_excluded_layer = false;
@@ -10867,7 +10359,6 @@ impl<'doc> TextExtractor<'doc> {
                                              content stream can number (0 to 2^31 - 1); the run is \
                                              read as unmarked"
                                         ),
-                                        spec_section: Some("14.7.4.2"),
                                     };
                                     match self.document {
                                         Some(doc) => doc.push_structured_warning(warning),
@@ -10892,13 +10383,6 @@ impl<'doc> TextExtractor<'doc> {
                             if let Some(mcid) = self.current_mcid {
                                 self.mc_actualtext_mcids.insert(mcid);
                             }
-                        }
-                    }
-
-                    if let Some(expansion_obj) = props_dict.get("E") {
-                        if let Some(text_bytes) = expansion_obj.as_string() {
-                            expansion = Some(Self::decode_pdf_text_string(text_bytes));
-                            log::debug!("Marked content has expansion /E: {:?}", expansion);
                         }
                     }
 
@@ -10982,7 +10466,6 @@ impl<'doc> TextExtractor<'doc> {
                     pagination_by_position,
                     actual_text,
                     actual_text_emitted: false,
-                    expansion,
                     is_excluded_layer,
                     own_mcid,
                     bdc_seq: self.next_bdc_seq,
@@ -11581,8 +11064,6 @@ impl<'doc> TextExtractor<'doc> {
                                 let font_name = state.font_name.clone();
                                 let font_size = state.font_size;
                                 let fill_color_rgb = state.fill_color_rgb;
-                                let stroke_color_rgb = state.stroke_color_rgb;
-                                let render_mode = state.render_mode;
 
                                 // Calculate effective font size (accounting for CTM and text matrix scaling)
                                 let combined = text_matrix.multiply(&ctm);
@@ -11609,7 +11090,7 @@ impl<'doc> TextExtractor<'doc> {
                                 // §9.3.7: the rise is the text-space y (see `flush`).
                                 let text_pos = text_matrix.transform_point(0.0, text_rise);
                                 let pos = ctm.transform_point(text_pos.x, text_pos.y);
-                                let (r, g, b) = fill_color_rgb;
+                                let (_r, _g, _b) = fill_color_rgb;
                                 let is_italic_space = font_name
                                     .as_ref()
                                     .and_then(|name| self.fonts.get(name))
@@ -11628,7 +11109,6 @@ impl<'doc> TextExtractor<'doc> {
                                 let mut space_char = TextChar {
                                     // The library's space for a word gap, not
                                     // a glyph the stream shows.
-                                    synthetic: true,
                                     sequence: 0,
                                     char: ' ',
                                     bbox: Rect::new(
@@ -11640,32 +11120,11 @@ impl<'doc> TextExtractor<'doc> {
                                     font_name: font_name_str,
                                     font_size: effective_font_size,
                                     font_weight,
-                                    color: Color::new(r, g, b),
-                                    stroke_color: Some(Color::from(stroke_color_rgb)),
-                                    render_mode,
                                     mcid: self.current_mcid,
                                     is_italic: is_italic_space,
-                                    is_monospace: false,
                                     // Transformation properties (v0.3.1)
-                                    origin_x: pos.x,
-                                    origin_y: pos.y,
                                     rotation_degrees,
                                     advance_width: tx.abs(),
-                                    rendered_advance: tx.abs(),
-                                    ascent: font.map(|f| f.ascent).unwrap_or(DEFAULT_ASCENT_EM)
-                                        * effective_font_size,
-                                    font_ascent: font.and_then(|f| f.declared_ascent),
-                                    font_descent: font.and_then(|f| f.declared_descent),
-                                    descent: font.map(|f| f.descent).unwrap_or(DEFAULT_DESCENT_EM)
-                                        * effective_font_size,
-                                    matrix: Some([
-                                        final_matrix.a,
-                                        final_matrix.b,
-                                        final_matrix.c,
-                                        final_matrix.d,
-                                        final_matrix.e,
-                                        final_matrix.f,
-                                    ]),
                                     clipped: false,
                                 };
                                 // A space lays down no ink to hide.
@@ -12159,7 +11618,6 @@ impl<'doc> TextExtractor<'doc> {
                     category: crate::extractors::warnings::WarningCategory::OperatorCapExceeded,
                     page: None,
                     message,
-                    spec_section: None,
                 },
             );
         }
@@ -12319,7 +11777,6 @@ impl<'doc> TextExtractor<'doc> {
                  were not extracted; no reader can see them at any zoom",
                 Self::MIN_LEGIBLE_FONT_SIZE_PT
             ),
-            spec_section: Some("9.4.4"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -12364,7 +11821,6 @@ impl<'doc> TextExtractor<'doc> {
                         "font /{font} has codes that neither its ToUnicode nor any other \
                          method maps to Unicode; they were extracted as U+FFFD"
                     ),
-                    spec_section: Some("9.10.2"),
                 };
                 match self.document {
                     Some(doc) => doc.push_structured_warning(warning),
@@ -12399,7 +11855,6 @@ impl<'doc> TextExtractor<'doc> {
                          name maps; they were read as Unicode code points, which is a guess"
                     )
                 },
-                spec_section: Some("9.10.2"),
             };
             match self.document {
                 Some(doc) => doc.push_structured_warning(warning),
@@ -12504,7 +11959,6 @@ impl<'doc> TextExtractor<'doc> {
             message: "text is shown before any Tf selects a font: the font and its size have \
                       no initial value, so the run is extracted at 12 pt with no glyph widths"
                 .to_string(),
-            spec_section: Some("9.3.1"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -12529,7 +11983,6 @@ impl<'doc> TextExtractor<'doc> {
                  extracted with no glyph widths, so positions and word breaks in that \
                  run are approximate"
             ),
-            spec_section: Some("7.8.3"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -12558,7 +12011,6 @@ impl<'doc> TextExtractor<'doc> {
                  glyph names; its codes have no Unicode by any method of §9.10.2 and its \
                  text is not extracted"
             ),
-            spec_section: Some("9.10.2"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -12582,7 +12034,6 @@ impl<'doc> TextExtractor<'doc> {
                 "{which} limit of {limit} reached; form XObjects past it were not read, so \
                  this page's text is incomplete"
             ),
-            spec_section: Some("Annex C"),
         };
         match self.document {
             Some(doc) => doc.push_structured_warning(warning),
@@ -13185,7 +12636,6 @@ impl<'doc> TextExtractor<'doc> {
                                     "they were left out"
                                 }
                             ),
-                            spec_section: Some("8.10.1"),
                         };
                         match self.document {
                             Some(doc) => doc.push_structured_warning(warning),
@@ -13649,7 +13099,6 @@ impl<'doc> TextExtractor<'doc> {
                                     tj_offset: None, // Will be set if next element is Offset
                                     font_size,
                                     is_ligature,
-                                    original_ligature: None,
                                     protected_from_split: false,
                                 };
 
@@ -14266,7 +13715,6 @@ impl<'doc> TextExtractor<'doc> {
                         tj_offset: char_info.tj_offset,
                         font_size,
                         is_ligature: false,
-                        original_ligature: Some(ligature_char),
                         protected_from_split: char_info.protected_from_split,
                     });
                     x_offset += components[0].1;
@@ -14281,7 +13729,6 @@ impl<'doc> TextExtractor<'doc> {
                             tj_offset: None,
                             font_size,
                             is_ligature: false,
-                            original_ligature: Some(ligature_char),
                             protected_from_split: false,
                         });
                         x_offset += comp_width;
@@ -15639,8 +15086,6 @@ impl<'doc> TextExtractor<'doc> {
         let text_rise = state.text_rise;
         let font_size = state.font_size;
         let fill_color_rgb = state.fill_color_rgb;
-        let stroke_color_rgb = state.stroke_color_rgb;
-        let render_mode = state.render_mode;
         let font = self.cached_current_font.as_deref();
 
         let start = {
@@ -15654,8 +15099,6 @@ impl<'doc> TextExtractor<'doc> {
         let n = chars.len() as f32;
         let (dx, dy) = ((end.x - start.x) / n, (end.y - start.y) / n);
         let step = (dx * dx + dy * dy).sqrt();
-        // The advance in text space, for the matrix each char carries.
-        let text_step = (after.e - before.e).hypot(after.f - before.f) / n;
 
         let combined = before.multiply(&ctm);
         let effective_font_size = font_size * combined.across_axis_scale();
@@ -15674,8 +15117,7 @@ impl<'doc> TextExtractor<'doc> {
             ),
             None => (FontWeight::Normal, false),
         };
-        let (r, g, b) = fill_color_rgb;
-        let color = Color::new(r, g, b);
+        let (_r, _g, _b) = fill_color_rgb;
 
         for (i, c) in chars.into_iter().enumerate() {
             let (ox, oy) = (start.x + dx * i as f32, start.y + dy * i as f32);
@@ -15686,37 +15128,16 @@ impl<'doc> TextExtractor<'doc> {
                 ));
             self.chars.push(TextChar {
                 clipped,
-                synthetic: false,
                 sequence: 0,
                 char: c,
                 bbox: Rect::new(ox, oy, step, effective_font_size),
                 font_name: font.map(|f| f.base_font.clone()).unwrap_or_default(),
                 font_size: effective_font_size,
                 font_weight,
-                color,
-                stroke_color: Some(Color::from(stroke_color_rgb)),
-                render_mode,
                 mcid: self.current_mcid,
                 is_italic,
-                is_monospace: false,
-                origin_x: ox,
-                origin_y: oy,
                 rotation_degrees,
                 advance_width: step,
-                rendered_advance: step,
-                ascent: font.map(|f| f.ascent).unwrap_or(DEFAULT_ASCENT_EM) * effective_font_size,
-                font_ascent: font.and_then(|f| f.declared_ascent),
-                font_descent: font.and_then(|f| f.declared_descent),
-                descent: font.map(|f| f.descent).unwrap_or(DEFAULT_DESCENT_EM)
-                    * effective_font_size,
-                matrix: Some([
-                    combined.a,
-                    combined.b,
-                    combined.c,
-                    combined.d,
-                    combined.e + text_step * i as f32 * combined.a.signum(),
-                    combined.f,
-                ]),
             });
         }
     }
@@ -15730,8 +15151,6 @@ impl<'doc> TextExtractor<'doc> {
         let char_space = state.char_space;
         let word_space = state.word_space;
         let fill_color_rgb = state.fill_color_rgb;
-        let stroke_color_rgb = state.stroke_color_rgb;
-        let render_mode = state.render_mode;
         let ctm = state.ctm;
         let wmode = state.text_wmode;
 
@@ -15817,7 +15236,6 @@ impl<'doc> TextExtractor<'doc> {
 
             // For TextChar, we use the device-space width
             let glyph_width_device_space = glyph_width_user_space * combined_char.a.abs();
-            let tx_device_space = tx * combined_char.a.abs();
             let height_device_space = effective_font_size;
             // Quiet unused-mut warning when wmode != 0 and tx is read-only after this point.
             let _ = &mut tx;
@@ -15837,8 +15255,7 @@ impl<'doc> TextExtractor<'doc> {
             };
 
             // Get color
-            let (r, g, b) = fill_color_rgb;
-            let color = Color::new(r, g, b);
+            let (_r, _g, _b) = fill_color_rgb;
 
             // Compose CTM and text_matrix for full transformation
             let final_matrix = text_matrix.multiply(&ctm);
@@ -15863,15 +15280,6 @@ impl<'doc> TextExtractor<'doc> {
             } else {
                 glyph_width_user_space
             };
-            // Spread the total advance evenly across the ligature's output chars.
-            // Tc applies once per character *code*, not per output glyph, so this
-            // approximation slightly over-distributes Tc for multi-char ligatures —
-            // the same trade-off advance_width already makes for glyph_width_device.
-            let rendered_advance_per_char = if char_count > 0 {
-                tx_device_space / char_count as f32
-            } else {
-                tx_device_space
-            };
 
             let vertical_origin_shift = match (wmode, font) {
                 (1, Some(f)) => {
@@ -15893,7 +15301,6 @@ impl<'doc> TextExtractor<'doc> {
 
                 if !should_skip {
                     let x_offset_device = char_index as f32 * char_width_device;
-                    let x_offset_user = char_index as f32 * char_width_user;
 
                     let mut char_origin_x = pos.x + x_offset_device;
                     let mut char_origin_y = pos.y;
@@ -15956,38 +15363,16 @@ impl<'doc> TextExtractor<'doc> {
                     }
 
                     let mut text_char = TextChar {
-                        synthetic: false,
                         sequence: 0,
                         char: unicode_char,
                         bbox,
                         font_name: font.map(|f| f.base_font.clone()).unwrap_or_default(),
                         font_size: effective_font_size,
                         font_weight,
-                        color,
-                        stroke_color: Some(Color::from(stroke_color_rgb)),
-                        render_mode,
                         mcid: self.current_mcid,
                         is_italic: is_italic_char,
-                        is_monospace: false,
-                        origin_x: char_origin_x,
-                        origin_y: char_origin_y,
                         rotation_degrees,
                         advance_width: char_width_device,
-                        rendered_advance: rendered_advance_per_char,
-                        ascent: font.map(|f| f.ascent).unwrap_or(DEFAULT_ASCENT_EM)
-                            * effective_font_size,
-                        font_ascent: font.and_then(|f| f.declared_ascent),
-                        font_descent: font.and_then(|f| f.declared_descent),
-                        descent: font.map(|f| f.descent).unwrap_or(DEFAULT_DESCENT_EM)
-                            * effective_font_size,
-                        matrix: Some([
-                            final_matrix.a,
-                            final_matrix.b,
-                            final_matrix.c,
-                            final_matrix.d,
-                            final_matrix.e + x_offset_user,
-                            final_matrix.f,
-                        ]),
                         clipped: false,
                     };
 
@@ -16006,16 +15391,6 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         Ok(())
-    }
-
-    /// Get the number of extracted characters.
-    pub fn char_count(&self) -> usize {
-        self.chars.len()
-    }
-
-    /// Clear all extracted characters.
-    pub fn clear(&mut self) {
-        self.chars.clear();
     }
 }
 
@@ -16815,52 +16190,10 @@ fn test_space_threshold_default() {
 }
 
 #[test]
-fn test_space_threshold_custom() {
-    // Test custom threshold configuration
-    let config = TextExtractionConfig::with_space_threshold(-80.0);
-    assert_eq!(config.space_insertion_threshold, -80.0);
-
-    let extractor = TextExtractor::with_config(config);
-    assert_eq!(extractor.config.space_insertion_threshold, -80.0);
-}
-
-#[test]
-fn test_space_threshold_disabled() {
-    // Test that threshold can be disabled with NEG_INFINITY
-    let config = TextExtractionConfig::with_space_threshold(f32::NEG_INFINITY);
-    assert_eq!(config.space_insertion_threshold, f32::NEG_INFINITY);
-
-    let extractor = TextExtractor::with_config(config);
-    assert_eq!(extractor.config.space_insertion_threshold, f32::NEG_INFINITY);
-}
-
-#[test]
 fn test_adaptive_enabled_by_default() {
     // Test that adaptive threshold is enabled by default
     let config = SpanMergingConfig::default();
     assert!(config.use_adaptive_threshold, "Adaptive threshold should be enabled by default");
-}
-
-#[test]
-fn test_legacy_mode_disables_adaptive() {
-    // Test that legacy() constructor provides backward-compatible behavior
-    let legacy = SpanMergingConfig::legacy();
-    assert!(!legacy.use_adaptive_threshold, "Legacy mode should disable adaptive threshold");
-    assert_eq!(legacy.conservative_threshold_pt, 0.1);
-}
-
-#[test]
-fn test_adaptive_constructor_enables_adaptive() {
-    // Test that adaptive() constructor enables adaptive threshold
-    let adaptive = SpanMergingConfig::adaptive();
-    assert!(
-        adaptive.use_adaptive_threshold,
-        "Adaptive constructor should enable adaptive threshold"
-    );
-    assert!(
-        adaptive.adaptive_config.is_some(),
-        "Adaptive constructor should set adaptive_config"
-    );
 }
 
 // ============================================================================
@@ -16940,140 +16273,6 @@ fn test_parse_artifact_type_empty() {
 // represented by the content stream (ligatures, decorated glyphs, formulas).
 // Per ISO 32000-1:2008 Section 14.9.4, ActualText takes precedence over
 // character extraction.
-
-#[test]
-fn test_marked_content_context_with_actual_text() {
-    // Verify MarkedContentContext correctly stores ActualText
-    let ctx = MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: Some("fi".to_string()), // Ligature expansion
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    };
-
-    assert_eq!(ctx.actual_text, Some("fi".to_string()));
-    assert!(!ctx.is_artifact);
-}
-
-#[test]
-fn test_marked_content_context_with_expansion() {
-    // Verify MarkedContentContext correctly stores /E expansion
-    let ctx = MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: None,
-        expansion: Some("Portable Document Format".to_string()),
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    };
-
-    assert_eq!(ctx.expansion, Some("Portable Document Format".to_string()));
-}
-
-#[test]
-fn test_marked_content_context_artifact_with_actual_text() {
-    // Verify artifacts can have ActualText (though typically they don't)
-    let ctx = MarkedContentContext {
-        pagination_by_position: false,
-        tag: "Artifact".to_string(),
-        is_artifact: true,
-        artifact_type: Some(ArtifactType::Pagination(PaginationSubtype::Header)),
-        actual_text: Some("Header text".to_string()),
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    };
-
-    assert!(ctx.is_artifact);
-    assert_eq!(ctx.actual_text, Some("Header text".to_string()));
-}
-
-#[test]
-fn test_get_current_actual_text_finds_first() {
-    // Verify get_current_actual_text returns first ActualText in stack
-    let mut extractor = TextExtractor::new();
-
-    // Push contexts with ActualText
-    extractor.marked_content_stack.push(MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: Some("outer text".to_string()),
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    });
-
-    extractor.marked_content_stack.push(MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: Some("inner text".to_string()),
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    });
-
-    // The outer replacement stands for the inner sequence too (§14.9.4).
-    let result = extractor.get_current_actual_text();
-    assert_eq!(result, Some("outer text".to_string()));
-}
-
-#[test]
-fn test_get_current_actual_text_skips_none() {
-    // Verify get_current_actual_text skips contexts without ActualText
-    let mut extractor = TextExtractor::new();
-
-    // Push context with ActualText
-    extractor.marked_content_stack.push(MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: Some("replacement text".to_string()),
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    });
-
-    // Push context without ActualText
-    extractor.marked_content_stack.push(MarkedContentContext {
-        pagination_by_position: false,
-        artifact_type: None,
-        tag: "Span".to_string(),
-        is_artifact: false,
-        actual_text: None,
-        expansion: None,
-        is_excluded_layer: false,
-        actual_text_emitted: false,
-        own_mcid: None,
-        bdc_seq: 0,
-    });
-
-    // Should find the ActualText from outer context
-    let result = extractor.get_current_actual_text();
-    assert_eq!(result, Some("replacement text".to_string()));
-}
 
 #[test]
 fn test_get_current_actual_text_returns_none_when_empty() {

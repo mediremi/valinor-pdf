@@ -47,7 +47,7 @@ use std::collections::HashMap;
 /// # Examples
 ///
 /// ```
-/// # use pdf_oxide::parser::decode_literal_string_escapes;
+/// # use crate::parser::decode_literal_string_escapes;
 /// let input = b"Section \\247 71.01";
 /// let decoded = decode_literal_string_escapes(input);
 /// assert_eq!(decoded, b"Section \xa7 71.01"); // \247 = § (section sign)
@@ -170,7 +170,7 @@ pub fn decode_literal_string_escapes(raw: &[u8]) -> Vec<u8> {
 /// # Example
 ///
 /// ```
-/// use pdf_oxide::parser::parse_object;
+/// use crate::parser::parse_object;
 ///
 /// let input = b"[ 1 2 /Name ]";
 /// let (remaining, obj) = parse_object(input).unwrap();
@@ -354,7 +354,6 @@ fn parse_stream_data<'a>(
             category: crate::extractors::warnings::WarningCategory::SpecViolation,
             page: None,
             message: msg.to_string(),
-            spec_section: Some("7.3.8.1"),
         });
         &input[1..]
     } else {
@@ -366,7 +365,6 @@ fn parse_stream_data<'a>(
             category: crate::extractors::warnings::WarningCategory::SpecViolation,
             page: None,
             message: msg.to_string(),
-            spec_section: Some("7.3.8.1"),
         });
         input
     };
@@ -422,7 +420,6 @@ fn parse_stream_data<'a>(
                     category: crate::extractors::warnings::WarningCategory::SpecViolation,
                     page: None,
                     message: msg,
-                    spec_section: Some("7.3.8.2"),
                 },
             );
             if let Some(pos) = find_endstream(input) {
@@ -491,7 +488,7 @@ fn find_endstream(input: &[u8]) -> Option<usize> {
 /// # Example
 ///
 /// ```
-/// use pdf_oxide::parser::parse_object;
+/// use crate::parser::parse_object;
 ///
 /// let input = b"[ 1 2 /Name (string) [ 3 4 ] ]";
 /// let (_, obj) = parse_object(input).unwrap();
@@ -572,7 +569,7 @@ pub(crate) fn parse_closed_dictionary(input: &[u8]) -> Option<HashMap<String, Ob
 /// # Example
 ///
 /// ```
-/// use pdf_oxide::parser::parse_object;
+/// use crate::parser::parse_object;
 ///
 /// let input = b"<< /Type /Page /Count 3 >>";
 /// let (_, obj) = parse_object(input).unwrap();
@@ -776,7 +773,6 @@ fn report_dropped_dictionary_entry(key: &str) {
         category: crate::extractors::warnings::WarningCategory::SpecViolation,
         page: None,
         message,
-        spec_section: Some("7.3.7"),
     });
 }
 
@@ -789,7 +785,7 @@ fn report_dropped_dictionary_entry(key: &str) {
 /// # Example
 ///
 /// ```
-/// use pdf_oxide::parser::decode_hex;
+/// use crate::parser::decode_hex;
 ///
 /// let decoded = decode_hex(b"48656C6C6F").unwrap();
 /// assert_eq!(decoded, b"Hello");

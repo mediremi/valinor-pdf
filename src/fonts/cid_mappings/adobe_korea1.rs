@@ -10,9 +10,6 @@
 use super::table::Table;
 use std::sync::OnceLock;
 
-/// The highest CID the Adobe-Korea1 table maps.
-pub(super) const MAX_KOREA1_CID: u16 = 18351;
-
 static KOREA1_BYTES: &[u8] = include_bytes!("adobe_korea1.bin");
 
 fn table() -> &'static Table {
@@ -28,10 +25,4 @@ pub(super) fn entries() -> impl Iterator<Item = (u16, u32)> {
 /// The Unicode value of a CID, as the code points it maps to.
 pub(super) fn lookup(cid: u16) -> Option<super::CidUnicode> {
     table().lookup(cid)
-}
-
-/// The number of entries in both maps.
-#[cfg(test)]
-pub(super) fn len() -> usize {
-    table().len()
 }

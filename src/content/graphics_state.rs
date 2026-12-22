@@ -39,7 +39,7 @@ impl Matrix {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// let m = Matrix::identity();
     /// assert_eq!(m.a, 1.0);
@@ -58,20 +58,6 @@ impl Matrix {
         }
     }
 
-    /// Whether this matrix is the identity (applies no transform).
-    ///
-    /// Callers that cache CTM-transformed coordinates use this to decide
-    /// whether the cache is safe to reuse across invocations — non-identity
-    /// matrices mean coordinates differ per call.
-    pub fn is_identity(&self) -> bool {
-        self.a == 1.0
-            && self.b == 0.0
-            && self.c == 0.0
-            && self.d == 1.0
-            && self.e == 0.0
-            && self.f == 0.0
-    }
-
     /// Effective scale this matrix applies to a stroked line width.
     ///
     /// Per ISO 32000-1:2008 §8.4.3.2 the line width is expressed in user
@@ -84,7 +70,7 @@ impl Matrix {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// assert_eq!(Matrix::identity().stroke_scale(), 1.0);
     /// assert_eq!(Matrix::scaling(3.0, 3.0).stroke_scale(), 3.0);
@@ -103,7 +89,7 @@ impl Matrix {
     /// `|a|`.
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// assert_eq!(Matrix::scaling(10.0, 17.0).writing_axis_scale(), 10.0);
     /// // Rotated a quarter turn: x advances up the page by 10 per unit.
@@ -124,7 +110,7 @@ impl Matrix {
     /// length.
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// assert_eq!(Matrix::scaling(10.0, 17.0).across_axis_scale(), 17.0);
     /// let rotated = Matrix { a: 0.0, b: 10.0, c: -17.0, d: 0.0, e: 0.0, f: 0.0 };
@@ -145,7 +131,7 @@ impl Matrix {
     /// `atan2(b, a)`, the direction a horizontal run is drawn in.
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// assert_eq!(Matrix::identity().rotation_degrees(), 0.0);
     /// let turned = Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 0.0, f: 0.0 };
@@ -160,7 +146,7 @@ impl Matrix {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// let m = Matrix::translation(10.0, 20.0);
     /// assert_eq!(m.e, 10.0);
@@ -177,28 +163,6 @@ impl Matrix {
         }
     }
 
-    /// Create a scaling matrix.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::content::Matrix;
-    ///
-    /// let m = Matrix::scaling(2.0, 3.0);
-    /// assert_eq!(m.a, 2.0);
-    /// assert_eq!(m.d, 3.0);
-    /// ```
-    pub fn scaling(sx: f32, sy: f32) -> Self {
-        Self {
-            a: sx,
-            b: 0.0,
-            c: 0.0,
-            d: sy,
-            e: 0.0,
-            f: 0.0,
-        }
-    }
-
     /// Multiply this matrix with another matrix.
     ///
     /// Matrix multiplication is not commutative: A * B ≠ B * A.
@@ -207,7 +171,7 @@ impl Matrix {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
+    /// use crate::content::Matrix;
     ///
     /// let m1 = Matrix::translation(10.0, 0.0);
     /// let m2 = Matrix::scaling(2.0, 2.0);
@@ -231,8 +195,8 @@ impl Matrix {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::Matrix;
-    /// use pdf_oxide::geometry::Point;
+    /// use crate::content::Matrix;
+    /// use crate::geometry::Point;
     ///
     /// let m = Matrix::translation(10.0, 20.0);
     /// let p = m.transform_point(5.0, 10.0);
@@ -253,106 +217,12 @@ impl Matrix {
     pub fn determinant(&self) -> f32 {
         self.a * self.d - self.b * self.c
     }
-
-    /// Check if this matrix is invertible.
-    ///
-    /// A matrix is invertible if its determinant is non-zero.
-    pub fn is_invertible(&self) -> bool {
-        self.determinant().abs() > f32::EPSILON
-    }
 }
 
 impl Default for Matrix {
     fn default() -> Self {
         Self::identity()
     }
-}
-
-/// A transfer function tabulated for the red, green and blue output
-/// components, each at 256 evenly spaced inputs in [0, 1].
-#[derive(Debug, Clone, PartialEq)]
-pub struct TransferTables(pub [Vec<f32>; 3]);
-
-impl TransferTables {
-    /// `(r, g, b)` in [0, 1] through the tables, interpolating between
-    /// entries.
-    pub fn map(&self, (r, g, b): (f32, f32, f32)) -> (f32, f32, f32) {
-        let at = |table: &Vec<f32>, v: f32| {
-            let last = table.len().saturating_sub(1);
-            if last == 0 {
-                return v;
-            }
-            let x = v.clamp(0.0, 1.0) * last as f32;
-            let i = (x.floor() as usize).min(last);
-            let j = (i + 1).min(last);
-            table[i] + (table[j] - table[i]) * (x - i as f32)
-        };
-        let [tr, tg, tb] = &self.0;
-        (at(tr, r), at(tg, g), at(tb, b))
-    }
-
-    /// An 8-bit `(r, g, b)` through the tables.
-    pub fn map_bytes(&self, rgb: [u8; 3]) -> [u8; 3] {
-        let f = |v: u8| f32::from(v) / 255.0;
-        let (r, g, b) = self.map((f(rgb[0]), f(rgb[1]), f(rgb[2])));
-        let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        [to(r), to(g), to(b)]
-    }
-}
-
-/// A one-input function — black generation or undercolour removal (ISO
-/// 32000-1:2008 §10.3.4) — tabulated at evenly spaced inputs in [0, 1].
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToneTable(pub Vec<f32>);
-
-impl ToneTable {
-    /// The function at `v` in [0, 1], interpolating between entries.
-    pub fn eval(&self, v: f32) -> f32 {
-        let last = self.0.len().saturating_sub(1);
-        if last == 0 {
-            return self.0.first().copied().unwrap_or(v);
-        }
-        let x = v.clamp(0.0, 1.0) * last as f32;
-        let i = (x.floor() as usize).min(last);
-        let j = (i + 1).min(last);
-        self.0[i] + (self.0[j] - self.0[i]) * (x - i as f32)
-    }
-}
-
-/// §10.3.4: RGB to CMYK through black generation `bg` and undercolour
-/// removal `ucr`. c = 1 − red, m = 1 − green, y = 1 − blue, k = min(c, m, y);
-/// cyan = c − UCR(k), magenta = m − UCR(k), yellow = y − UCR(k),
-/// black = BG(k), each clamped to [0, 1].
-///
-/// A function not given takes this renderer's device default, each on its
-/// own. §10.3.4 leaves the defaults to the device ("each device shall be
-/// configured with default values"), and Table 58 makes `/BG` and `/UCR`
-/// independent entries. The device default here is full black generation and
-/// full undercolour removal, `BG(k) = k` and `UCR(k) = k` — NOTE 3's nominal
-/// k, "the amount of black that can be removed from the cyan, magenta, and
-/// yellow components and substituted as a separate black component", and the
-/// model poppler/xpdf and MuPDF separate with. One model for both keeps the
-/// two halves consistent: a graphics state that sets only `/UCR` keeps black
-/// generation (a default of 0 removed a black fill's colour and put no black
-/// in its place, so `0 0 0 rg` separated to bare paper), and one that sets
-/// only `/BG` keeps the matching removal. With neither set, the nominal
-/// functions apply; the renderer separates through a CMYK profile instead
-/// when the document has one.
-pub fn separate_rgb(
-    (r, g, b): (f32, f32, f32),
-    bg: Option<&ToneTable>,
-    ucr: Option<&ToneTable>,
-) -> (f32, f32, f32, f32) {
-    let (c, m, y) = (1.0 - r.clamp(0.0, 1.0), 1.0 - g.clamp(0.0, 1.0), 1.0 - b.clamp(0.0, 1.0));
-    let k = c.min(m).min(y);
-    let removed = ucr.map_or(k, |f| f.eval(k));
-    let black = bg.map_or(k, |f| f.eval(k));
-    (
-        (c - removed).clamp(0.0, 1.0),
-        (m - removed).clamp(0.0, 1.0),
-        (y - removed).clamp(0.0, 1.0),
-        black.clamp(0.0, 1.0),
-    )
 }
 
 /// Graphics state parameters.
@@ -415,26 +285,6 @@ pub struct GraphicsState {
     pub fill_color_cmyk: Option<(f32, f32, f32, f32)>,
     /// Stroke color (CMYK) - optional, if CMYK color space is used
     pub stroke_color_cmyk: Option<(f32, f32, f32, f32)>,
-    /// Raw fill-colour components from the most recent `sc`/`scn`/`g`/`rg`/`k`
-    /// operator. The renderer's inline match arms always evaluate these to
-    /// RGB eagerly; this field retains the originals so the renderer's
-    /// resolution pipeline can re-evaluate them through a richer path
-    /// (e.g. PostScript Type 4 tint transforms) when the pilot operator
-    /// is routed through it. The pipeline itself lives under the
-    /// `rendering` feature so it cannot be linked from here without
-    /// breaking no-default-features doc builds.
-    ///
-    /// Empty means "no explicit fill colour set yet" (the implicit PDF
-    /// default is DeviceGray black, which the dispatcher records by setting
-    /// `fill_color_rgb = (0,0,0)`).
-    pub fill_color_components: smallvec::SmallVec<[f32; 8]>,
-    /// Raw stroke-colour components from the most recent `SC`/`SCN`/`G`/`RG`/`K`
-    /// operator. See [`Self::fill_color_components`] for rationale.
-    pub stroke_color_components: smallvec::SmallVec<[f32; 8]>,
-
-    // Line parameters (for completeness, though mainly used for graphics)
-    /// Line width
-    pub line_width: f32,
     /// Line dash pattern ([on1, off1, on2, off2, ...], phase)
     /// Empty array means solid line
     pub dash_pattern: (Vec<f32>, f32),
@@ -448,40 +298,8 @@ pub struct GraphicsState {
     pub rendering_intent: String,
     /// Flatness tolerance (i): precision for curve approximation (0-100)
     pub flatness: f32,
-    /// Smoothness tolerance (ExtGState `/SM`, §10.6.3, Table 58): the error
-    /// allowed in smooth shadings, as a fraction of the colour range.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-    pub(crate) smoothness: f32,
-    /// Automatic stroke adjustment (ExtGState `/SA`, §10.6.5, Table 58),
-    /// initially false.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-    pub(crate) stroke_adjust: bool,
-
-    // Transparency parameters (from ExtGState)
-    /// Fill alpha/opacity (CA): 0.0 (transparent) to 1.0 (opaque)
-    pub fill_alpha: f32,
-    /// The text knockout parameter (ExtGState `/TK`, §9.3.8), initially
-    /// true: the glyphs of one text object knock each other out.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-    pub(crate) text_knockout: bool,
-    /// The alpha source flag (ExtGState `/AIS`, Table 58), initially false:
-    /// whether the alpha constants and soft mask are shape rather than
-    /// opacity (§11.3.7.2).
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-    pub(crate) alpha_is_shape: bool,
-    /// Stroke alpha/opacity (ca): 0.0 (transparent) to 1.0 (opaque)
-    pub stroke_alpha: f32,
     /// Blend mode (BM): Normal, Multiply, Screen, Overlay, etc.
     pub blend_mode: String,
-
-    // Overprint parameters (from ExtGState, ISO 32000-1 §11.7.4)
-    /// Overprint for non-stroking ops (ExtGState `/op`). PDF default `false`.
-    pub fill_overprint: bool,
-    /// Overprint for stroking ops (ExtGState `/OP`). PDF default `false`.
-    pub stroke_overprint: bool,
-    /// Overprint mode (ExtGState `/OPM`): 0 = standard, 1 = nonzero
-    /// ("Adobe nonzero overprint"). PDF default `0`.
-    pub overprint_mode: u8,
 
     /// Active Form-XObject soft mask (§11.4.7). When `Some`, each paint
     /// operator within the graphics-state scope has its destination
@@ -489,19 +307,6 @@ pub struct GraphicsState {
     /// values (alpha channel for /S /Alpha, BT.601 luminance for
     /// /S /Luminosity). PDF default `None` (no soft mask).
     pub smask: Option<SoftMaskForm>,
-
-    /// The transfer function (ExtGState `/TR` or `/TR2`, ISO 32000-1:2008
-    /// §10.4, Table 58) as tables for the red, green and blue components of
-    /// the output. `None` is the identity, the default.
-    pub transfer: Option<std::sync::Arc<TransferTables>>,
-
-    /// The black-generation function (ExtGState `/BG2` or `/BG`, §10.3.4,
-    /// Table 58). `None` is the device default.
-    pub black_generation: Option<std::sync::Arc<ToneTable>>,
-
-    /// The undercolour-removal function (ExtGState `/UCR2` or `/UCR`,
-    /// §10.3.4, Table 58). `None` is the device default.
-    pub undercolor_removal: Option<std::sync::Arc<ToneTable>>,
 
     /// Active spot ink names paired with their tint values for the most
     /// recent fill paint. Populated by the SetFillColor / SetFillColorN
@@ -553,47 +358,9 @@ pub struct GraphicsState {
     pub(crate) text_clip: Option<std::sync::Arc<Vec<crate::geometry::Rect>>>,
 }
 
-/// Subtype of a soft-mask (§11.4.7 / Table 144 `S` field). Alpha uses
-/// the rasterised Form XObject's alpha channel as the modulation
-/// source; Luminosity uses the BT.601 luma of its RGB.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoftMaskSubtype {
-    /// `/S /Alpha` — modulation source is the form's alpha channel.
-    Alpha,
-    /// `/S /Luminosity` — modulation source is the form's BT.601 luma.
-    Luminosity,
-}
-
 /// Form-XObject soft-mask payload (§11.4.7).
 #[derive(Clone, Debug)]
-pub struct SoftMaskForm {
-    /// Reference to the Form XObject that supplies the mask geometry.
-    pub form_ref: crate::object::ObjectRef,
-    /// Alpha vs Luminosity projection.
-    pub subtype: SoftMaskSubtype,
-    /// Optional `/BC` backdrop colour. Length matches the Group
-    /// colour-space component count (1 for /DeviceGray, 3 for
-    /// /DeviceRGB, 4 for /DeviceCMYK). Per §11.4.7 honoured only for
-    /// /S /Luminosity.
-    pub backdrop: Option<Vec<f32>>,
-    /// Optional `/TR` transfer function (PDF Function object).
-    pub transfer: Option<crate::object::Object>,
-    /// The CTM in force when `gs` established this mask.
-    ///
-    /// ISO 32000-1:2008 §11.6.5.2 (`docs/spec/pdf.md`:23908): "The mask's
-    /// coordinate system shall be defined by concatenating the transformation
-    /// matrix specified by the **Matrix** entry in the transparency group's
-    /// form dictionary ... with the current transformation matrix at the
-    /// moment the soft mask is established in the graphics state with the
-    /// **gs** operator."
-    ///
-    /// It is recorded here rather than read at paint time because those are
-    /// different moments: the mask is established once by `gs` and may then be
-    /// used by paints under any number of further `cm` operators, which must
-    /// not move it. Identity for the common case of a mask set before any
-    /// `cm`, which is why every file that does that renders unchanged.
-    pub ctm_at_gs: Matrix,
-}
+pub struct SoftMaskForm {}
 
 impl GraphicsState {
     /// Create a new graphics state with default values.
@@ -601,7 +368,7 @@ impl GraphicsState {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsState;
+    /// use crate::content::GraphicsState;
     ///
     /// let state = GraphicsState::new();
     /// assert_eq!(state.font_size, 12.0);
@@ -625,52 +392,35 @@ impl GraphicsState {
             stroke_color_space: "DeviceGray".to_string(), // PDF default
             fill_color_space_resolved: None,
             stroke_color_space_resolved: None,
-            fill_color_rgb: (0.0, 0.0, 0.0),                  // Black
-            stroke_color_rgb: (0.0, 0.0, 0.0),                // Black
-            fill_color_cmyk: None,                            // No CMYK color set initially
-            stroke_color_cmyk: None,                          // No CMYK color set initially
-            fill_color_components: smallvec::SmallVec::new(), // No explicit fill colour yet
-            stroke_color_components: smallvec::SmallVec::new(), // No explicit stroke colour yet
-            line_width: 1.0,
+            fill_color_rgb: (0.0, 0.0, 0.0),   // Black
+            stroke_color_rgb: (0.0, 0.0, 0.0), // Black
+            fill_color_cmyk: None,             // No CMYK color set initially
+            stroke_color_cmyk: None,           // No CMYK color set initially
+            // No explicit fill colour yet
+            // No explicit stroke colour yet
             dash_pattern: (Vec::new(), 0.0), // Solid line
             line_cap: 0,                     // Butt cap (PDF default)
             line_join: 0,                    // Miter join (PDF default)
             miter_limit: 10.0,               // PDF default miter limit
             rendering_intent: "RelativeColorimetric".to_string(), // PDF default
             flatness: 1.0,                   // PDF default flatness tolerance
-            smoothness: 0.0,                 // Table 58: device-dependent, none asked for
-            stroke_adjust: false,            // Table 58 `/SA` initial value
-            fill_alpha: 1.0,                 // Fully opaque (PDF default)
-            text_knockout: true,
-            alpha_is_shape: false,
-            stroke_alpha: 1.0,                // Fully opaque (PDF default)
+            // Table 58: device-dependent, none asked for
+            // Table 58 `/SA` initial value
+            // Fully opaque (PDF default)
+            // Fully opaque (PDF default)
             blend_mode: "Normal".to_string(), // Normal blend mode (PDF default)
-            fill_overprint: false,            // §11.7.4 default
-            stroke_overprint: false,          // §11.7.4 default
-            overprint_mode: 0,                // §11.7.4 default (standard mode)
-            smask: None,                      // §11.4.7 default (no soft mask)
-            transfer: None,                   // §10.4 default (identity)
-            black_generation: None,           // §10.3.4 device default
-            undercolor_removal: None,         // §10.3.4 device default
-            fill_spot_inks: Vec::new(),       // no spot source yet
-            stroke_spot_inks: Vec::new(),     // no spot source yet
-            fill_pattern_name: None,          // no fill pattern selected yet
-            stroke_pattern_name: None,        // no stroke pattern selected yet
-            text_clip: None,                  // no clip: the whole page
-        }
-    }
-
-    /// The displacement a `TJ` array's number `offset` makes, along the
-    /// writing axis: ISO 32000-1:2008 §9.4.4, `tx = (−Tj/1000) × Tfs × Th` in
-    /// horizontal writing and `ty = (−Tj/1000) × Tfs` in vertical, where
-    /// horizontal scaling does not apply (§9.3.4). Pass it to
-    /// [`Self::advance_text_matrix`].
-    pub fn tj_adjustment(&self, offset: f32) -> f32 {
-        let shift = -offset / 1000.0 * self.font_size;
-        if self.text_wmode == 0 {
-            shift * self.horizontal_scaling / 100.0
-        } else {
-            shift
+            // §11.7.4 default
+            // §11.7.4 default
+            // §11.7.4 default (standard mode)
+            smask: None, // §11.4.7 default (no soft mask)
+            // §10.4 default (identity)
+            // §10.3.4 device default
+            // §10.3.4 device default
+            fill_spot_inks: Vec::new(),   // no spot source yet
+            stroke_spot_inks: Vec::new(), // no spot source yet
+            fill_pattern_name: None,      // no fill pattern selected yet
+            stroke_pattern_name: None,    // no stroke pattern selected yet
+            text_clip: None,              // no clip: the whole page
         }
     }
 
@@ -699,27 +449,6 @@ impl GraphicsState {
         self.text_matrix.e += de;
         self.text_matrix.f += df;
         (de, df)
-    }
-
-    /// Check if the current line style is dashed (not solid).
-    ///
-    /// Returns true if the dash pattern is non-empty.
-    pub fn is_dashed(&self) -> bool {
-        !self.dash_pattern.0.is_empty()
-    }
-
-    /// Check if the current line style is a dotted line pattern.
-    ///
-    /// A dotted line typically has short equal on/off segments.
-    pub fn is_dotted(&self) -> bool {
-        if self.dash_pattern.0.len() >= 2 {
-            let on = self.dash_pattern.0[0];
-            let off = self.dash_pattern.0[1];
-            // Consider it dotted if on/off are similar and small (< 5 units)
-            on < 5.0 && off < 5.0 && (on - off).abs() < 2.0
-        } else {
-            false
-        }
     }
 }
 
@@ -986,72 +715,13 @@ pub const MAX_SAVE_DEPTH: usize = 1024;
 /// faster than any output resolves. The path extractor records the same.
 pub const MAX_DASH_ENTRIES: usize = 256;
 
-impl GraphicsState {
-    /// Record the `d` operator's dash array and phase, cycling an odd-length
-    /// array into the even-length form a rasteriser can consume.
-    ///
-    /// ISO 32000-1:2008 §8.4.3.6 (`docs/spec/pdf.md:9038`): "the dash array
-    /// shall be cycled through, adding up the lengths of dashes and gaps …
-    /// and the dash array shall be used cyclically from that point onward."
-    /// Table 56 (`:9068`) gives the case in full — `[ 3 ] 0` is "3 units on,
-    /// 3 units off, …".
-    ///
-    /// Cycling an odd array is exactly concatenating it with itself: the
-    /// on/off roles swap on each pass, so `[3]` becomes `[3 3]` and `[2 1 3]`
-    /// becomes `[2 1 3 2 1 3]` — 2 on, 1 off, 3 on, 2 off, 1 on, 3 off. After
-    /// one doubling the length is even and the roles no longer swap, so a
-    /// single pass is sufficient for any input.
-    ///
-    /// This normalises where the operator is recorded rather than at a
-    /// rasteriser, so every stroke consumer — the page renderer and the
-    /// separation renderer both read this field — gets the same array.
-    /// `tiny_skia::StrokeDash::new` rejects an odd count and yields `None`,
-    /// which silently means "no dash", so an odd array previously stroked
-    /// solid on every path in the document.
-    ///
-    /// An empty array is left empty: Table 56 gives `[ ] 0` as the way to
-    /// express a solid line. An all-zero array is malformed — §8.4.3.6 requires
-    /// the numbers be "nonnegative and not all zero" — and is left alone for
-    /// the rasteriser to reject, which produces the same solid line.
-    pub fn set_dash_pattern(&mut self, array: &[f32], phase: f32) {
-        // A saved state shares the array with the saves that have the same one, so one past the bound is drawn
-        // as a solid line, as the path extractor records it, and reported.
-        if array.len() > MAX_DASH_ENTRIES {
-            let message = format!(
-                "dash array of {} entries exceeds {MAX_DASH_ENTRIES}; drawn as a solid line",
-                array.len()
-            );
-            log::warn!("{message}");
-            crate::extractors::warnings::push_global_warning(
-                crate::extractors::warnings::Warning {
-                    category: crate::extractors::warnings::WarningCategory::OperatorCapExceeded,
-                    page: None,
-                    message,
-                    spec_section: Some("8.4.3.6"),
-                },
-            );
-            self.dash_pattern = (Vec::new(), 0.0);
-            return;
-        }
-        let normalized = if array.len() % 2 == 1 {
-            let mut doubled = Vec::with_capacity(array.len() * 2);
-            doubled.extend_from_slice(array);
-            doubled.extend_from_slice(array);
-            doubled
-        } else {
-            array.to_vec()
-        };
-        self.dash_pattern = (normalized, phase);
-    }
-}
-
 impl GraphicsStateStack {
     /// Create a new graphics state stack with an initial state.
     ///
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsStateStack;
+    /// use crate::content::GraphicsStateStack;
     ///
     /// let stack = GraphicsStateStack::new();
     /// assert_eq!(stack.depth(), 1);
@@ -1072,7 +742,7 @@ impl GraphicsStateStack {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsStateStack;
+    /// use crate::content::GraphicsStateStack;
     ///
     /// let stack = GraphicsStateStack::new();
     /// let state = stack.current();
@@ -1087,7 +757,7 @@ impl GraphicsStateStack {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsStateStack;
+    /// use crate::content::GraphicsStateStack;
     ///
     /// let mut stack = GraphicsStateStack::new();
     /// stack.current_mut().font_size = 14.0;
@@ -1104,7 +774,7 @@ impl GraphicsStateStack {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsStateStack;
+    /// use crate::content::GraphicsStateStack;
     ///
     /// let mut stack = GraphicsStateStack::new();
     /// stack.save();
@@ -1123,7 +793,6 @@ impl GraphicsStateStack {
                         category: crate::extractors::warnings::WarningCategory::SpecViolation,
                         page: None,
                         message,
-                        spec_section: Some("Annex C"),
                     },
                 );
             }
@@ -1163,7 +832,7 @@ impl GraphicsStateStack {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::content::GraphicsStateStack;
+    /// use crate::content::GraphicsStateStack;
     ///
     /// let mut stack = GraphicsStateStack::new();
     /// stack.save();
@@ -1241,12 +910,6 @@ impl GraphicsStateStack {
         self.stack.len() >= MAX_SAVE_DEPTH
     }
 
-    /// Whether a save was made past [`MAX_SAVE_DEPTH`]: the states restored
-    /// since may not be the ones a conforming reader restores.
-    pub fn overflowed(&self) -> bool {
-        self.overflowed
-    }
-
     /// Get the current stack depth: the saves made and not yet restored,
     /// those past [`MAX_SAVE_DEPTH`] included.
     ///
@@ -1265,11 +928,3 @@ impl Default for GraphicsStateStack {
 #[cfg(test)]
 #[path = "_tests/graphics_state__tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "_tests/graphics_state__separate_rgb_tests.rs"]
-mod separate_rgb_tests;
-
-#[cfg(test)]
-#[path = "_tests/graphics_state__transfer_tests.rs"]
-mod transfer_tests;

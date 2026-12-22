@@ -225,60 +225,6 @@ fn test_no_structure_tree_fallback() {
 }
 
 #[test]
-fn test_geometric_fallback_multi_column() {
-    // Phase 8: Updated test to work with adaptive column detection
-    // Test that multi-column documents are handled correctly via GeometricStrategy
-    // Added word-level spans to provide realistic gap distribution for adaptive threshold
-    let spans = vec![
-        // Left column - multiple words with small gaps
-        // (each make_span emits a 50pt-wide span; first three
-        // share Y=100 and stride 5pt apart so the left column's
-        // total X extent is 0..60pt + 50pt span width = 0..110pt,
-        // which clears the MIN_RESULT_WIDTH_PT = 60pt floor that
-        // find_horizontal_split applies to reject sliver columns).
-        make_span("Left Top Word1", 0.0, 100.0, None),
-        make_span("Left Top Word2", 5.0, 100.0, None), // 5pt word gap
-        make_span("Left Top Word3", 10.0, 100.0, None), // 5pt word gap
-        make_span("Left Bottom", 0.0, 50.0, None),
-        // Right column (gap >> word gaps). Two spans at x=200
-        // give a right-column extent of 200..250 = 50pt — below
-        // the 60pt floor. Add a second word so the right column
-        // has extent 200..305 = 105pt, well above the floor.
-        make_span("Right Top", 200.0, 100.0, None),
-        make_span("Right Top2", 255.0, 100.0, None),
-        make_span("Right Bottom", 200.0, 50.0, None),
-        make_span("Right Bottom2", 255.0, 50.0, None),
-    ];
-
-    let mut strategy = StructureTreeStrategy::new();
-    strategy.fallback = XYCutStrategy::new().with_prefer_horizontal(true);
-    let context = ReadingOrderContext::new(); // No MCID order
-    let ordered = strategy.apply(spans, &context).unwrap();
-
-    // Should process left column first, then right column
-    // Verify all left spans come before right spans in order
-    let left_indices: Vec<_> = ordered
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.span.text.starts_with("Left"))
-        .map(|(i, _)| i)
-        .collect();
-    let right_indices: Vec<_> = ordered
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.span.text.starts_with("Right"))
-        .map(|(i, _)| i)
-        .collect();
-
-    assert!(
-        left_indices
-            .iter()
-            .all(|&l| right_indices.iter().all(|&r| l < r)),
-        "Left column should be processed before right column"
-    );
-}
-
-#[test]
 fn test_suspects_fallback_to_geometric() {
     // When suspects=true, structure tree order should be ignored
     // and geometric ordering should be used instead

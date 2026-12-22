@@ -133,65 +133,16 @@ fn inflate_into(
     })
 }
 
-/// Default cap for [`FlateDecoder`]: 256 MB per stream.
-///
-/// Prevents zip-bomb / flate-bomb attacks where a tiny compressed stream
-/// expands to an arbitrarily large output, exhausting virtual memory and
-/// triggering an allocator abort (SIGABRT / exit 134).
-///
-/// 256 MB accommodates A4 @ 600 DPI RGB (~99 MB) with headroom.
-///
-/// Override via:
-/// - `PDF_OXIDE_MAX_DECOMPRESS_MB` environment variable (e.g. `64` for 64 MB)
-/// - [`FlateDecoder::with_limit`] for programmatic control
-pub const DEFAULT_MAX_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
-
-/// The range `PDF_OXIDE_MAX_DECOMPRESS_MB` may set, in MiB: from 1 MiB, below
-/// which every real image would fail, to 64 GiB.
-const DECOMPRESS_LIMIT_MB_RANGE: (u64, u64) = (1, 64 * 1024);
-
-/// The limit `PDF_OXIDE_MAX_DECOMPRESS_MB` sets. An unset variable gives the
-/// default. A value that is no whole number of MiB, or zero (which would fail
-/// every stream as a "decompression bomb"), is rejected with a warning naming
-/// it, and the default applies; a value outside 1 MiB–64 GiB is clamped into
-/// it with a warning. Never a silent fallback.
-fn effective_limit_from_str(val: Option<&str>) -> u64 {
-    let Some(raw) = val else {
-        return DEFAULT_MAX_DECOMPRESSED_BYTES;
-    };
-    let mb = match raw.trim().parse::<u64>() {
-        Ok(0) => {
-            log::warn!(
-                "PDF_OXIDE_MAX_DECOMPRESS_MB=0 would fail every stream; using the default {} MiB",
-                DEFAULT_MAX_DECOMPRESSED_BYTES / (1024 * 1024)
-            );
-            return DEFAULT_MAX_DECOMPRESSED_BYTES;
-        },
-        Ok(mb) => mb,
-        Err(_) => {
-            log::warn!(
-                "PDF_OXIDE_MAX_DECOMPRESS_MB={raw:?} is not a whole number of MiB; using the default {} MiB",
-                DEFAULT_MAX_DECOMPRESSED_BYTES / (1024 * 1024)
-            );
-            return DEFAULT_MAX_DECOMPRESSED_BYTES;
-        },
-    };
-    let (lo, hi) = DECOMPRESS_LIMIT_MB_RANGE;
-    let clamped = mb.clamp(lo, hi);
-    if clamped != mb {
-        log::warn!(
-            "PDF_OXIDE_MAX_DECOMPRESS_MB={mb} is outside {lo}–{hi} MiB; using {clamped} MiB"
-        );
-    }
-    clamped
-        .checked_mul(1024 * 1024)
-        .unwrap_or(DEFAULT_MAX_DECOMPRESSED_BYTES)
-}
+/// The most that a stream may be when it's decompressed. Without a limit, a
+/// small file could fill the memory. A page's drawing, a font or a table of
+/// objects takes a few megabytes; images, which can be bigger, are never
+/// decompressed here.
+const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The decompression limit every filter that can expand its input applies
-/// while it decodes: `PDF_OXIDE_MAX_DECOMPRESS_MB`, or 256 MiB.
+/// while it decodes.
 pub(crate) fn decompression_limit() -> u64 {
-    effective_limit()
+    MAX_DECOMPRESSED_BYTES
 }
 
 /// The error a filter returns when its output reaches `limit`.
@@ -201,13 +152,6 @@ pub(crate) fn limit_reached(filter: &str, limit: u64) -> Error {
          decompression bomb or an unusually large image",
         limit / (1024 * 1024)
     ))
-}
-
-/// Read the decompression limit from the environment, falling back to the
-/// compile-time default.
-fn effective_limit() -> u64 {
-    let val = std::env::var("PDF_OXIDE_MAX_DECOMPRESS_MB");
-    effective_limit_from_str(val.as_deref().ok())
 }
 
 /// Heuristic validator for partial-recovery output from a failing decompress.
@@ -280,9 +224,7 @@ fn check_limit(output: &[u8], limit: u64) -> Result<()> {
 
 /// FlateDecode filter implementation.
 ///
-/// Decompresses data using the zlib/deflate algorithm. The decompression cap
-/// defaults to `DEFAULT_MAX_DECOMPRESSED_BYTES` and can be overridden with
-/// [`FlateDecoder::with_limit`].
+/// Decompresses data using the zlib/deflate algorithm.
 pub struct FlateDecoder {
     /// Maximum number of decompressed bytes accepted per stream.
     pub max_decompressed_bytes: u64,
@@ -291,17 +233,7 @@ pub struct FlateDecoder {
 impl Default for FlateDecoder {
     fn default() -> Self {
         Self {
-            max_decompressed_bytes: effective_limit(),
-        }
-    }
-}
-
-impl FlateDecoder {
-    /// Creates a decoder that rejects any stream decompressing to more than
-    /// `limit` bytes. Use this to tighten or relax the default 256 MB cap.
-    pub fn with_limit(limit: u64) -> Self {
-        Self {
-            max_decompressed_bytes: limit,
+            max_decompressed_bytes: decompression_limit(),
         }
     }
 }
@@ -637,7 +569,6 @@ impl StreamDecoder for FlateDecoder {
                                      (zlib: {e}; deflate: {deflate_err}); its content is lost",
                                     input.len()
                                 ),
-                                spec_section: Some("7.4.4"),
                             },
                         );
 
@@ -653,10 +584,6 @@ impl StreamDecoder for FlateDecoder {
                 }
             },
         }
-    }
-
-    fn name(&self) -> &str {
-        "FlateDecode"
     }
 }
 
@@ -690,7 +617,6 @@ fn report_recovery(message: String) {
         category: crate::extractors::warnings::WarningCategory::SpecViolation,
         page: None,
         message: format!("FlateDecode stream read through a recovery: {message}"),
-        spec_section: Some("7.4.4"),
     });
 }
 
@@ -704,7 +630,6 @@ fn report_partial_recovery(message: String) {
         category: crate::extractors::warnings::WarningCategory::ContentSkipped,
         page: None,
         message: format!("FlateDecode stream recovered only in part, the rest is lost: {message}"),
-        spec_section: Some("7.4.4"),
     });
 }
 

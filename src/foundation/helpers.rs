@@ -233,35 +233,6 @@ fn quadrant_key(rot: f32) -> i32 {
     4 + (norm as i32)
 }
 
-/// Right-to-left variant of [`row_aware_span_cmp`] (issues an earlier report/an earlier report).
-///
-/// Identical row banding (lines top-to-bottom), but orders spans
-/// **right-to-left within a row** (X descending). A pure-RTL line's
-/// logical reading order *is* its rightmost-first geometric order, so
-/// sorting word-spans by descending X reconstructs logical order
-/// directly from page geometry — independent of whether the producer
-/// stored the run in visual or logical order. Used by the tagged
-/// struct-tree assemblers, which otherwise have no span-order pass for
-/// RTL (the untagged `reverse_rtl_visual_order_runs` is never reached
-/// on tagged pages).
-///
-/// Retained as a tested geometric utility: the tagged RTL assembler now
-/// orders pure-RTL spans via `document::PdfDocument::order_pure_rtl_spans`
-/// (font-relative line grouping), which subsumes the fixed-band comparator,
-/// so this has no production caller at present.
-#[inline]
-pub fn row_aware_span_cmp_rtl(a_y: f32, a_x: f32, b_y: f32, b_x: f32) -> Ordering {
-    if !a_y.is_finite() || !b_y.is_finite() {
-        return safe_float_cmp(b_y, a_y).then_with(|| safe_float_cmp(b_x, a_x));
-    }
-    let band_a = (a_y / ROW_BAND_TOLERANCE_PT).round() as i32;
-    let band_b = (b_y / ROW_BAND_TOLERANCE_PT).round() as i32;
-    match band_b.cmp(&band_a) {
-        Ordering::Equal => safe_float_cmp(b_x, a_x).then_with(|| safe_float_cmp(b_y, a_y)),
-        other => other,
-    }
-}
-
 /// Sort spans into tategaki (vertical-writing) reading order:
 /// right-to-left across columns, top-to-bottom within each column (PDF
 /// user-space Y increases upward, so top-first means Y descending).
@@ -533,7 +504,7 @@ fn vertical_group_cut(
 ///
 /// ```ignore
 /// # use std::cmp::Ordering;
-/// # use pdf_oxide::utils::safe_float_cmp;
+/// # use crate::utils::safe_float_cmp;
 /// assert_eq!(safe_float_cmp(1.0, 2.0), Ordering::Less);
 /// assert_eq!(safe_float_cmp(2.0, 1.0), Ordering::Greater);
 /// assert_eq!(safe_float_cmp(1.0, 1.0), Ordering::Equal);
@@ -569,26 +540,6 @@ pub fn median_upper(values: &mut [f32]) -> f32 {
     let mid = values.len() / 2;
     values.select_nth_unstable_by(mid, |a, b| safe_float_cmp(*a, *b));
     values[mid]
-}
-
-/// The median of `values` with the two middle elements averaged when the
-/// count is even — the definition `converters::markdown` uses — by
-/// quickselect. After the partition at `len / 2` every element before
-/// it is no greater, so the lower middle is the largest of that half.
-/// `values` is reordered. Panics on an empty slice.
-pub fn median_interpolated(values: &mut [f32]) -> f32 {
-    let mid = values.len() / 2;
-    let upper = median_upper(values);
-    if values.len().is_multiple_of(2) {
-        let lower = values[..mid]
-            .iter()
-            .copied()
-            .max_by(|a, b| safe_float_cmp(*a, *b))
-            .unwrap_or(upper);
-        (lower + upper) / 2.0
-    } else {
-        upper
-    }
 }
 
 /// How far a script's baseline sits from its base's, in ems of the base,

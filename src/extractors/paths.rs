@@ -21,7 +21,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pdf_oxide::extractors::paths::PathExtractor;
+//! use crate::extractors::paths::PathExtractor;
 //!
 //! let mut extractor = PathExtractor::new();
 //!
@@ -38,7 +38,7 @@
 //! let paths = extractor.finish();
 //! ```
 
-use crate::content::graphics_state::{GraphicsState, Matrix};
+use crate::content::graphics_state::Matrix;
 use crate::elements::{LineCap, LineJoin, PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::model::Color;
@@ -510,11 +510,6 @@ impl PathExtractor {
         self.oc_layer_stack.last().cloned().flatten()
     }
 
-    /// Set the page resources for XObject resolution (Issue #40).
-    pub fn set_resources(&mut self, resources: crate::object::Object) {
-        self.resources = Some(std::sync::Arc::new(resources));
-    }
-
     /// [`set_resources`](Self::set_resources) with a dictionary the caller
     /// shares: nothing is copied.
     pub(crate) fn set_resources_shared(
@@ -710,36 +705,6 @@ impl PathExtractor {
     /// Update the current transformation matrix.
     pub fn set_ctm(&mut self, ctm: Matrix) {
         self.ctm = ctm;
-    }
-
-    /// Update graphics state from a GraphicsState snapshot.
-    pub fn update_from_state(&mut self, state: &GraphicsState) {
-        self.ctm = state.ctm;
-        self.current_line_width = state.line_width;
-
-        // Convert line cap (0=butt, 1=round, 2=square)
-        self.current_line_cap = match state.line_cap {
-            1 => LineCap::Round,
-            2 => LineCap::Square,
-            _ => LineCap::Butt,
-        };
-
-        // Convert line join (0=miter, 1=round, 2=bevel)
-        self.current_line_join = match state.line_join {
-            1 => LineJoin::Round,
-            2 => LineJoin::Bevel,
-            _ => LineJoin::Miter,
-        };
-
-        // Convert stroke color from RGB
-        let (r, g, b) = state.stroke_color_rgb;
-        self.current_stroke_color = Some(Color::new(r, g, b));
-
-        // Convert fill color from RGB
-        let (r, g, b) = state.fill_color_rgb;
-        self.current_fill_color = Some(Color::new(r, g, b));
-        self.current_miter_limit = state.miter_limit;
-        self.set_dash(&state.dash_pattern.0, state.dash_pattern.1);
     }
 
     /// Update extractor state from a lightweight path graphics state.
@@ -997,12 +962,6 @@ impl PathExtractor {
     /// Stroke the path (S operator).
     pub fn stroke(&mut self) {
         self.finalize_path(true, false, FillRule::NonZero);
-    }
-
-    /// Close and stroke the path (s operator).
-    pub fn close_and_stroke(&mut self) {
-        self.close_path();
-        self.stroke();
     }
 
     /// Fill the path (f or F operator).
@@ -1270,11 +1229,6 @@ impl PathExtractor {
         self.painted
     }
 
-    /// Get the number of paths extracted so far.
-    pub fn path_count(&self) -> usize {
-        self.paths.len()
-    }
-
     /// Check if there's a path currently being constructed.
     pub fn has_current_path(&self) -> bool {
         self.path_has_curve || !self.current_operations.is_empty()
@@ -1341,48 +1295,6 @@ impl Default for PathExtractor {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Apply each path's recorded clip (§8.5.4, Table 61): a path whose ink
-/// lies wholly outside the box its clip cannot exceed is not drawn and is
-/// left out; a path of rectangles is cut to the box. Any other path is kept
-/// whole, its points inside its own `bbox`. A stroke's ink reaches half its
-/// width past its geometry, so a rule a tenth of a point outside the clip's
-/// edge still shows its inner half.
-pub(crate) fn clip_paths(paths: Vec<PathContent>) -> Vec<PathContent> {
-    paths
-        .into_iter()
-        .filter_map(|mut path| {
-            let Some(clip) = path.clip_box else {
-                return Some(path);
-            };
-            let half = if path.stroke_color.is_some() {
-                path.stroke_width / 2.0
-            } else {
-                0.0
-            };
-            let b = path.bbox;
-            let ink =
-                Rect::new(b.x - half, b.y - half, b.width + 2.0 * half, b.height + 2.0 * half);
-            intersect_closed(&clip, &ink)?;
-            if path
-                .operations
-                .iter()
-                .all(|op| matches!(op, PathOperation::Rectangle(..)))
-            {
-                path.bbox = intersect_closed(&clip, &b).unwrap_or(b);
-                for op in &mut path.operations {
-                    if let PathOperation::Rectangle(x, y, w, h) = *op {
-                        let r = Rect::new(x.min(x + w), y.min(y + h), w.abs(), h.abs());
-                        if let Some(r) = intersect_closed(&clip, &r) {
-                            *op = PathOperation::Rectangle(r.x, r.y, r.width, r.height);
-                        }
-                    }
-                }
-            }
-            Some(path)
-        })
-        .collect()
 }
 
 /// The intersection of two boxes, edges included: a stroke of no width (a

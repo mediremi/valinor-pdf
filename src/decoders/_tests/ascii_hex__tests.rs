@@ -88,12 +88,6 @@ fn test_ascii_hex_decode_invalid_digit() {
 }
 
 #[test]
-fn test_ascii_hex_decoder_name() {
-    let decoder = AsciiHexDecoder;
-    assert_eq!(decoder.name(), "ASCIIHexDecode");
-}
-
-#[test]
 fn test_hex_digit_to_value() {
     assert_eq!(hex_digit_to_value(b'0'), Some(0));
     assert_eq!(hex_digit_to_value(b'9'), Some(9));

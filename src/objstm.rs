@@ -54,13 +54,13 @@ use std::collections::HashMap;
 /// # Example
 ///
 /// ```ignore
-/// use pdf_oxide::objstm::parse_object_stream;
-/// use pdf_oxide::object::Object;
+/// use crate::objstm::parse_object_stream;
+/// use crate::object::Object;
 ///
 /// // Assuming we have loaded an object stream
 /// let objects = parse_object_stream(&stream_obj)?;
 /// let obj_10 = objects.get(&10).unwrap();
-/// # Ok::<(), pdf_oxide::error::Error>(())
+/// # Ok::<(), crate::error::Error>(())
 /// ```
 pub fn parse_object_stream(stream_obj: &Object) -> Result<HashMap<u32, Object>> {
     parse_object_stream_with_decryption(stream_obj, None, 0, 0)

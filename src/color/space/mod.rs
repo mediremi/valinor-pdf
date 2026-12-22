@@ -30,6 +30,7 @@ const MAX_SPACE_DEPTH: usize = 8;
 
 /// The colour a set of components gives in a colour space.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub(crate) enum SpaceColor {
     /// An sRGB colour.
     Rgb { r: f32, g: f32, b: f32 },
@@ -37,10 +38,6 @@ pub(crate) enum SpaceColor {
     /// profile no CMM could use: the four channels, for a reader that keeps
     /// them, and to convert through [`cmyk_to_rgb_via_intent`].
     Cmyk { c: f32, m: f32, y: f32, k: f32 },
-    #[cfg_attr(
-        not(any(feature = "icc-qcms", feature = "icc-lcms2")),
-        allow(dead_code)
-    )] // a CMM
     /// An ICCBased CMYK colour converted through its embedded profile: the
     /// profile's sRGB and the channels it was given as.
     IccCmyk {
@@ -65,19 +62,6 @@ pub(crate) fn resolve_space(
     ctx: &ResolutionContext,
 ) -> SpaceColor {
     resolve_at(space, components, ctx, 0)
-}
-
-/// Resolve a Default* colour space standing in for a device family
-/// (§8.6.5.6). Inside it, a device family is that family: the substitution is
-/// not applied again, so `/DefaultRGB [/DeviceRGB]` or an Indexed space over
-/// DeviceRGB does not substitute itself.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))] // bare device paint
-pub(crate) fn resolve_substitute(
-    space: &Object,
-    components: &[f32],
-    ctx: &ResolutionContext,
-) -> SpaceColor {
-    substitute_at(space, components, ctx, 0)
 }
 
 fn substitute_at(
@@ -734,17 +718,6 @@ pub(crate) fn space_color_rgb(
 #[cfg(test)]
 thread_local! {
     static TINT_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_tint_evaluations() {
-    TINT_EVALUATIONS.with(|n| n.set(0));
-}
-
-/// Tint transforms this thread has evaluated since the last reset.
-#[cfg(test)]
-pub(crate) fn tint_evaluations() -> usize {
-    TINT_EVALUATIONS.with(std::cell::Cell::get)
 }
 
 /// Evaluate the tint transform `function` of a Separation or DeviceN space at

@@ -4,13 +4,12 @@
 //! vector graphics in PDFs.
 
 use crate::geometry::Rect;
-use crate::model::ArtifactType;
 use crate::model::Color;
 
 /// Vector path content that can be extracted from or written to a PDF.
 ///
 /// This represents vector graphics such as lines, curves, and shapes.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone)]
 pub struct PathContent {
     /// Bounding box of the path
     pub bbox: Rect,
@@ -31,32 +30,14 @@ pub struct PathContent {
     /// off lengths in points (e.g. `[3.0, 2.0]` = dash 3 pt, gap 2 pt,
     /// repeating); `phase` is the starting offset. `None` leaves the
     /// line solid.
-    #[serde(default)]
     pub dash_pattern: Option<(Vec<f32>, f32)>,
     /// Miter limit (§8.4.3.5): the longest miter, as a ratio of the line
     /// width, before a miter join is drawn bevelled. Default 10.
-    #[serde(default)]
     pub miter_limit: f32,
     /// Whether the path is filled by the even-odd rule (`f*`, `B*`, `b*`)
     /// rather than the nonzero winding rule (§8.5.3.3). Only meaningful
     /// when the path is filled.
-    #[serde(default)]
     pub even_odd_fill: bool,
-    /// Optional 2D affine transform in PDF row order `[a b c d e f]`.
-    /// When set, the path is wrapped in `q ... cm ... Q` on emission
-    /// so graphics-state stays scoped. Populated by
-    /// `FluentPageBuilder::{rotated, scaled, translated, with_transform}`
-    /// closures — v0.3.39 (text-only) extended here to cover paths.
-    /// Bundle A-2 follow-up.
-    #[serde(default)]
-    pub matrix: Option<[f32; 6]>,
-    /// Reading order index
-    pub reading_order: Option<usize>,
-    /// When set, this path is wrapped in `/Artifact <</Type /T>>  BDC … EMC`
-    /// markers so accessibility tools can skip it. Useful for decorative
-    /// separator lines (footnote rules, header/footer rules).
-    #[serde(skip)]
-    pub artifact_type: Option<ArtifactType>,
     /// Optional Content Group (PDF "layer") name resolved from the
     /// surrounding `BDC /OC … EMC` markers in the content stream. Set
     /// during path extraction by `PathExtractor` when an OCG is active;
@@ -68,12 +49,10 @@ pub struct PathContent {
     /// for PDFs exported from Revit/AutoCAD with layer metadata intact.
     /// Reference: ISO 32000-1:2008 §8.11 (Optional Content) + §14.6
     /// (Marked Content).
-    #[serde(default)]
     pub layer: Option<String>,
     /// The clipping region in force when the path was painted (§8.5.4), as
     /// the box of the clipping paths in the space of `bbox`; `None` where
     /// nothing clipped. `PdfDocument::extract_paths` applies it.
-    #[serde(skip)]
     pub clip_box: Option<Rect>,
 }
 
@@ -91,9 +70,6 @@ impl PathContent {
             dash_pattern: None,
             miter_limit: 10.0,
             even_odd_fill: false,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
             layer: None,
             clip_box: None,
         }
@@ -113,49 +89,9 @@ impl PathContent {
             dash_pattern: None,
             miter_limit: 10.0,
             even_odd_fill: false,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
             layer: None,
             clip_box: None,
         }
-    }
-
-    /// Set stroke color.
-    pub fn with_stroke(mut self, color: Color) -> Self {
-        self.stroke_color = Some(color);
-        self
-    }
-
-    /// Set fill color.
-    pub fn with_fill(mut self, color: Color) -> Self {
-        self.fill_color = Some(color);
-        self
-    }
-
-    /// Set stroke width.
-    pub fn with_stroke_width(mut self, width: f32) -> Self {
-        self.stroke_width = width;
-        self
-    }
-
-    /// Set reading order.
-    pub fn with_reading_order(mut self, order: usize) -> Self {
-        self.reading_order = Some(order);
-        self
-    }
-
-    /// Set the Optional Content Group (PDF "layer") name. Used by
-    /// `PathExtractor` while walking the content stream to attach the
-    /// active OCG name to each extracted path.
-    pub fn with_layer(mut self, layer: impl Into<String>) -> Self {
-        self.layer = Some(layer.into());
-        self
-    }
-
-    /// Add a path operation.
-    pub fn push(&mut self, op: PathOperation) {
-        self.operations.push(op);
     }
 
     /// Check if this path has a stroke.
@@ -275,17 +211,6 @@ impl PathContent {
         }
         let rendered = self.rendered_bbox();
         self.bbox.width.abs() < tolerance && rendered.height.abs() >= rendered.width.abs()
-    }
-
-    /// Check if this path's bounding box is nearly touching another (v0.3.16).
-    pub fn is_nearly_touching(&self, other: &Rect, tolerance: f32) -> bool {
-        let expanded = Rect::new(
-            self.bbox.x - tolerance,
-            self.bbox.y - tolerance,
-            self.bbox.width + 2.0 * tolerance,
-            self.bbox.height + 2.0 * tolerance,
-        );
-        expanded.intersects(other)
     }
 
     /// Check if this path represents a single rectangle (v0.3.14).
@@ -507,216 +432,6 @@ impl PathContent {
         Self::from_operations(ops)
     }
 
-    /// Create a rectangle path.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let rect = PathContent::rect(10.0, 10.0, 100.0, 50.0);
-    /// ```
-    pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Self {
-        let ops = vec![PathOperation::Rectangle(x, y, width, height)];
-        Self::from_operations(ops)
-    }
-
-    /// Create an approximate circle path using Bezier curves.
-    ///
-    /// Uses 4 cubic Bezier curves to approximate a circle.
-    /// The approximation uses the constant k = 0.5522847498 for control points.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let circle = PathContent::circle(100.0, 100.0, 50.0);
-    /// ```
-    pub fn circle(cx: f32, cy: f32, radius: f32) -> Self {
-        // Magic constant for approximating a quarter circle with a cubic Bezier
-        // k = 4 * (sqrt(2) - 1) / 3 ≈ 0.5522847498
-        const K: f32 = 0.552_284_8;
-        let k = radius * K;
-
-        let ops = vec![
-            // Start at top
-            PathOperation::MoveTo(cx, cy + radius),
-            // Top-right quadrant
-            PathOperation::CurveTo(cx + k, cy + radius, cx + radius, cy + k, cx + radius, cy),
-            // Bottom-right quadrant
-            PathOperation::CurveTo(cx + radius, cy - k, cx + k, cy - radius, cx, cy - radius),
-            // Bottom-left quadrant
-            PathOperation::CurveTo(cx - k, cy - radius, cx - radius, cy - k, cx - radius, cy),
-            // Top-left quadrant
-            PathOperation::CurveTo(cx - radius, cy + k, cx - k, cy + radius, cx, cy + radius),
-            PathOperation::ClosePath,
-        ];
-        Self::from_operations(ops)
-    }
-
-    /// Create a rounded rectangle path.
-    ///
-    /// # Arguments
-    ///
-    /// * `x` - X coordinate of the bottom-left corner
-    /// * `y` - Y coordinate of the bottom-left corner
-    /// * `width` - Width of the rectangle
-    /// * `height` - Height of the rectangle
-    /// * `radius` - Corner radius (clamped to min(width, height) / 2)
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let rounded = PathContent::rounded_rect(10.0, 10.0, 100.0, 50.0, 5.0);
-    /// ```
-    pub fn rounded_rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Self {
-        // Clamp radius to maximum valid value
-        let max_radius = width.min(height) / 2.0;
-        let r = radius.min(max_radius).max(0.0);
-
-        if r <= 0.0 {
-            return Self::rect(x, y, width, height);
-        }
-
-        // Magic constant for approximating a quarter circle with a cubic Bezier
-        const K: f32 = 0.552_284_8;
-        let k = r * K;
-
-        let x_right = x + width;
-        let y_top = y + height;
-
-        let ops = vec![
-            // Start at bottom-left corner, right of curve
-            PathOperation::MoveTo(x + r, y),
-            // Bottom edge
-            PathOperation::LineTo(x_right - r, y),
-            // Bottom-right corner curve
-            PathOperation::CurveTo(x_right - r + k, y, x_right, y + r - k, x_right, y + r),
-            // Right edge
-            PathOperation::LineTo(x_right, y_top - r),
-            // Top-right corner curve
-            PathOperation::CurveTo(
-                x_right,
-                y_top - r + k,
-                x_right - r + k,
-                y_top,
-                x_right - r,
-                y_top,
-            ),
-            // Top edge
-            PathOperation::LineTo(x + r, y_top),
-            // Top-left corner curve
-            PathOperation::CurveTo(x + r - k, y_top, x, y_top - r + k, x, y_top - r),
-            // Left edge
-            PathOperation::LineTo(x, y + r),
-            // Bottom-left corner curve
-            PathOperation::CurveTo(x, y + r - k, x + r - k, y, x + r, y),
-            PathOperation::ClosePath,
-        ];
-        Self::from_operations(ops)
-    }
-
-    /// Flatten this path into polylines — one `Vec<(x, y)>` per subpath.
-    ///
-    /// Straight segments (`MoveTo`/`LineTo`) pass through unchanged; cubic
-    /// Béziers (`CurveTo`) are adaptively subdivided so the resulting polyline
-    /// stays within `tolerance` of the true curve. A `Rectangle` becomes its
-    /// own closed 5-point subpath, and `ClosePath` appends the subpath's start
-    /// point. A new subpath begins at every `MoveTo` (and every `Rectangle`).
-    ///
-    /// `tolerance` is expressed in the same coordinate space as the path's own
-    /// points, and the returned points are in that space verbatim. For paths
-    /// from [`crate::document::PdfDocument::extract_paths`] that is the page's
-    /// default user space (PDF points, y-up), with any content-stream `cm` and
-    /// Form-XObject `/Matrix` transforms already folded in — so a path drawn
-    /// under a scaling transform is returned (and flattened) at its final
-    /// on-page size, and no tolerance rescaling is needed. It is *not* device or
-    /// pixel space: page `/Rotate` and rendering DPI are not applied. Smaller
-    /// values yield more, finer points. A non-positive or non-finite tolerance
-    /// is floored to a small epsilon so subdivision always terminates.
-    ///
-    /// This is intended for consumers that need sampled coordinates rather than
-    /// drawing operators — e.g. digitising chart/ECG/CAD traces from vector PDFs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::elements::{PathContent, PathOperation};
-    ///
-    /// let path = PathContent::from_operations(vec![
-    ///     PathOperation::MoveTo(0.0, 0.0),
-    ///     PathOperation::CurveTo(0.0, 10.0, 10.0, 10.0, 10.0, 0.0),
-    /// ]);
-    /// let subpaths = path.to_points(0.25);
-    /// assert_eq!(subpaths.len(), 1);
-    /// assert_eq!(subpaths[0][0], (0.0, 0.0)); // starts at P0
-    /// ```
-    pub fn to_points(&self, tolerance: f32) -> Vec<Vec<(f32, f32)>> {
-        // A non-finite or non-positive tolerance would make the flatness test
-        // never pass, recursing to the depth cap on every curve. Floor it.
-        let tol = if tolerance.is_finite() && tolerance > 0.0 {
-            tolerance
-        } else {
-            FLATTEN_TOLERANCE_FLOOR
-        };
-
-        let mut subpaths: Vec<Vec<(f32, f32)>> = Vec::new();
-        let mut current: Vec<(f32, f32)> = Vec::new();
-        let mut pos = (0.0_f32, 0.0_f32);
-        let mut start = (0.0_f32, 0.0_f32);
-
-        for op in &self.operations {
-            match *op {
-                PathOperation::MoveTo(x, y) => {
-                    // `m` begins a new subpath; a consecutive `m` overrides the
-                    // previous one with "no vestige" (§8.5.2, Table 59), which
-                    // flush_subpath honours by dropping the lone start point.
-                    flush_subpath(&mut current, &mut subpaths);
-                    pos = (x, y);
-                    start = pos;
-                    current.push(pos);
-                },
-                PathOperation::LineTo(x, y) => {
-                    // A segment with no open subpath (e.g. right after `re`/`h`,
-                    // or a malformed leading `l`) starts at the current point.
-                    if current.is_empty() {
-                        start = pos;
-                        current.push(pos);
-                    }
-                    pos = (x, y);
-                    current.push(pos);
-                },
-                PathOperation::CurveTo(c1x, c1y, c2x, c2y, ex, ey) => {
-                    if current.is_empty() {
-                        start = pos;
-                        current.push(pos);
-                    }
-                    flatten_cubic(pos, (c1x, c1y), (c2x, c2y), (ex, ey), tol, 0, &mut current);
-                    pos = (ex, ey);
-                },
-                PathOperation::Rectangle(x, y, w, h) => {
-                    flush_subpath(&mut current, &mut subpaths);
-                    // `re` is a complete closed subpath equivalent to
-                    // `x y m / (x+w) y l / (x+w) (y+h) l / x (y+h) l / h`
-                    // (§8.5.2, Table 59). The current point afterwards is (x, y).
-                    subpaths.push(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]);
-                    pos = (x, y);
-                    start = pos;
-                },
-                PathOperation::ClosePath => {
-                    // `h` appends a segment back to the subpath start and
-                    // terminates the subpath; a following segment begins a new
-                    // one (§8.5.2, Table 59). On an already-closed/empty subpath
-                    // it does nothing.
-                    if !current.is_empty() {
-                        current.push(start);
-                        flush_subpath(&mut current, &mut subpaths);
-                        pos = start;
-                    }
-                },
-            }
-        }
-        flush_subpath(&mut current, &mut subpaths);
-        subpaths
-    }
-
     /// Compute bounding box from path operations.
     fn compute_bbox(operations: &[PathOperation]) -> Rect {
         let mut min_x = f32::MAX;
@@ -763,80 +478,6 @@ impl PathContent {
 /// grid drawn as one path stays far under it.
 const MAX_STRAIGHT_PIECES: usize = 20_000;
 
-/// Minimum flattening tolerance (path units) used by [`PathContent::to_points`]
-/// when given a non-positive or non-finite value, so subdivision terminates.
-const FLATTEN_TOLERANCE_FLOOR: f32 = 1e-3;
-
-/// Hard recursion-depth backstop for adaptive cubic subdivision. The flatness
-/// test halts long before this in practice; it only guards pathological input.
-const FLATTEN_MAX_DEPTH: u8 = 24;
-
-/// Move a finished subpath from `current` into `out`, discarding it if it has
-/// fewer than two points. A lone point is a subpath that adds no segment and
-/// paints nothing (§8.5.2: construction operators place no marks), e.g. a
-/// trailing `m` or the first of two consecutive `m` operators ("no vestige").
-fn flush_subpath(current: &mut Vec<(f32, f32)>, out: &mut Vec<Vec<(f32, f32)>>) {
-    if current.len() >= 2 {
-        out.push(std::mem::take(current));
-    } else {
-        current.clear();
-    }
-}
-
-/// Adaptively subdivide a cubic Bézier (`p0`→`p3`, controls `p1`,`p2`),
-/// appending flattened vertices to `out`. The start point `p0` is assumed to
-/// already be the last element of `out`, so only intermediate vertices and the
-/// endpoint `p3` are pushed.
-fn flatten_cubic(
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    tol: f32,
-    depth: u8,
-    out: &mut Vec<(f32, f32)>,
-) {
-    // The curve lies inside the convex hull of its control points; since p0 and
-    // p3 are on the chord, the curve's deviation from the chord is bounded by
-    // the larger control-point offset. When that is within `tol`, a single
-    // straight segment is a good-enough approximation.
-    if depth >= FLATTEN_MAX_DEPTH || cubic_is_flat(p0, p1, p2, p3, tol) {
-        out.push(p3);
-        return;
-    }
-    // de Casteljau split at t = 0.5; the split point lies on the true curve.
-    let p01 = midpoint(p0, p1);
-    let p12 = midpoint(p1, p2);
-    let p23 = midpoint(p2, p3);
-    let p012 = midpoint(p01, p12);
-    let p123 = midpoint(p12, p23);
-    let mid = midpoint(p012, p123);
-    flatten_cubic(p0, p01, p012, mid, tol, depth + 1, out);
-    flatten_cubic(mid, p123, p23, p3, tol, depth + 1, out);
-}
-
-fn midpoint(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
-    ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
-}
-
-/// True when both control points lie within `tol` of the chord `p0`→`p3`.
-fn cubic_is_flat(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), tol: f32) -> bool {
-    dist_point_to_segment(p1, p0, p3).max(dist_point_to_segment(p2, p0, p3)) <= tol
-}
-
-/// Shortest distance from point `p` to the line segment `a`→`b`.
-fn dist_point_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0.0 {
-        // Degenerate chord (a == b): distance to the single point.
-        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    let (cx, cy) = (a.0 + t * dx, a.1 + t * dy);
-    ((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt()
-}
-
 impl Default for PathContent {
     fn default() -> Self {
         Self {
@@ -850,9 +491,6 @@ impl Default for PathContent {
             dash_pattern: None,
             miter_limit: 10.0,
             even_odd_fill: false,
-            matrix: None,
-            reading_order: None,
-            artifact_type: None,
             layer: None,
             clip_box: None,
         }
@@ -860,7 +498,7 @@ impl Default for PathContent {
 }
 
 /// A single path operation.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PathOperation {
     /// Move to a point (m operator)
     MoveTo(f32, f32),
@@ -877,7 +515,7 @@ pub enum PathOperation {
 }
 
 /// Line cap style for strokes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineCap {
     /// Butt cap - line ends exactly at endpoint
     #[default]
@@ -889,7 +527,7 @@ pub enum LineCap {
 }
 
 /// Line join style for strokes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineJoin {
     /// Miter join - sharp corner
     #[default]

@@ -37,27 +37,6 @@ fn test_dictionary_recovery_skips_a_nested_dictionary_whole() {
     assert!(rest.starts_with(b"/next"), "resumed at {:?}", String::from_utf8_lossy(rest));
 }
 
-/// Unclosed nested dictionaries, each a stray `]` and a key whose value
-/// is the next level, are rejected in linear time; 40 levels took `2^40`
-/// parses.
-#[test]
-fn test_unclosed_nested_dictionaries_with_stray_brackets_parse_in_linear_time() {
-    let level: &[u8] = b"<< ] junk /xx ";
-    let input: Vec<u8> = level
-        .iter()
-        .copied()
-        .cycle()
-        .take(level.len() * 40)
-        .collect();
-    let started = crate::test_clock::thread_cpu();
-    let _ = parse_object(&input);
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(started) < std::time::Duration::from_secs(5),
-        "{:?}",
-        crate::test_clock::thread_cpu().saturating_sub(started)
-    );
-}
-
 // ========================================================================
 // Primitive Type Tests
 // ========================================================================

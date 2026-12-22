@@ -19,10 +19,6 @@ impl StreamDecoder for DctDecoder {
         // Phase 5 will handle actual image extraction/decoding.
         Ok(input.to_vec())
     }
-
-    fn name(&self) -> &str {
-        "DCTDecode"
-    }
 }
 
 #[cfg(test)]

@@ -323,11 +323,6 @@ impl Table {
         (rows, width)
     }
 
-    /// Render the table as clean, space-padded plain text.
-    pub fn render_text(&self) -> String {
-        self.render_text_with(None, false)
-    }
-
     /// [`Self::render_text`], a cell's wrap closed with the page's own
     /// witnesses: `attested` as given (the compounds the page draws
     /// mid-line, its tables' runs among them); when `None`, the compounds
@@ -858,84 +853,6 @@ impl TableCell {
             is_header,
         }
     }
-
-    /// Set colspan
-    pub fn with_colspan(mut self, colspan: u32) -> Self {
-        self.colspan = colspan;
-        self
-    }
-
-    /// Set rowspan
-    pub fn with_rowspan(mut self, rowspan: u32) -> Self {
-        self.rowspan = rowspan;
-        self
-    }
-
-    /// Add an MCID
-    pub fn add_mcid(&mut self, mcid: u32) {
-        self.mcids.push(mcid);
-    }
-}
-
-/// Find all Table structure elements in the structure tree for a given page.
-///
-/// Recursively walks the structure tree to collect StructElem nodes where
-/// `struct_type == StructType::Table` and the element (or any descendant)
-/// has marked content on the specified page.
-///
-/// # Arguments
-/// * `struct_tree` - The structure tree root
-/// * `page_num` - Page number to match (0-based)
-///
-/// # Returns
-/// * `Vec<&StructElem>` - Table elements found for the page
-pub fn find_table_elements(
-    struct_tree: &crate::structure::types::StructTreeRoot,
-    page_num: u32,
-) -> Vec<&StructElem> {
-    let mut tables = Vec::new();
-    for elem in &struct_tree.root_elements {
-        collect_table_elements(elem, page_num, &mut tables);
-    }
-    tables
-}
-
-/// Recursively collect Table elements that have content on the given page.
-fn collect_table_elements<'a>(
-    elem: &'a StructElem,
-    page_num: u32,
-    tables: &mut Vec<&'a StructElem>,
-) {
-    if elem.struct_type == StructType::Table {
-        if element_has_page_content(elem, page_num) {
-            tables.push(elem);
-        }
-        return; // Don't recurse into table children looking for nested tables
-    }
-
-    for child in &elem.children {
-        if let StructChild::StructElem(child_elem) = child {
-            collect_table_elements(child_elem, page_num, tables);
-        }
-    }
-}
-
-/// Walk the structure tree once and bucket every `Table` element by each page
-/// it has content on (owned clones), so the converter table path can do an
-/// O(1) per-page lookup instead of `find_table_elements`'s per-page walk
-/// (≈ O(pages²) on a tagged document). For a given page the result matches
-/// `find_table_elements(tree, page)`: same DFS pre-order, and like
-/// `collect_table_elements` it does not recurse into a Table's children.
-///
-/// Each page's bucket holds its own copy of every table; the document's cache
-/// uses `find_shared_table_elements_all_pages`, which holds each once.
-pub fn find_table_elements_all_pages(
-    struct_tree: &crate::structure::types::StructTreeRoot,
-) -> std::collections::HashMap<u32, Vec<StructElem>> {
-    find_shared_table_elements_all_pages(struct_tree)
-        .into_iter()
-        .map(|(page, tables)| (page, tables.iter().map(|t| (**t).clone()).collect()))
-        .collect()
 }
 
 /// [`find_table_elements_all_pages`] with each `Table` subtree held once,
@@ -1022,24 +939,6 @@ fn element_has_page_content(elem: &StructElem, page_num: u32) -> bool {
     }
 
     false
-}
-
-/// Extract a table from a structure element tree using TextSpans (MCID matching).
-///
-/// Converts TextSpans to a format suitable for MCID-based cell text extraction,
-/// then delegates to the standard `extract_table` function.
-///
-/// # Arguments
-/// * `table_elem` - The Table structure element
-/// * `spans` - Text spans from the page (with MCID values)
-///
-/// # Returns
-/// * `Table` containing all rows and cells
-pub fn extract_table_from_spans(
-    table_elem: &StructElem,
-    spans: &[crate::model::TextSpan],
-) -> Result<Table, Error> {
-    extract_table_from_spans_on_page(table_elem, spans, None)
 }
 
 /// A page's text blocks, looked up by the marked-content id that owns them.
@@ -1216,22 +1115,6 @@ pub(super) fn span_text_for_cell(span: &crate::model::TextSpan) -> String {
     }
 }
 
-/// Extract a table from a structure element tree.
-///
-/// According to PDF spec Section 14.8.4.3.4, a Table element may contain:
-/// - Direct TR (table row) children, OR
-/// - THead (optional) + TBody (one or more) + TFoot (optional)
-///
-/// # Arguments
-/// * `table_elem` - The Table structure element
-/// * `text_blocks` - All text blocks in the document (for MCID matching)
-///
-/// # Returns
-/// * `Table` containing all rows and cells
-pub fn extract_table(table_elem: &StructElem, text_blocks: &[TextBlock]) -> Result<Table, Error> {
-    extract_table_on_page(table_elem, text_blocks, None)
-}
-
 /// Extract a table, resolving marked-content references against one page.
 ///
 /// `page` is the page whose spans `text_blocks` came from. A `Table` element
@@ -1391,7 +1274,6 @@ fn drop_spans_that_unmake_the_grid(table: &mut Table) {
             "a table's /RowSpan makes its rows fill different numbers of columns, where they \
              fill the same number without it; {repaired} span(s) are read as 1"
         ),
-        spec_section: None,
     });
 }
 

@@ -11,7 +11,7 @@
 /// # Example
 ///
 /// ```
-/// use pdf_oxide::parser_config::ParserOptions;
+/// use crate::parser_config::ParserOptions;
 ///
 /// // Strict values; `Default` is `lenient()`.
 /// let strict = ParserOptions::strict();
@@ -57,73 +57,6 @@ pub struct ParserOptions {
     /// resources, which ISO 32000-1 §7.8.3 allows, and is not an error.
     /// Parsing of the file itself is lenient whatever this says.
     pub strict: bool,
-
-    /// Skip malformed objects and replace with Null
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub skip_invalid_objects: bool,
-
-    /// Maximum number of errors before giving up (0 = unlimited)
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub max_errors: usize,
-
-    /// Maximum object nesting depth (DoS protection)
-    ///
-    /// Prevents stack overflow from deeply nested arrays/dictionaries
-    /// in malicious PDFs. ISO 32000-1:2008 Annex C lists the limits a reader
-    /// is expected to meet.
-    ///
-    /// PDF Spec: ISO 32000-1:2008, Annex C - Implementation Limits
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub max_nesting: usize,
-
-    /// Allow objects without "endobj" keyword
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub allow_missing_endobj: bool,
-
-    /// Allow streams with missing or incorrect Length
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub allow_malformed_streams: bool,
-
-    /// Maximum decompression ratio (compressed:decompressed) for
-    /// [`crate::decoders::decode_stream_with_options`].
-    ///
-    /// Default: 100 (100:1 ratio). Set to 0 to disable check.
-    ///
-    /// **Applies only to that function.** A document's streams are not
-    /// decoded through it and are not held to a ratio — a page of zeros
-    /// legitimately compresses far past 100:1. What bounds them is the
-    /// per-filter output limit every expanding filter applies while it
-    /// decodes: 256 MiB, or `PDF_OXIDE_MAX_DECOMPRESS_MB`.
-    pub max_decompression_ratio: u32,
-
-    /// Maximum decompressed stream size in bytes for
-    /// [`crate::decoders::decode_stream_with_options`].
-    ///
-    /// Default: 100 MB. Set to 0 to disable check.
-    ///
-    /// **Applies only to that function.** A document's streams are bounded
-    /// instead by the per-filter output limit (256 MiB, or
-    /// `PDF_OXIDE_MAX_DECOMPRESS_MB`); see `max_decompression_ratio`.
-    pub max_decompressed_size: usize,
-
-    /// Maximum recursion depth (same as max_nesting, for clarity)
-    ///
-    /// PDF Spec: ISO 32000-1:2008, Annex C - Implementation Limits
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub max_recursion_depth: u32,
-
-    /// Maximum PDF file size in bytes
-    ///
-    /// Default: 500 MB. Set to 0 to disable check.
-    ///
-    /// Not currently read by the parser; has no effect.
-    pub max_file_size: usize,
 }
 
 impl Default for ParserOptions {
@@ -134,25 +67,6 @@ impl Default for ParserOptions {
 }
 
 impl ParserOptions {
-    /// Strict values: fail on the first error.
-    ///
-    /// Differs from [`Self::lenient`] only in fields the parser does not read
-    /// (see the type's documentation).
-    pub fn strict() -> Self {
-        Self {
-            strict: true,
-            skip_invalid_objects: false,
-            max_errors: 1,
-            max_nesting: 100, // PDF spec recommended limit
-            allow_missing_endobj: false,
-            allow_malformed_streams: false,
-            max_decompression_ratio: 100,
-            max_decompressed_size: 100 * 1024 * 1024, // 100 MB
-            max_recursion_depth: 100,
-            max_file_size: 500 * 1024 * 1024, // 500 MB
-        }
-    }
-
     /// Lenient values: recover from errors. The default.
     ///
     /// Differs from [`Self::strict`] only in fields the parser does not read
@@ -160,48 +74,11 @@ impl ParserOptions {
     pub fn lenient() -> Self {
         Self {
             strict: false,
-            skip_invalid_objects: true,
-            max_errors: 1000, // Reasonable limit to prevent infinite loops
-            max_nesting: 100, // PDF spec recommended limit
-            allow_missing_endobj: true,
-            allow_malformed_streams: true,
-            max_decompression_ratio: 100,
-            max_decompressed_size: 100 * 1024 * 1024, // 100 MB
-            max_recursion_depth: 100,
-            max_file_size: 500 * 1024 * 1024, // 500 MB
+            // Reasonable limit to prevent infinite loops
+            // PDF spec recommended limit
+            // 100 MB
+            // 500 MB
         }
-    }
-
-    /// Very lenient values.
-    ///
-    /// Of the fields it raises, only the two decode limits are read (see the
-    /// type's documentation).
-    pub fn very_lenient() -> Self {
-        Self {
-            strict: false,
-            skip_invalid_objects: true,
-            max_errors: 0,    // Unlimited
-            max_nesting: 200, // Higher limit for very lenient mode
-            allow_missing_endobj: true,
-            allow_malformed_streams: true,
-            max_decompression_ratio: 200, // Higher for damaged PDFs
-            max_decompressed_size: 200 * 1024 * 1024, // 200 MB
-            max_recursion_depth: 200,
-            max_file_size: 1024 * 1024 * 1024, // 1 GB
-        }
-    }
-
-    /// Check if we should continue parsing after an error
-    pub(crate) fn should_continue(&self, error_count: usize) -> bool {
-        if self.strict {
-            return false;
-        }
-
-        if self.max_errors == 0 {
-            return true; // Unlimited errors
-        }
-
-        error_count < self.max_errors
     }
 }
 

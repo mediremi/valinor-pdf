@@ -94,37 +94,6 @@ fn group_is_off(
             .is_some_and(|n| ocg_name_is_excluded(n, excluded))
 }
 
-/// Compute the document's default-off OCG names per ISO 32000-1 §8.11.4.
-///
-/// Reads `/OCProperties/D` (the default configuration) and returns the set of
-/// OCG `/Name` strings that are off in the default state. Logic:
-///
-///  - `/D/BaseState` = `/ON` (or absent): OCGs default to on. `/D/OFF` lists
-///     names that are explicitly turned off.
-///  - `/D/BaseState` = `/OFF`: OCGs default to off. All OCGs in `/OCProperties
-///    /OCGs` that are NOT in `/D/ON` are off.
-///  - `/D/BaseState` = `/Unchanged`: treat as `/ON` (libraries have no prior
-///    viewer state to preserve).
-///  - `/OCProperties` or `/D` absent: returns empty set (all OCGs on).
-///
-/// Callers typically combine this with caller-supplied `excluded_layers` via
-/// `default_off | excluded_layers` to get the effective "off" set for filtering.
-pub fn compute_default_off_ocgs(doc: &PdfDocument) -> HashSet<String> {
-    default_off(doc, false)
-}
-
-/// The OCG names an alternate configuration (an `/OCProperties /Configs`
-/// entry, ISO 32000-1 §8.11.4.3) turns off, found as
-/// [`compute_default_off_ocgs`] finds the default's: pass them as
-/// `excluded_layers` to extract a page as that configuration shows it. A
-/// name no configuration carries is an error.
-pub fn compute_config_off_ocgs(
-    doc: &PdfDocument,
-    name: &str,
-) -> crate::error::Result<HashSet<String>> {
-    config_off(doc, Some(name), false)
-}
-
 /// The groups the document's default configuration turns off, as
 /// [`compute_default_off_ocgs`] finds them, each held by its identity
 /// ([`group_key`]) rather than its name, so a group that shares a name with
@@ -636,23 +605,6 @@ pub(crate) fn declared_page_element(
     kind
 }
 
-/// Decide whether a resolved BDC properties dict represents an excluded
-/// optional-content scope (OCG or OCMD).
-///
-/// Semantics:
-///  - **OCG** (dict has `/Name`): excluded iff the name is in `excluded`.
-///  - **OCMD** (dict has `/Type /OCMD`): if `/VE` is present, evaluate the
-///    visibility expression tree (`/And`, `/Or`, `/Not`); otherwise apply
-///    the `/P` policy (`AnyOn` default) over the `/OCGs` membership where
-///    `on = !excluded`. Content is excluded iff the result is "hidden".
-pub fn check_ocg_excluded(
-    props_dict: &HashMap<String, Object>,
-    doc: &PdfDocument,
-    excluded: &HashSet<String>,
-) -> bool {
-    check_ocg_excluded_at(props_dict, None, doc, excluded)
-}
-
 /// [`check_ocg_excluded`] for a dictionary found at `at`, so that a group
 /// the document's configuration turns off is matched by identity.
 fn check_ocg_excluded_at(
@@ -798,7 +750,6 @@ fn evaluate_visibility_expression(
             category: crate::extractors::warnings::WarningCategory::SpecViolation,
             page: None,
             message,
-            spec_section: Some("8.11.2.2"),
         });
     }
     visible
@@ -833,34 +784,6 @@ pub fn resolve_and_check_ocg_excluded(
             false
         },
     }
-}
-
-/// Resolve an annotation `/OC` entry (an OCG or OCMD dict, possibly indirect)
-/// and decide whether the annotation belongs to an excluded layer.
-///
-/// Per ISO 32000-1 §12.5.2, annotation dictionaries can carry an `/OC` entry
-/// that references the OCG / OCMD the annotation belongs to. If that scope is
-/// excluded, the annotation should not be rendered.
-pub fn annotation_is_excluded(
-    oc_obj: &Object,
-    doc: &PdfDocument,
-    excluded: &HashSet<String>,
-) -> bool {
-    // No short cut on an empty `excluded`: an OCMD's /VE or /P can hide
-    // content while every group is on.
-    let resolved = if let Some(r) = oc_obj.as_reference() {
-        match doc.load_object(r) {
-            Ok(o) => o,
-            Err(_) => return false,
-        }
-    } else {
-        oc_obj.clone()
-    };
-    let dict = match resolved.as_dict() {
-        Some(d) => d,
-        None => return false,
-    };
-    check_ocg_excluded_at(dict, oc_obj.as_reference(), doc, excluded)
 }
 
 /// Apply an OCMD policy to a list of referenced OCG names.
@@ -912,196 +835,6 @@ fn ocmd_is_hidden(
         OcmdPolicy::AllOn => !all_on,   // hide when any is off
         OcmdPolicy::AnyOff => !any_off, // hide when none are off
         OcmdPolicy::AllOff => !all_off, // hide when any is on
-    }
-}
-
-/// A document's optional content properties (Table 100), as written.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub struct OcProperties {
-    /// Every optional content group the document lists in /OCGs.
-    pub groups: Vec<OcGroup>,
-    /// The default configuration, /D.
-    pub default_config: OcConfig,
-    /// Alternate configurations, /Configs.
-    pub configs: Vec<OcConfig>,
-}
-
-/// One optional content group (Table 98).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub struct OcGroup {
-    /// The group's identity: its object reference.
-    pub id: ObjectRef,
-    /// /Name, the label a user interface shows.
-    pub name: String,
-    /// /Intent, `View` when absent.
-    pub intents: Vec<String>,
-    /// Whether the default configuration shows the group.
-    pub visible_by_default: bool,
-}
-
-/// An optional content configuration (Table 101).
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
-#[non_exhaustive]
-pub struct OcConfig {
-    /// /Name.
-    pub name: Option<String>,
-    /// /Creator.
-    pub creator: Option<String>,
-    /// /BaseState: `ON` (the default), `OFF` or `Unchanged`.
-    pub base_state: String,
-    /// /ON: groups turned on.
-    pub on: Vec<ObjectRef>,
-    /// /OFF: groups turned off.
-    pub off: Vec<ObjectRef>,
-    /// /Intent: `View` when absent.
-    pub intent: Vec<String>,
-    /// /Order: how a user interface lists the groups.
-    pub order: Vec<OcOrderItem>,
-    /// /ListMode: `AllPages` (the default) or `VisiblePages`.
-    pub list_mode: String,
-    /// /RBGroups: sets of groups of which at most one is on at a time.
-    pub rb_groups: Vec<Vec<ObjectRef>>,
-    /// /Locked: groups a user may not toggle.
-    pub locked: Vec<ObjectRef>,
-}
-
-/// An entry of a configuration's /Order (Table 101).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub enum OcOrderItem {
-    /// A group.
-    Group(ObjectRef),
-    /// A nested list, labelled when its first element is a text string.
-    Labeled {
-        /// The label.
-        label: Option<String>,
-        /// The list's entries.
-        items: Vec<OcOrderItem>,
-    },
-}
-
-impl PdfDocument {
-    /// The document's optional content properties (§8.11.4, Table 100):
-    /// the groups with their default visibility, the default configuration
-    /// and the alternate ones; `None` when the catalog has no /OCProperties.
-    pub fn optional_content(&self) -> crate::error::Result<Option<OcProperties>> {
-        self.require_strings_readable()?;
-        let catalog = self.catalog()?;
-        let Some(oc) = catalog
-            .as_dict()
-            .and_then(|c| resolve_indirect(c.get("OCProperties"), self))
-        else {
-            return Ok(None);
-        };
-        let Some(oc) = oc.as_dict() else {
-            return Ok(None);
-        };
-        let off = default_off_groups(self);
-        let groups = resolve_indirect(oc.get("OCGs"), self)
-            .and_then(|a| a.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|item| {
-                let id = item.as_reference()?;
-                let dict = resolve_indirect(Some(item), self)?.as_dict()?.clone();
-                Some(OcGroup {
-                    id,
-                    name: group_name(&dict).unwrap_or_default(),
-                    intents: intent_names(dict.get("Intent"), self),
-                    visible_by_default: !off.contains(&group_key(id)),
-                })
-            })
-            .collect();
-        let config = |c: Option<&Object>| {
-            resolve_indirect(c, self)
-                .and_then(|c| c.as_dict().map(|d| read_config(d, self)))
-                .unwrap_or_else(|| read_config(&HashMap::new(), self))
-        };
-        let configs = resolve_indirect(oc.get("Configs"), self)
-            .and_then(|a| a.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .map(|c| config(Some(c)))
-            .collect();
-        Ok(Some(OcProperties {
-            groups,
-            default_config: config(oc.get("D")),
-            configs,
-        }))
-    }
-}
-
-/// Read a configuration dictionary (Table 101), with its defaults.
-fn read_config(d: &HashMap<String, Object>, doc: &PdfDocument) -> OcConfig {
-    let refs = |o: Option<&Object>| -> Vec<ObjectRef> {
-        resolve_indirect(o, doc)
-            .and_then(|a| a.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Object::as_reference)
-            .collect()
-    };
-    let text = |k: &str| {
-        resolve_indirect(d.get(k), doc).and_then(|v| v.as_string().map(decode_pdf_text_string))
-    };
-    let name = |k: &str, default: &str| {
-        resolve_indirect(d.get(k), doc)
-            .as_ref()
-            .and_then(Object::as_name)
-            .unwrap_or(default)
-            .to_string()
-    };
-    OcConfig {
-        name: text("Name"),
-        creator: text("Creator"),
-        base_state: name("BaseState", "ON"),
-        on: refs(d.get("ON")),
-        off: refs(d.get("OFF")),
-        intent: intent_names(d.get("Intent"), doc),
-        order: resolve_indirect(d.get("Order"), doc)
-            .and_then(|o| o.as_array().map(|a| read_order(a, doc, 0)))
-            .unwrap_or_default(),
-        list_mode: name("ListMode", "AllPages"),
-        rb_groups: resolve_indirect(d.get("RBGroups"), doc)
-            .and_then(|a| a.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .map(|g| refs(Some(g)))
-            .collect(),
-        locked: refs(d.get("Locked")),
-    }
-}
-
-/// Read an /Order array: group references and nested lists, the latter
-/// labelled when their first element is a text string. Nesting is bounded.
-fn read_order(items: &[Object], doc: &PdfDocument, depth: usize) -> Vec<OcOrderItem> {
-    if depth > 32 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for item in items {
-        if let Some(r) = item.as_reference() {
-            match resolve_indirect(Some(item), doc) {
-                Some(Object::Array(nested)) => out.push(nested_order(&nested, doc, depth)),
-                _ => out.push(OcOrderItem::Group(r)),
-            }
-        } else if let Object::Array(nested) = item {
-            out.push(nested_order(nested, doc, depth));
-        }
-    }
-    out
-}
-
-fn nested_order(nested: &[Object], doc: &PdfDocument, depth: usize) -> OcOrderItem {
-    let (label, rest) = match nested.first() {
-        Some(Object::String(s)) => (Some(decode_pdf_text_string(s)), &nested[1..]),
-        _ => (None, nested),
-    };
-    OcOrderItem::Labeled {
-        label,
-        items: read_order(rest, doc, depth + 1),
     }
 }
 

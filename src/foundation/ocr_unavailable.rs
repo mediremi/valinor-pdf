@@ -14,11 +14,9 @@
 
 #![forbid(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
-
 /// Reason that OCR is unavailable on the current call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum OcrUnavailableReason {
     /// `libonnxruntime.so` / `.dylib` / `.dll` failed to load via
     /// `dlopen` / `LoadLibrary`.
@@ -43,28 +41,3 @@ pub enum OcrUnavailableReason {
         detail: String,
     },
 }
-
-impl OcrUnavailableReason {
-    /// Stable string identifier (matches the Python-binding string form).
-    pub fn kind_str(&self) -> &'static str {
-        match self {
-            Self::DylibMissing => "dylib_missing",
-            Self::FeatureDisabled => "feature_disabled",
-            Self::EngineNotProvided => "engine_not_provided",
-            Self::ModelLoadFailed { .. } => "model_load_failed",
-            Self::InitPanicked { .. } => "init_panicked",
-        }
-    }
-
-    /// Detail string (empty for variants without detail).
-    pub fn detail(&self) -> String {
-        match self {
-            Self::ModelLoadFailed { detail } | Self::InitPanicked { detail } => detail.clone(),
-            _ => String::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "_tests/ocr_unavailable__tests.rs"]
-mod tests;

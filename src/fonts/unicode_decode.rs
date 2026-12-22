@@ -489,49 +489,6 @@ fn utf8_codes(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-/// The character codes of `bytes` with their byte widths, one entry per code
-/// in the order [`decode_text_with_origins`] numbers them.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-pub(crate) fn codes_as_decoded(bytes: &[u8], font: &FontInfo) -> Vec<(u32, usize)> {
-    // The segmentation [`decode_text_with_origins`] uses, so position `i`
-    // here is the code whose chars carry `CharOrigin::index == i`: one byte a
-    // code for a simple font, the font's codespace for a composite one.
-    if font.subtype != "Type0" {
-        bytes.iter().map(|&b| (u32::from(b), 1)).collect()
-    } else {
-        char_codes_with_widths(bytes, font)
-    }
-}
-
-/// [`TextCharIter`], paired with each code's byte width in `bytes`. Callers
-/// that need the decode's own segmentation *and* a per-code Tw-eligibility
-/// gate (ISO 32000-1 §9.3.3: word spacing applies only to the single-byte
-/// code 32, never a byte value 32 inside a multi-byte code) should use this
-/// rather than `TextCharIter` — width is exactly the piece plain iteration
-/// throws away.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-pub(crate) fn char_codes_with_widths(bytes: &[u8], font: &FontInfo) -> Vec<(u32, usize)> {
-    if font_has_utf8_cmap(font) {
-        let mut i = 0;
-        utf8_codes(bytes)
-            .map(|code| {
-                let width = match bytes[i] {
-                    0x00..=0x7F => 1,
-                    0xC0..=0xDF => 2,
-                    0xE0..=0xEF => 3,
-                    0xF0..=0xF7 => 4,
-                    _ => 1,
-                }
-                .min(bytes.len() - i);
-                i += width;
-                (code, width)
-            })
-            .collect()
-    } else {
-        TextCharIter::new(bytes, Some(font)).collect()
-    }
-}
-
 /// `char_to_unicode` then the shared fallback, except that a code outside
 /// the Unicode scalar range only becomes '?' under
 /// `DecodePolicy::question_mark_for_invalid` — otherwise it is returned as

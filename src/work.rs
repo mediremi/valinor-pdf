@@ -8,6 +8,7 @@
 /// A kind of work counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc(hidden)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum Work {
     /// Name-tree entries read to resolve named destinations.
     NameTreeEntries,
@@ -195,15 +196,15 @@ pub enum Work {
     StripRowRuns,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 const KINDS: usize = 75;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn slot(w: Work) -> usize {
     w as usize
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 thread_local! {
     static COUNTS: std::cell::Cell<[usize; KINDS]> = const { std::cell::Cell::new([0; KINDS]) };
 }
@@ -211,7 +212,7 @@ thread_local! {
 /// Count `n` units of `w` on this thread.
 #[inline]
 pub(crate) fn add(w: Work, n: usize) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     COUNTS.with(|c| {
         let mut all = c.get();
         all[slot(w)] = all[slot(w)].saturating_add(n);
@@ -222,14 +223,14 @@ pub(crate) fn add(w: Work, n: usize) {
 
 /// The work of kind `w` this thread has done since the last [`reset`].
 /// Test support only.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[doc(hidden)]
 pub fn count(w: Work) -> usize {
     COUNTS.with(|c| c.get()[slot(w)])
 }
 
 /// Start this thread's counts again from zero. Test support only.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[doc(hidden)]
 pub fn reset() {
     COUNTS.with(|c| c.set([0; KINDS]));
@@ -237,20 +238,12 @@ pub fn reset() {
 
 /// Documents opened by this process, on every thread: a count the per-thread
 /// counts cannot keep for work spread over a thread pool. Test support only.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 static DOCUMENT_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Note that a document was opened (counted only where counts are kept).
 #[inline]
 pub(crate) fn note_document_open() {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     DOCUMENT_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The documents this process has opened, on every thread. A test reading it
-/// runs alone in its own binary. Test support only.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn document_opens() -> usize {
-    DOCUMENT_OPENS.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -40,7 +40,7 @@ pub enum Object {
 }
 
 /// Reference to an indirect object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectRef {
     /// Object number
     pub id: u32,
@@ -61,56 +61,7 @@ impl std::fmt::Display for ObjectRef {
     }
 }
 
-/// Encode a Rust `&str` as a PDF text string byte sequence.
-///
-/// Uses PDFDocEncoding (Annex D.2) when every character has a code there,
-/// and UTF-16BE with a leading BOM (`0xFE 0xFF`) otherwise. PDFDocEncoding is
-/// not Latin-1: 0xA0 is `€`, 0xAD is undefined, and 0x18–0x1F and 0x80–0x9F
-/// hold accents and punctuation, so a code point's own byte is not its code.
-///
-/// This is the encoding ISO 32000-1:2008 §7.9.2.2 requires for all PDF text
-/// strings (metadata fields, annotation text, bookmark titles, form field
-/// values, page-label prefixes, etc.).
-/// Table 34: "These strings shall be encoded using either PDFDocEncoding or
-/// UTF-16BE with a leading byte-order marker."
-pub fn encode_pdf_text_string(s: &str) -> Vec<u8> {
-    let pdfdoc: Option<Vec<u8>> = s.chars().map(pdfdoc_code).collect();
-    if let Some(bytes) = pdfdoc {
-        bytes
-    } else {
-        let mut buf = vec![0xFE_u8, 0xFF];
-        for unit in s.encode_utf16() {
-            buf.push((unit >> 8) as u8);
-            buf.push((unit & 0xFF) as u8);
-        }
-        buf
-    }
-}
-
-/// The PDFDocEncoding code for `c` (Annex D.2), if it has one.
-fn pdfdoc_code(c: char) -> Option<u8> {
-    static CODES: std::sync::OnceLock<std::collections::HashMap<char, u8>> =
-        std::sync::OnceLock::new();
-    CODES
-        .get_or_init(|| {
-            (0..=255u8)
-                .filter_map(|b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b).map(|c| (c, b)))
-                .collect()
-        })
-        .get(&c)
-        .copied()
-}
-
 impl Object {
-    /// Create a PDF text string object from a Rust string.
-    ///
-    /// Accepts `&str`, `String`, or any type that implements `AsRef<str>`.
-    /// Encodes using PDFDocEncoding for characters within U+0000–U+00FF,
-    /// or UTF-16BE with BOM for strings that contain characters above U+00FF.
-    pub fn text_string(s: impl AsRef<str>) -> Self {
-        Object::String(encode_pdf_text_string(s.as_ref()))
-    }
-
     /// Get the type name of this object (without data).
     ///
     /// Returns a human-readable type name like "String", "Array", "Dictionary", etc.
@@ -195,11 +146,6 @@ impl Object {
         }
     }
 
-    /// Check if object is null.
-    pub fn is_null(&self) -> bool {
-        matches!(self, Object::Null)
-    }
-
     /// Decode stream data using filters specified in the stream dictionary.
     ///
     /// This is a convenience method that calls `decode_stream_data_with_decryption`
@@ -218,7 +164,7 @@ impl Object {
     /// # Examples
     ///
     /// ```rust,no_run
-    /// use pdf_oxide::object::Object;
+    /// use crate::object::Object;
     ///
     /// # fn example(stream_obj: Object) -> Result<(), Box<dyn std::error::Error>> {
     /// let decoded_data = stream_obj.decode_stream_data()?;
@@ -340,7 +286,6 @@ impl Object {
                         category: crate::extractors::warnings::WarningCategory::SpecViolation,
                         page: None,
                         message,
-                        spec_section: Some("7.3.8"),
                     },
                 );
                 let chain = filter_chain(dict)?;
@@ -367,10 +312,8 @@ fn is_image_stream(dict: &std::collections::HashMap<String, Object>) -> bool {
         || (dict.contains_key("W") && dict.contains_key("H"))
 }
 
-/// §7.4.1, Table 6: the image filters restore samples on any stream. The
-/// chain passes them through so the image path can decode an image with its
-/// own dictionary; a stream that is not an image whose last filter is one of
-/// them is decoded here, to the samples the filter defines.
+/// The image filters (§7.4.1, Table 6) don't decode here: an image's data
+/// passes through, as no text is in it, and nothing else that has text uses one.
 fn finish_image_filter(
     dict: &std::collections::HashMap<String, Object>,
     chain: &[(String, Option<crate::decoders::DecodeParams>)],
@@ -379,49 +322,14 @@ fn finish_image_filter(
     let Some((last, _)) = chain.last() else {
         return Ok(decoded);
     };
-    let name = match last.as_str() {
-        "DCT" => "DCTDecode",
-        "CCF" => "CCITTFaxDecode",
-        other => other,
-    };
-    if !matches!(name, "DCTDecode" | "CCITTFaxDecode" | "JPXDecode" | "JBIG2Decode")
-        || is_image_stream(dict)
-    {
-        return Ok(decoded);
+    let of_an_image = matches!(
+        last.as_str(),
+        "DCT" | "DCTDecode" | "CCF" | "CCITTFaxDecode" | "JPXDecode" | "JBIG2Decode"
+    );
+    if of_an_image && !is_image_stream(dict) {
+        return Err(Error::UnsupportedFilter(last.clone()));
     }
-    // The last filter's own /DecodeParms entry.
-    let params = match dict.get("DecodeParms") {
-        Some(Object::Array(a)) => a.get(chain.len() - 1),
-        other => other.filter(|_| chain.len() == 1),
-    };
-    match name {
-        "DCTDecode" => crate::extractors::images::dct_stream_samples(&decoded),
-        "CCITTFaxDecode" => {
-            let ccitt = extract_ccitt_params(params).ok_or_else(|| {
-                Error::Decode("CCITTFaxDecode: /DecodeParms is not a dictionary".to_string())
-            })?;
-            let (rows, rows_valid) =
-                crate::extractors::ccitt_bilevel::decompress_ccitt_reporting(&decoded, &ccitt)?;
-            if rows_valid == 0 && !decoded.is_empty() {
-                return Err(Error::Decode("CCITTFaxDecode: no row decoded".to_string()));
-            }
-            // The decoder writes 1 for black (0 under /BlackIs1 true); Table
-            // 11's samples are the reverse: 0 is black unless /BlackIs1.
-            Ok(rows.into_iter().map(|b| !b).collect())
-        },
-        "JPXDecode" => jpx_stream_samples(&decoded),
-        _ => Err(Error::UnsupportedFilter(
-            "JBIG2Decode on a stream that is not an image: its page size and globals are \
-             an image's"
-                .to_string(),
-        )),
-    }
-}
-
-fn jpx_stream_samples(_codestream: &[u8]) -> Result<Vec<u8>> {
-    Err(Error::UnsupportedFilter(
-        "JPXDecode (JPEG 2000) — rebuild with the `jpeg2000` feature to decode".to_string(),
-    ))
+    Ok(decoded)
 }
 
 /// The filters of a stream dictionary, in order, each with the decode
@@ -509,22 +417,6 @@ pub(crate) fn decode_parms_at<'a>(
     }
 }
 
-/// The `/DecodeParms` dictionary of the first filter named one of `names`
-/// in `dict`'s `/Filter` (e.g. `["CCITTFaxDecode", "CCF"]`), paired by
-/// position as `decode_parms_at` pairs it.
-pub fn decode_parms_for_filter<'a>(
-    dict: &'a std::collections::HashMap<String, Object>,
-    names: &[&str],
-) -> Option<&'a std::collections::HashMap<String, Object>> {
-    let filters: Vec<&str> = match dict.get("Filter")? {
-        Object::Name(name) => vec![name.as_str()],
-        Object::Array(arr) => arr.iter().filter_map(Object::as_name).collect(),
-        _ => return None,
-    };
-    let index = filters.iter().position(|f| names.contains(f))?;
-    decode_parms_at(dict, &filters, index)
-}
-
 /// The predictor parameters (Table 8) of one filter's parameter dictionary.
 fn predictor_params(
     dict: &std::collections::HashMap<String, Object>,
@@ -560,184 +452,6 @@ fn predictor_params(
         columns,
         colors,
         bits_per_component,
-    })
-}
-
-/// Reject a CCITT `/DecodeParms` dimension that contradicts the image's own.
-///
-/// ISO 32000-1:2008 Table 11 (`docs/spec/pdf.md:2692`) defines `/Columns` as
-///
-/// > **The width of the image in pixels.**
-///
-/// and `/Rows` (`docs/spec/pdf.md:2693`) as
-///
-/// > **The height of the image in scan lines.**
-///
-/// Definite article, singular referent: `/Columns` and `/Width` name the same
-/// quantity, as do `/Rows` and `/Height`. A `/Rows` orders of magnitude from
-/// `/Height` is not a different-but-legal value — it is a malformed file, and
-/// honouring it is how an earlier report turned an **800-byte** PDF into a 1,493 MB
-/// allocation.
-///
-/// `/Rows` is the one asymmetry: Table 11 says that if it "is 0 or absent, the
-/// image's height is not predetermined", so both are legal and are left to
-/// the caller to default from `/Height`.
-///
-/// **This existed already, and only on one surface.** It was
-/// `PageRenderer::validate_ccitt_mask_dimension`, reached for CCITT
-/// `/ImageMask`s through the renderer and by nothing on the extraction path —
-/// An earlier report's shape: one question, two answers, depending on which surface asks.
-/// It lives here now, beside [`extract_ccitt_params`], so both callers get the
-/// same answer. `what` names the caller's surface for the message only.
-pub fn validate_ccitt_dimension(
-    params: Option<&std::collections::HashMap<String, Object>>,
-    key: &str,
-    expected: u32,
-    what: &str,
-) -> Result<()> {
-    let Some(value) = params.and_then(|decode_params| decode_params.get(key)) else {
-        return Ok(());
-    };
-    let integer = value.as_integer().ok_or_else(|| {
-        Error::Image(format!("CCITT {what} /DecodeParms /{key} must be an integer"))
-    })?;
-    let actual = u32::try_from(integer)
-        .map_err(|_| Error::Image(format!("CCITT {what} /DecodeParms /{key} must be positive")))?;
-    // Table 11: `/Rows` 0 is the same as an absent `/Rows` — the height is
-    // not predetermined — and the caller sizes from `/Height` as it does
-    // for an absent one.
-    if actual == 0 && key == "Rows" {
-        return Ok(());
-    }
-    if actual == 0 {
-        return Err(Error::Image(format!("CCITT {what} /DecodeParms /{key} must be positive")));
-    }
-    if actual != expected {
-        return Err(Error::Image(format!(
-            "CCITT {what} /DecodeParms /{key} {actual} does not match image dimension {expected}"
-        )));
-    }
-    Ok(())
-}
-
-/// The `/DecodeParms` dictionary a CCITT filter's parameters live in.
-///
-/// §7.3.10 lets any object be an indirect reference and `/DecodeParms` routinely
-/// is, so callers pass the **resolved** object. A filter array carries one
-/// dictionary per filter; the first dictionary is the one
-/// [`extract_ccitt_params_with_width`] reads, so it is the one validated.
-pub fn ccitt_decode_parms_dict(
-    params_obj: Option<&Object>,
-) -> Option<&std::collections::HashMap<String, Object>> {
-    match params_obj? {
-        Object::Dictionary(dict) => Some(dict),
-        Object::Array(entries) => entries.iter().filter_map(Object::as_dict).next(),
-        _ => None,
-    }
-}
-
-/// Extract CCITT-specific decode parameters from a DecodeParms object.
-///
-/// PDF Spec: ISO 32000-1:2008, Section 7.4.6 - CCITTFaxDecode Filter Parameters
-///
-/// The DecodeParms entry can be:
-/// - A dictionary (for single filter)
-/// - An array of dictionaries (for multiple filters)
-/// - Null or absent (no parameters, use defaults)
-///
-/// CCITT parameters:
-/// - /K: Group indicator (-1=Group 4, 0=Group 3 1-D, >0=Group 3 2-D)
-/// - /Columns: Image width in pixels
-/// - /Rows: Image height in pixels (optional)
-/// - /BlackIs1: Pixel interpretation (false=white is 0, true=white is 1)
-/// - /EndOfLine: Include EOL code (default false)
-/// - /EncodedByteAlign: Byte-aligned encoding (default false)
-/// - /EndOfBlock: Include RTC code (default true)
-/// - /DamagedRowsBeforeError: Damaged rows tolerated (default 0)
-pub fn extract_ccitt_params(params_obj: Option<&Object>) -> Option<crate::decoders::CcittParams> {
-    extract_ccitt_params_with_width(params_obj, None)
-}
-
-/// Extract CCITT decompression parameters from a PDF object with optional width override.
-///
-/// This function extracts CCITT Group 3 or Group 4 decompression parameters from a PDF
-/// /DecodeParms dictionary. If image_width is provided, it will be used as the /Columns
-/// parameter, overriding any value in the dictionary.
-///
-/// # Arguments
-/// * `params_obj` - Optional PDF object containing CCITT parameters (Dictionary or Array)
-/// * `image_width` - Optional width override to use as /Columns parameter
-///
-/// # Returns
-/// Some(CcittParams) if valid parameters are found, None otherwise
-pub fn extract_ccitt_params_with_width(
-    params_obj: Option<&Object>,
-    image_width: Option<u32>,
-) -> Option<crate::decoders::CcittParams> {
-    // Table 11: every parameter is optional, so no /DecodeParms (or a null
-    // entry for this filter) means all the defaults.
-    let empty = std::collections::HashMap::new();
-    let dict = match params_obj {
-        Some(Object::Dictionary(d)) => d,
-        Some(Object::Array(arr)) => arr.iter().find_map(|obj| obj.as_dict()).unwrap_or(&empty),
-        _ => &empty,
-    };
-
-    // Extract CCITT parameters with PDF defaults.
-    // ISO 32000-1:2008 Table 11: /K absent defaults to 0 (pure 1-D Group 3),
-    // not Group 4 (-2) or mixed Group 3/4 (K > 0).
-    let k = dict.get("K").and_then(|obj| obj.as_integer()).unwrap_or(0); // Default: Group 3, 1-D
-
-    // Table 11: positive integers. One out of range is kept as the largest
-    // value, which the decoder refuses, rather than wrapped onto a small one.
-    let columns = dict
-        .get("Columns")
-        .and_then(|obj| obj.as_integer())
-        .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
-        .or(image_width)
-        .unwrap_or(1728); // Table 11's default
-
-    // Table 11: 0, like an absent /Rows, is a height not predetermined.
-    let rows = dict
-        .get("Rows")
-        .and_then(|obj| obj.as_integer())
-        .filter(|&v| v != 0)
-        .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
-
-    let black_is_1 = dict
-        .get("BlackIs1")
-        .and_then(|obj| obj.as_bool())
-        .unwrap_or(false); // PDF default: white=0, black=1
-
-    let end_of_line = dict
-        .get("EndOfLine")
-        .and_then(|obj| obj.as_bool())
-        .unwrap_or(false); // PDF default: no EOL
-
-    let encoded_byte_align = dict
-        .get("EncodedByteAlign")
-        .and_then(|obj| obj.as_bool())
-        .unwrap_or(false); // PDF default: no alignment
-
-    let end_of_block = dict
-        .get("EndOfBlock")
-        .and_then(|obj| obj.as_bool())
-        .unwrap_or(true); // PDF default: RTC code present
-
-    let damaged_rows_before_error = dict
-        .get("DamagedRowsBeforeError")
-        .and_then(|obj| obj.as_integer())
-        .map_or(0, |v| u32::try_from(v).unwrap_or(0)); // PDF default: 0
-
-    Some(crate::decoders::CcittParams {
-        k,
-        columns,
-        rows,
-        black_is_1,
-        end_of_line,
-        encoded_byte_align,
-        end_of_block,
-        damaged_rows_before_error,
     })
 }
 

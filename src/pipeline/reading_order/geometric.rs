@@ -30,14 +30,6 @@ impl GeometricStrategy {
         }
     }
 
-    /// Create a geometric strategy whose gutters are at least `threshold`
-    /// points wide.
-    pub fn with_column_gap(threshold: f32) -> Self {
-        Self {
-            column_gap_threshold: Some(threshold),
-        }
-    }
-
     /// The least width of a gutter in a region whose median type size is
     /// `median_size`.
     fn gutter_min(&self, median_size: f32) -> f32 {
@@ -496,10 +488,6 @@ impl ReadingOrderStrategy for GeometricStrategy {
             }
         }
         Ok(ordered)
-    }
-
-    fn name(&self) -> &'static str {
-        "GeometricStrategy"
     }
 }
 

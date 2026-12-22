@@ -227,15 +227,6 @@ impl Floats {
             Self::Whole(values) => values.len() * value,
         }
     }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        match self {
-            Self::Bytes { at, .. } => at.len(),
-            Self::Shorts { at, .. } => at.len(),
-            Self::Whole(values) => values.len(),
-        }
-    }
 }
 
 /// One page's spans: see the module's documentation.
@@ -528,12 +519,6 @@ impl CompactSpans {
     #[cfg(test)]
     pub(crate) fn runs(&self) -> usize {
         self.runs.len()
-    }
-
-    /// The heap this page's text and widths would take with no value shared.
-    #[cfg(test)]
-    pub(crate) fn data_bytes(&self) -> usize {
-        self.text.len() + self.floats.len() * std::mem::size_of::<f32>()
     }
 }
 

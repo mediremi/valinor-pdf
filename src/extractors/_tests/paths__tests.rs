@@ -1,38 +1,5 @@
 use super::*;
 
-/// Paint a rule, a curved marker, a rectangle, a curve after a line and an
-/// unpainted path, with curves collapsed or kept.
-fn painted_paths(collapse: bool) -> PathExtractor {
-    let mut e = PathExtractor::new();
-    e.set_collapse_curves(collapse);
-    e.move_to(10.0, 10.0);
-    e.line_to(200.0, 10.0);
-    e.stroke();
-    e.move_to(50.0, 50.0);
-    e.curve_to(52.0, 55.0, 58.0, 55.0, 60.0, 50.0);
-    e.fill(FillRule::NonZero);
-    e.rectangle(100.0, 100.0, 40.0, 20.0);
-    e.fill(FillRule::NonZero);
-    e.move_to(300.0, 300.0);
-    e.line_to(310.0, 300.0);
-    e.curve_to(312.0, 305.0, 318.0, 305.0, 320.0, 300.0);
-    e.stroke();
-    e.move_to(400.0, 400.0);
-    e.end_path();
-    e
-}
-
-/// The rule parse, which drops curves it collapses, still counts every
-/// path a parse keeping curves stores.
-#[test]
-fn test_collapsing_curves_keeps_the_count_of_painted_paths() {
-    let kept = painted_paths(false);
-    let collapsed = painted_paths(true);
-    assert_eq!(kept.painted_count(), kept.path_count());
-    assert_eq!(collapsed.painted_count(), kept.path_count());
-    assert!(collapsed.path_count() < kept.path_count(), "a curve was dropped");
-}
-
 /// §8.4.3.2: under a non-uniform matrix a one-direction path takes
 /// the scale across it for its width and along it for its dashes;
 /// several directions keep `sqrt(|det|)`.
@@ -63,13 +30,6 @@ fn test_stroke_and_dash_scale_follow_the_direction() {
     ];
     let r = 2f32.sqrt();
     assert_eq!(PathExtractor::stroke_and_dash_scale(&corner, &m), (r, r));
-}
-
-#[test]
-fn test_path_extractor_new() {
-    let extractor = PathExtractor::new();
-    assert_eq!(extractor.path_count(), 0);
-    assert!(!extractor.has_current_path());
 }
 
 /// §8.4.3.5/§8.4.3.6: the miter limit and dash pattern reach the path,
@@ -375,45 +335,6 @@ fn test_fill_even_odd() {
     let paths = extractor.finish();
     assert_eq!(paths.len(), 1);
     assert!(paths[0].has_fill());
-}
-
-#[test]
-fn test_close_and_stroke() {
-    let mut extractor = PathExtractor::new();
-
-    extractor.move_to(0.0, 0.0);
-    extractor.line_to(100.0, 0.0);
-    extractor.line_to(50.0, 100.0);
-    extractor.close_and_stroke(); // Should add ClosePath and stroke
-
-    let paths = extractor.finish();
-    assert_eq!(paths.len(), 1);
-    // Operations: MoveTo, LineTo, LineTo, ClosePath
-    assert_eq!(paths[0].operations.len(), 4);
-    assert!(matches!(paths[0].operations[3], PathOperation::ClosePath));
-}
-
-#[test]
-fn test_update_from_state() {
-    let mut extractor = PathExtractor::new();
-
-    let mut state = GraphicsState::new();
-    state.line_width = 5.0;
-    state.line_cap = 1; // Round
-    state.line_join = 2; // Bevel
-    state.stroke_color_rgb = (1.0, 0.0, 0.0);
-    state.fill_color_rgb = (0.0, 1.0, 0.0);
-
-    extractor.update_from_state(&state);
-
-    extractor.rectangle(0.0, 0.0, 100.0, 100.0);
-    extractor.fill_and_stroke(FillRule::NonZero);
-
-    let paths = extractor.finish();
-    assert_eq!(paths.len(), 1);
-    assert_eq!(paths[0].stroke_width, 5.0);
-    assert_eq!(paths[0].line_cap, LineCap::Round);
-    assert_eq!(paths[0].line_join, LineJoin::Bevel);
 }
 
 #[test]

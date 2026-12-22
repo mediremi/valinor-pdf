@@ -28,7 +28,6 @@ use nom::{
     bytes::complete::{tag, take_till, take_while},
     character::complete::char,
     combinator::{map, value},
-    multi::many0,
     sequence::preceded,
     IResult, Parser,
 };
@@ -363,33 +362,6 @@ fn parse_hex_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     Ok((after, Token::HexString(&rest[..end])))
 }
 
-/// Decode #XX escape sequences in PDF names.
-///
-/// PDF Spec: ISO 32000-1:2008, Section 7.3.5 - Name Objects
-///
-/// Name objects can contain any characters encoded as #XX where XX is a
-/// two-digit hexadecimal code. For example, /A#20B becomes "A B".
-///
-/// # Arguments
-///
-/// * `name` - The raw name string with potential #XX sequences
-///
-/// # Returns
-///
-/// The decoded name string
-///
-/// # Examples
-///
-/// ```
-/// # use pdf_oxide::lexer::decode_name_escapes;
-/// assert_eq!(decode_name_escapes("A#20B#23C"), "A B#C");
-/// assert_eq!(decode_name_escapes("Type"), "Type");
-/// assert_eq!(decode_name_escapes("A#"), "A#"); // Invalid sequence preserved
-/// ```
-pub fn decode_name_escapes(name: &str) -> String {
-    decode_name_bytes(name.as_bytes())
-}
-
 /// The first of the 128 private-use code points that stand for a name byte
 /// which is not part of valid UTF-8: byte `b` is `NAME_BYTE_BASE + b`.
 const NAME_BYTE_BASE: u32 = 0xF_0000;
@@ -439,30 +411,6 @@ pub fn decode_name_bytes(raw: &[u8]) -> String {
         out.push_str(chunk.valid());
         for &b in chunk.invalid() {
             out.push(char::from_u32(NAME_BYTE_BASE + b as u32).expect("plane 15 private use"));
-        }
-    }
-    out
-}
-
-/// The name `name` as a token, `/` and its bytes (see [`name_to_bytes`]),
-/// the one writer of names: every byte that is not a regular character — a
-/// byte outside 0x21–0x7E, a delimiter `( ) < > [ ] { } / %`, or `#` itself —
-/// is written as `#XX`, which "any character that is not a regular character
-/// shall be written using" (ISO 32000-1:2008 §7.3.5). [`decode_name_bytes`]
-/// reads the token back as `name`.
-pub fn name_token(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 1);
-    out.push('/');
-    for b in name_to_bytes(name) {
-        let regular = (0x21..=0x7E).contains(&b)
-            && !matches!(
-                b,
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
-            );
-        if regular {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("#{b:02X}"));
         }
     }
     out
@@ -696,16 +644,6 @@ pub(crate) fn token_lenient(input: &[u8]) -> IResult<&[u8], Token<'_>> {
         parse_bare_identifier, // Lenient fallback: bare words like OBJR → Name
     ))
     .parse(input)
-}
-
-/// Parse multiple tokens from input.
-///
-/// This is a convenience function that repeatedly calls `token()` until
-/// the input is exhausted or an error occurs.
-///
-/// Returns a vector of all successfully parsed tokens.
-pub fn tokens(input: &[u8]) -> IResult<&[u8], Vec<Token<'_>>> {
-    many0(token).parse(input)
 }
 
 #[cfg(test)]

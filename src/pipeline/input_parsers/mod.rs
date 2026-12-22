@@ -12,7 +12,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pdf_oxide::pipeline::input_parsers::{InputParser, MarkdownParser};
+//! use crate::pipeline::input_parsers::{InputParser, MarkdownParser};
 //!
 //! let parser = MarkdownParser::new();
 //! let elements = parser.parse("# Hello World\n\nThis is a paragraph.")?;

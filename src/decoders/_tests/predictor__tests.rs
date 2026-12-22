@@ -144,35 +144,12 @@ fn test_tiff_predictor_refuses_other_bit_depths() {
 }
 
 #[test]
-fn test_bytes_per_row_calculation() {
-    let params = DecodeParams {
-        predictor: 12, // PNG
-        columns: 5,
-        colors: 1,
-        bits_per_component: 8,
-    };
-
-    assert_eq!(params.bytes_per_row(), 6); // 5 pixels + 1 predictor tag
-    assert_eq!(params.pixel_bytes_per_row(), 5);
-}
-
-#[test]
 fn test_decode_params_default() {
     let params = DecodeParams::default();
     assert_eq!(params.predictor, 1);
     assert_eq!(params.columns, 1);
     assert_eq!(params.colors, 1);
     assert_eq!(params.bits_per_component, 8);
-}
-
-#[test]
-fn negative_k_values_select_group_4() {
-    let params = CcittParams {
-        k: -2,
-        ..Default::default()
-    };
-    assert!(params.is_group_4());
-    assert!(!params.is_group_3());
 }
 
 /// A producer may declare `/Predictor 12` and still write tag 0 (None)
@@ -212,31 +189,4 @@ fn test_png_predictor_12_mixed_per_row_tags() {
     ];
     let result = decode_predictor(&encoded, &params).unwrap();
     assert_eq!(result, vec![10, 20, 30, 40, 50, 15, 25, 35, 45, 55]);
-}
-
-/// 4-bit-per-component indexed image row decodes by byte; predictor
-/// framing operates at byte granularity regardless of sub-byte sample
-/// packing. Two 710-pixel 4bpc rows → 355 bytes each + 1 tag byte.
-#[test]
-fn test_png_predictor_12_4bpc_tag_none() {
-    let params = DecodeParams {
-        predictor: 12,
-        columns: 710,
-        colors: 1,
-        bits_per_component: 4,
-    };
-    assert_eq!(params.pixel_bytes_per_row(), 355);
-    assert_eq!(params.bytes_per_row(), 356);
-
-    let mut encoded = Vec::with_capacity(356 * 2);
-    encoded.push(0); // Row 0 tag: None
-    encoded.extend(std::iter::repeat_n(0xFFu8, 355));
-    encoded.push(0); // Row 1 tag: None (not Up)
-    encoded.extend(std::iter::repeat_n(0xFFu8, 355));
-
-    let result = decode_predictor(&encoded, &params).unwrap();
-    // Both rows are pure 0xFF; an Up-cascade on row 1 would wrap to
-    // 0xFE (0xFF + 0xFF). The per-row tag=None must suppress that.
-    assert_eq!(result.len(), 710);
-    assert!(result.iter().all(|&b| b == 0xFF));
 }

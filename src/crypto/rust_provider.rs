@@ -17,10 +17,8 @@
 //! [`super::AwsLcProvider`]: super::AwsLcProvider
 
 use super::error::{Error, Result};
-use super::provider::{
-    CryptoProvider, Hasher, SignatureVerifier, Signer, SigningKeyMaterial, SymmetricCipher,
-};
-use super::types::{AesKeySize, EcCurve, HashAlgorithm, Padding, RsaPublicKey};
+use super::provider::{CryptoProvider, Hasher, SymmetricCipher};
+use super::types::{AesKeySize, HashAlgorithm, Padding};
 
 /// The default Rust-only crypto provider.
 ///
@@ -44,21 +42,13 @@ impl CryptoProvider for RustCryptoProvider {
     }
 
     fn is_legacy_allowed(&self) -> bool {
-        cfg!(legacy_crypto)
+        true
     }
 
     fn hasher(&self, algo: HashAlgorithm) -> Result<Box<dyn Hasher>> {
         Ok(match algo {
-            HashAlgorithm::Md5 => {
-                {
-                    Box::new(Md5Hasher::new())
-                }
-            },
-            HashAlgorithm::Sha1 => {
-                {
-                    return Err(Error::Backend("SHA-1 requires the 'signatures' cargo feature"));
-                }
-            },
+            HashAlgorithm::Md5 => Box::new(Md5Hasher::new()),
+            HashAlgorithm::Sha1 => return Err(Error::Backend("SHA-1 is only for signatures")),
             HashAlgorithm::Sha256 => Box::new(Sha256Hasher::new()),
             HashAlgorithm::Sha384 => Box::new(Sha384Hasher::new()),
             HashAlgorithm::Sha512 => Box::new(Sha512Hasher::new()),
@@ -67,20 +57,6 @@ impl CryptoProvider for RustCryptoProvider {
 
     fn symmetric(&self) -> &dyn SymmetricCipher {
         &RustSymmetric
-    }
-
-    fn verifier(&self) -> &dyn SignatureVerifier {
-        &RustVerifier
-    }
-
-    fn random_bytes(&self, out: &mut [u8]) -> Result<()> {
-        getrandom::fill(out).map_err(|_| Error::Backend("getrandom failed"))
-    }
-
-    fn signer(&self, _key: &SigningKeyMaterial<'_>) -> Result<Box<dyn Signer>> {
-        {
-            Err(Error::Backend("signing requires the 'signatures' cargo feature"))
-        }
     }
 }
 
@@ -106,9 +82,6 @@ impl Hasher for Md5Hasher {
         use md5::Digest;
         self.0.finalize().to_vec()
     }
-    fn algorithm(&self) -> HashAlgorithm {
-        HashAlgorithm::Md5
-    }
 }
 
 macro_rules! sha2_hasher {
@@ -128,9 +101,6 @@ macro_rules! sha2_hasher {
             fn finalize(self: Box<Self>) -> Vec<u8> {
                 use sha2::Digest;
                 self.0.finalize().to_vec()
-            }
-            fn algorithm(&self) -> HashAlgorithm {
-                $algo
             }
         }
     };
@@ -305,38 +275,6 @@ where
 // ---------------------------------------------------------------------------
 // Signature verification — gated on the `signatures` feature.
 // ---------------------------------------------------------------------------
-
-struct RustVerifier;
-
-impl SignatureVerifier for RustVerifier {
-    fn verify_rsa_pkcs1v15(
-        &self,
-        _pubkey: &RsaPublicKey<'_>,
-        _hash: HashAlgorithm,
-        _message: &[u8],
-        _signature: &[u8],
-    ) -> Result<()> {
-        Err(Error::Backend("RSA verification requires the 'signatures' cargo feature"))
-    }
-    fn verify_rsa_pss(
-        &self,
-        _pubkey: &RsaPublicKey<'_>,
-        _hash: HashAlgorithm,
-        _message: &[u8],
-        _signature: &[u8],
-    ) -> Result<()> {
-        Err(Error::Backend("RSA-PSS verification requires the 'signatures' cargo feature"))
-    }
-    fn verify_ecdsa(
-        &self,
-        _curve: EcCurve,
-        _pubkey_sec1: &[u8],
-        _digest: &[u8],
-        _signature_der: &[u8],
-    ) -> Result<()> {
-        Err(Error::Backend("ECDSA verification requires the 'signatures' cargo feature"))
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Signing — gated on the `signatures` feature.

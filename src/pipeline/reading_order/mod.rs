@@ -11,7 +11,6 @@
 //! - [`SimpleStrategy`]: Simple top-to-bottom, left-to-right ordering
 
 pub mod article_thread;
-pub mod detectors;
 pub mod geometric;
 pub mod simple;
 pub mod structure_tree;
@@ -19,10 +18,6 @@ pub mod tategaki;
 pub mod xycut;
 
 pub use article_thread::ArticleThreadStrategy;
-pub use detectors::{
-    classify_region, detect_dense_single_line, detect_dramatic_script, detect_narrow_tracked,
-    detect_sub_super_glyphs, DetectorGlyph, ReadingOrderClass,
-};
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
 pub use structure_tree::StructureTreeStrategy;
@@ -59,9 +54,6 @@ pub trait ReadingOrderStrategy: Send + Sync {
         spans: Vec<TextSpan>,
         context: &ReadingOrderContext,
     ) -> Result<Vec<OrderedTextSpan>>;
-
-    /// Return the name of this strategy for debugging.
-    fn name(&self) -> &'static str;
 }
 
 /// Context information for reading order determination.
@@ -112,13 +104,6 @@ pub struct ReadingOrderContext {
     /// PDF's structure order wins).
     pub preserve_input_order: bool,
 
-    /// The table row or list item each piece of marked content belongs to,
-    /// as `(key, row id)` (`OrderedContent::row_id`). The tree states the
-    /// order of the parts of a row, so a read that crosses columns inside one
-    /// row, or between two rows that each span the columns, is the tree's
-    /// order and no sign that it is out of order.
-    pub mcid_rows: Vec<(crate::pipeline::reading_order::structure_tree::McidKey, u32)>,
-
     /// The page's drawn horizontal rules, each `(x_min, x_max, y)` in page
     /// space (y up), in no particular order, where its span ordering asked
     /// for them (a heading across a column cut). The geometric strategy
@@ -154,34 +139,12 @@ impl ReadingOrderContext {
         self
     }
 
-    /// Set the table row or list item of each piece of marked content (see
-    /// `mcid_rows`).
-    pub fn with_mcid_rows(
-        mut self,
-        rows: Vec<(crate::pipeline::reading_order::structure_tree::McidKey, u32)>,
-    ) -> Self {
-        self.mcid_rows = rows;
-        self
-    }
-
     /// Set whether the structure tree contains suspect content.
     ///
     /// When true, the StructureTreeStrategy will fall back to geometric
     /// ordering instead of trusting the potentially unreliable structure tree.
     pub fn with_suspects(mut self, suspects: bool) -> Self {
         self.suspects = suspects;
-        self
-    }
-
-    /// Preserve the caller-supplied span order (see `preserve_input_order`).
-    pub fn with_preserve_input_order(mut self, preserve: bool) -> Self {
-        self.preserve_input_order = preserve;
-        self
-    }
-
-    /// Set the page's drawn horizontal rules, each `(x_min, x_max, y)`.
-    pub(crate) fn with_horizontal_rules(mut self, rules: Vec<(f32, f32, f32)>) -> Self {
-        self.horizontal_rules = rules;
         self
     }
 

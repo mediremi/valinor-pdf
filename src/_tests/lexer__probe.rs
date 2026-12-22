@@ -9,7 +9,3 @@ pub(crate) fn attempt() {
 pub(crate) fn string_built() {
     STRINGS.with(|c| c.set(c.get() + 1));
 }
-/// (sub-parser attempts, number strings built) since the last call.
-pub(crate) fn take() -> (usize, usize) {
-    (ATTEMPTS.with(|c| c.replace(0)), STRINGS.with(|c| c.replace(0)))
-}

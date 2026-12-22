@@ -16,31 +16,17 @@
 //! SM2/3/4), or hardware-rooted Cloud KMS providers.
 
 mod active;
-mod cbom;
 mod error;
 mod policy;
 mod provider;
 mod rust_provider;
 mod types;
 
-pub use active::{
-    active, active_policy, inventory, is_policy_set, is_set, record_algorithm_use, set_policy,
-    set_provider, SetPolicyError, SetProviderError,
-};
-pub use cbom::cbom_json;
-pub use error::{not_permitted, AlgorithmKind, Error, Result};
-pub use policy::{
-    AlgorithmId, AlgorithmUse, AuditEvent, AuditSink, Decision, LogAuditSink, NoopAuditSink,
-    PolicyMode, PolicyParseError, SecurityPolicy, SecurityPolicyBuilder,
-};
-pub use provider::{
-    CryptoProvider, Hasher, SignatureVerifier, Signer, SigningKeyMaterial, SymmetricCipher,
-};
-pub use rust_provider::RustCryptoProvider;
-pub use types::{
-    AesKeySize, AsymmetricAlgorithm, EcCurve, HashAlgorithm, Padding, RsaPublicKey, RsaScheme,
-    SigningAlgorithm,
-};
+pub use active::{active, active_policy, record_algorithm_use};
+pub use error::Error;
+pub use policy::{AlgorithmId, AlgorithmUse};
+pub use provider::Hasher;
+pub use types::{AesKeySize, HashAlgorithm, Padding};
 
 #[cfg(test)]
 #[path = "_tests/mod__tests.rs"]

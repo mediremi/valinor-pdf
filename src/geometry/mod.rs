@@ -37,7 +37,7 @@
 /// # Examples
 ///
 /// ```
-/// use pdf_oxide::geometry::normalized_corners;
+/// use crate::geometry::normalized_corners;
 ///
 /// assert_eq!(normalized_corners(300.0, 400.0, 100.0, 200.0), [100.0, 200.0, 300.0, 400.0]);
 /// // Already conventional: unchanged.
@@ -52,7 +52,7 @@ pub fn normalized_corners<T: PartialOrd + Copy>(x0: T, y0: T, x1: T, y1: T) -> [
 }
 
 /// A 2D point in document space.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
     /// X coordinate
     pub x: f32,
@@ -66,7 +66,7 @@ impl Point {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Point;
+    /// use crate::geometry::Point;
     ///
     /// let point = Point::new(10.0, 20.0);
     /// assert_eq!(point.x, 10.0);
@@ -85,7 +85,7 @@ impl Point {
 /// **lower** edge and [`y_max`](Rect::y_max) the upper one. [`top`](Rect::top)
 /// and [`bottom`](Rect::bottom) are named for a space whose y axis points down
 /// and return the smaller and the larger y respectively.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     /// X coordinate of the left edge
     pub x: f32,
@@ -105,7 +105,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let rect = Rect::new(0.0, 50.0, 100.0, -50.0);
     /// assert_eq!(rect.y, 0.0);
@@ -128,11 +128,6 @@ impl Rect {
             width: nw,
             height: nh,
         }
-    }
-
-    /// Ensure width and height are non-negative.
-    pub fn normalize(self) -> Self {
-        Self::new(self.x, self.y, self.width, self.height)
     }
 
     /// Create a rectangle from two corner points, in either order.
@@ -158,7 +153,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let rect = Rect::from_points(10.0, 20.0, 110.0, 70.0);
     /// assert_eq!(rect.x, 10.0);
@@ -197,7 +192,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// // A rectangle from y = 690 to y = 755 in page space: the upper edge is 755.
     /// let rect = Rect::from_points(53.0, 755.0, 539.0, 690.0);
@@ -236,7 +231,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
     /// let center = rect.center();
@@ -255,7 +250,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let r1 = Rect::new(0.0, 0.0, 100.0, 100.0);
     /// let r2 = Rect::new(50.0, 50.0, 100.0, 100.0);
@@ -278,7 +273,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let r1 = Rect::new(0.0, 0.0, 100.0, 100.0);
     /// let r2 = Rect::new(50.0, 50.0, 100.0, 100.0);
@@ -310,7 +305,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::{Rect, Point};
+    /// use crate::geometry::{Rect, Point};
     ///
     /// let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
     /// let p1 = Point::new(50.0, 50.0);
@@ -328,7 +323,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let r1 = Rect::new(0.0, 0.0, 100.0, 100.0);
     /// let r2 = Rect::new(10.0, 10.0, 50.0, 50.0);
@@ -351,7 +346,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use pdf_oxide::geometry::Rect;
+    /// use crate::geometry::Rect;
     ///
     /// let r1 = Rect::new(0.0, 0.0, 50.0, 50.0);
     /// let r2 = Rect::new(25.0, 25.0, 50.0, 50.0);
@@ -369,36 +364,6 @@ impl Rect {
         let y1 = self.bottom().max(other.bottom());
         Rect::from_points(x0, y0, x1, y1)
     }
-
-    /// Compute the area of the rectangle.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::geometry::Rect;
-    ///
-    /// let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
-    /// assert_eq!(rect.area(), 5000.0);
-    /// ```
-    pub fn area(&self) -> f32 {
-        self.width * self.height
-    }
-}
-
-/// Compute the Euclidean distance between two points.
-///
-/// # Examples
-///
-/// ```
-/// use pdf_oxide::geometry::{Point, euclidean_distance};
-///
-/// let p1 = Point::new(0.0, 0.0);
-/// let p2 = Point::new(3.0, 4.0);
-///
-/// assert_eq!(euclidean_distance(&p1, &p2), 5.0);
-/// ```
-pub fn euclidean_distance(p1: &Point, p2: &Point) -> f32 {
-    ((p2.x - p1.x).powi(2) + (p2.y - p1.y).powi(2)).sqrt()
 }
 
 #[cfg(test)]

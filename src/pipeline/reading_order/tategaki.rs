@@ -51,10 +51,6 @@ impl ReadingOrderStrategy for TategakiStrategy {
             })
             .collect())
     }
-
-    fn name(&self) -> &'static str {
-        "TategakiStrategy"
-    }
 }
 
 #[cfg(test)]

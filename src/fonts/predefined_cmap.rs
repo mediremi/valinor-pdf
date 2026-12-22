@@ -22,8 +22,11 @@ fn data() -> &'static [u8] {
     static DECOMPRESSED: OnceLock<Vec<u8>> = OnceLock::new();
     DECOMPRESSED.get_or_init(|| {
         let mut out = Vec::new();
-        std::io::Read::read_to_end(&mut brotli::Decompressor::new(COMPRESSED, 4096), &mut out)
-            .expect("predefined_cmaps.bin.br: not valid Brotli data");
+        std::io::Read::read_to_end(
+            &mut brotli_decompressor::Decompressor::new(COMPRESSED, 4096),
+            &mut out,
+        )
+        .expect("predefined_cmaps.bin.br: not valid Brotli data");
         out
     })
 }

@@ -14,6 +14,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Identifies the broad family of an algorithm so error messages and
 /// FIPS audit logs can group rejections without parsing strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum AlgorithmKind {
     /// Cryptographic hash function (e.g. MD5, SHA-256).
     Hash,
@@ -47,6 +48,7 @@ impl fmt::Display for AlgorithmKind {
 
 /// Errors emitted by a [`super::provider::CryptoProvider`] or any of its sub-traits.
 #[derive(Debug)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum Error {
     /// The provider does not permit this algorithm under its current
     /// policy (e.g. MD5, SHA-1 sign, RC4 under a FIPS provider).
@@ -101,10 +103,3 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// Convenience helper for providers to construct a uniform
-/// `AlgorithmNotPermitted` error.
-#[inline]
-pub fn not_permitted(kind: AlgorithmKind, name: &'static str, reason: &'static str) -> Error {
-    Error::AlgorithmNotPermitted { kind, name, reason }
-}

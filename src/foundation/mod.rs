@@ -2,5 +2,6 @@
 //! none of them.
 
 pub(crate) mod helpers;
-pub mod logging;
+#[macro_use]
+mod logging;
 pub(crate) mod ocr_unavailable;

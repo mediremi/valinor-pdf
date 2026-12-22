@@ -1,151 +1,11 @@
-//! Format converters for PDF documents.
-//!
-//! This module provides functionality to convert PDF pages to different formats:
-//! - **Markdown**: Semantic text with headings, paragraphs, and images
-//! - **HTML**: Both semantic and layout-preserved modes
-//! - **Plain text**: Simple text extraction
-//!
-//! # Examples
-//!
-//! ```no_run
-//! use pdf_oxide::PdfDocument;
-//! use pdf_oxide::converters::ConversionOptions;
-//!
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let mut doc = PdfDocument::open("paper.pdf")?;
-//!
-//! // Convert to Markdown with heading detection
-//! let options = ConversionOptions {
-//!     detect_headings: true,
-//!     ..Default::default()
-//! };
-//! let markdown = doc.to_markdown(0, &options)?;
-//!
-//! // Convert to semantic HTML
-//! let html = doc.to_html(0, &options)?;
-//!
-//! // Convert to layout-preserved HTML
-//! let layout_options = ConversionOptions {
-//!     preserve_layout: true,
-//!     ..Default::default()
-//! };
-//! let layout_html = doc.to_html(0, &layout_options)?;
-//! # Ok(())
-//! # }
-//! ```
-pub mod form_xobject_finder;
-pub mod formula_renderer;
-pub mod html;
 // The deprecated converter reads deprecated helpers (kept until 0.4.0).
 #[allow(deprecated)]
 pub mod markdown;
-pub mod options_json;
-// Defines a deprecated type (kept until 0.4.0); its own uses are allowed.
-#[allow(deprecated)]
-pub mod table_formatter;
 pub mod text_post_processor;
 pub mod whitespace;
 
-// Re-export main types
-#[allow(deprecated)]
-pub use formula_renderer::{FormulaRenderer, RenderedFormula};
-#[allow(deprecated)]
-pub use html::HtmlConverter;
-#[allow(deprecated)]
-pub use markdown::MarkdownConverter;
-#[allow(deprecated)]
-pub use table_formatter::MarkdownTableFormatter;
-pub use text_post_processor::TextPostProcessor;
-pub use whitespace::{cleanup_markdown, normalize_whitespace, remove_page_artifacts};
-
 // Re-export BoldMarkerBehavior from pipeline config (single source of truth)
 pub use crate::pipeline::config::BoldMarkerBehavior;
-
-/// Configuration for table formatting in markdown.
-///
-/// All formatting parameters are configurable with no magic numbers.
-#[derive(Debug, Clone)]
-pub struct TableFormatConfig {
-    /// Include markdown table header separator (default: true)
-    pub include_header_separator: bool,
-    /// Spaces around cell content (default: 1)
-    pub cell_padding: usize,
-    /// Minimum column width in characters (default: 3)
-    pub min_column_width: usize,
-    /// Merge adjacent empty cells (default: true)
-    pub merge_adjacent_empty_cells: bool,
-    /// Preserve bold/italic formatting in cells (default: true)
-    pub preserve_cell_formatting: bool,
-    /// Text to use for empty cells (default: "-")
-    pub empty_cell_text: String,
-}
-
-impl TableFormatConfig {
-    /// Create a standard markdown table configuration.
-    pub fn default() -> Self {
-        Self {
-            include_header_separator: true,
-            cell_padding: 1,
-            min_column_width: 3,
-            merge_adjacent_empty_cells: true,
-            preserve_cell_formatting: true,
-            empty_cell_text: "-".to_string(),
-        }
-    }
-
-    /// Create a compact markdown table configuration.
-    pub fn compact() -> Self {
-        Self {
-            include_header_separator: true,
-            cell_padding: 0,
-            min_column_width: 1,
-            merge_adjacent_empty_cells: true,
-            preserve_cell_formatting: false,
-            empty_cell_text: String::new(),
-        }
-    }
-
-    /// Create a detailed markdown table configuration.
-    pub fn detailed() -> Self {
-        Self {
-            include_header_separator: true,
-            cell_padding: 2,
-            min_column_width: 5,
-            merge_adjacent_empty_cells: false,
-            preserve_cell_formatting: true,
-            empty_cell_text: "—".to_string(),
-        }
-    }
-
-    /// Create a custom markdown table configuration.
-    pub fn custom() -> Self {
-        Self::default()
-    }
-
-    /// Set cell padding (builder pattern).
-    pub fn with_cell_padding(mut self, padding: usize) -> Self {
-        self.cell_padding = padding;
-        self
-    }
-
-    /// Set minimum column width (builder pattern).
-    pub fn with_min_column_width(mut self, width: usize) -> Self {
-        self.min_column_width = width;
-        self
-    }
-
-    /// Set empty cell text (builder pattern).
-    pub fn with_empty_cell_text(mut self, text: &str) -> Self {
-        self.empty_cell_text = text.to_string();
-        self
-    }
-}
-
-impl Default for TableFormatConfig {
-    fn default() -> Self {
-        TableFormatConfig::default()
-    }
-}
 
 /// Which tables the Markdown and HTML converters look for on a page.
 ///
@@ -211,7 +71,7 @@ impl std::str::FromStr for TableMode {
 /// # Examples
 ///
 /// ```
-/// use pdf_oxide::converters::{BoldMarkerBehavior, ConversionOptions, ReadingOrderMode};
+/// use crate::converters::{BoldMarkerBehavior, ConversionOptions, ReadingOrderMode};
 ///
 /// // Default options
 /// let opts = ConversionOptions::default();
@@ -487,78 +347,11 @@ impl Default for ConversionOptions {
     }
 }
 
-impl ConversionOptions {
-    /// The table mode in force: [`TableMode::Off`] when
-    /// [`Self::extract_tables`] is off, otherwise [`Self::table_mode`].
-    pub fn effective_table_mode(&self) -> TableMode {
-        if self.extract_tables {
-            self.table_mode
-        } else {
-            TableMode::Off
-        }
-    }
-
-    /// The options with [`Self::table_mode`] set to `mode`.
-    ///
-    /// ```
-    /// use pdf_oxide::converters::{ConversionOptions, TableMode};
-    ///
-    /// let opts = ConversionOptions::default().with_table_mode(TableMode::RuledOnly);
-    /// assert_eq!(opts.effective_table_mode(), TableMode::RuledOnly);
-    /// ```
-    pub fn with_table_mode(mut self, mode: TableMode) -> Self {
-        self.table_mode = mode;
-        self
-    }
-
-    /// Enable table detection with custom configuration.
-    ///
-    /// Sets extract_tables = true and uses the provided configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::converters::ConversionOptions;
-    /// use pdf_oxide::structure::TableDetectionConfig;
-    ///
-    /// let config = TableDetectionConfig::strict();
-    /// let opts = ConversionOptions::default().with_table_detection(config);
-    ///
-    /// assert!(opts.extract_tables);
-    /// assert!(opts.table_detection_config.is_some());
-    /// ```
-    pub fn with_table_detection(mut self, config: crate::structure::TableDetectionConfig) -> Self {
-        self.extract_tables = true;
-        self.table_detection_config = Some(config);
-        self
-    }
-
-    /// Enable table detection with default configuration.
-    ///
-    /// Sets extract_tables = true and table_detection_config = None,
-    /// which will use the default TableDetectionConfig when detection runs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::converters::ConversionOptions;
-    ///
-    /// let opts = ConversionOptions::default().with_default_table_detection();
-    ///
-    /// assert!(opts.extract_tables);
-    /// assert!(opts.table_detection_config.is_none());
-    /// ```
-    pub fn with_default_table_detection(mut self) -> Self {
-        self.extract_tables = true;
-        self.table_detection_config = None;
-        self
-    }
-}
-
 /// Reading order determination mode for text blocks.
 ///
 /// Determines how text blocks are ordered when converting to output formats.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum ReadingOrderMode {
     /// Simple top-to-bottom, left-to-right ordering.
     ///

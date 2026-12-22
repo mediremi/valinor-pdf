@@ -136,11 +136,6 @@ impl CrossRefTable {
         self.entries.get(&object_number)
     }
 
-    /// Check if an object exists in the xref table.
-    pub fn contains(&self, object_number: u32) -> bool {
-        self.entries.contains_key(&object_number)
-    }
-
     /// Whether `object_number`'s entry is in use (an `n` entry or a compressed
     /// one, §7.5.4, §7.5.8.3), not free.
     pub fn is_in_use(&self, object_number: u32) -> bool {

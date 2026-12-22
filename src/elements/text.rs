@@ -3,7 +3,7 @@
 //! This module provides the `TextContent` type and related structures
 //! for representing text in PDFs.
 
-use crate::geometry::{Point, Rect};
+use crate::geometry::Rect;
 use crate::model::ArtifactType;
 use crate::model::{Color, FontWeight, TextSpan};
 
@@ -26,95 +26,6 @@ pub struct TextContent {
     pub reading_order: Option<usize>,
     /// Artifact type classification
     pub artifact_type: Option<ArtifactType>,
-
-    // Transformation properties (v0.3.1, Issue #27)
-    /// Baseline origin point (extracted from text matrix)
-    pub origin: Option<Point>,
-    /// Rotation angle in degrees (0-360)
-    pub rotation_degrees: Option<f32>,
-    /// Full transformation matrix [a, b, c, d, e, f]
-    pub matrix: Option<[f32; 6]>,
-}
-
-impl TextContent {
-    /// Create a new text content element.
-    pub fn new(text: impl Into<String>, bbox: Rect, font: FontSpec, style: TextStyle) -> Self {
-        Self {
-            text: text.into(),
-            bbox,
-            font,
-            style,
-            reading_order: None,
-            artifact_type: None,
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        }
-    }
-
-    /// Create text content with reading order.
-    pub fn with_reading_order(mut self, order: usize) -> Self {
-        self.reading_order = Some(order);
-        self
-    }
-
-    /// Set the artifact type.
-    pub fn with_artifact_type(mut self, artifact_type: ArtifactType) -> Self {
-        self.artifact_type = Some(artifact_type);
-        self
-    }
-
-    /// Check if this text is bold.
-    pub fn is_bold(&self) -> bool {
-        self.style.weight.is_bold()
-    }
-
-    /// Check if this text is italic.
-    pub fn is_italic(&self) -> bool {
-        self.style.italic
-    }
-
-    /// Get the font size in points.
-    pub fn font_size(&self) -> f32 {
-        self.font.size
-    }
-
-    // Transformation methods (v0.3.1, Issue #27)
-
-    /// Set the transformation matrix.
-    pub fn with_matrix(mut self, matrix: [f32; 6]) -> Self {
-        self.matrix = Some(matrix);
-        self
-    }
-
-    /// Set the origin point.
-    pub fn with_origin(mut self, origin: Point) -> Self {
-        self.origin = Some(origin);
-        self
-    }
-
-    /// Set the rotation angle in degrees.
-    pub fn with_rotation(mut self, degrees: f32) -> Self {
-        self.rotation_degrees = Some(degrees);
-        self
-    }
-
-    /// Check if this text is rotated (non-zero rotation).
-    pub fn is_rotated(&self) -> bool {
-        self.rotation_degrees
-            .map(|r| r.abs() > 0.1)
-            .unwrap_or(false)
-    }
-
-    /// Get rotation angle in radians.
-    pub fn rotation_radians(&self) -> Option<f32> {
-        self.rotation_degrees.map(|d| d.to_radians())
-    }
-
-    /// Get the transformation matrix if available.
-    pub fn get_matrix(&self) -> Option<[f32; 6]> {
-        self.matrix
-    }
 }
 
 /// Convert from TextSpan (extraction result) to TextContent (unified representation).
@@ -131,14 +42,9 @@ impl From<TextSpan> for TextContent {
                 weight: span.font_weight,
                 italic: span.is_italic,
                 color: span.color,
-                underline: false,
-                strikethrough: false,
             },
             reading_order: Some(span.sequence),
             artifact_type: span.artifact_type,
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
         }
     }
 }
@@ -207,43 +113,6 @@ impl Default for FontSpec {
     }
 }
 
-impl FontSpec {
-    /// Create a new font specification.
-    pub fn new(name: impl Into<String>, size: f32) -> Self {
-        Self {
-            name: name.into(),
-            size,
-        }
-    }
-
-    /// Create a Helvetica font specification.
-    pub fn helvetica(size: f32) -> Self {
-        Self::new("Helvetica", size)
-    }
-
-    /// Create a Times-Roman font specification.
-    pub fn times(size: f32) -> Self {
-        Self::new("Times-Roman", size)
-    }
-
-    /// Create a Courier font specification.
-    pub fn courier(size: f32) -> Self {
-        Self::new("Courier", size)
-    }
-}
-
-/// Font style classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontStyle {
-    /// Normal (upright) style
-    #[default]
-    Normal,
-    /// Italic style
-    Italic,
-    /// Oblique style (slanted but not true italic)
-    Oblique,
-}
-
 /// Text styling information.
 #[derive(Debug, Clone, Default)]
 pub struct TextStyle {
@@ -253,62 +122,4 @@ pub struct TextStyle {
     pub italic: bool,
     /// Text color
     pub color: Color,
-    /// Whether the text is underlined
-    pub underline: bool,
-    /// Whether the text has a strikethrough
-    pub strikethrough: bool,
 }
-
-impl TextStyle {
-    /// Create default text style.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Create a bold text style.
-    pub fn bold() -> Self {
-        Self {
-            weight: FontWeight::Bold,
-            ..Default::default()
-        }
-    }
-
-    /// Create an italic text style.
-    pub fn italic() -> Self {
-        Self {
-            italic: true,
-            ..Default::default()
-        }
-    }
-
-    /// Create a bold-italic text style.
-    pub fn bold_italic() -> Self {
-        Self {
-            weight: FontWeight::Bold,
-            italic: true,
-            ..Default::default()
-        }
-    }
-
-    /// Set font weight.
-    pub fn with_weight(mut self, weight: FontWeight) -> Self {
-        self.weight = weight;
-        self
-    }
-
-    /// Set italic style.
-    pub fn with_italic(mut self, italic: bool) -> Self {
-        self.italic = italic;
-        self
-    }
-
-    /// Set text color.
-    pub fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
-        self
-    }
-}
-
-#[cfg(test)]
-#[path = "_tests/text__tests.rs"]
-mod tests;

@@ -1,39 +1,4 @@
 use super::*;
-use crate::model::{ArtifactType, PaginationSubtype};
-
-fn run(text: &str, x: f32, y: f32, chrome: bool) -> TextSpan {
-    TextSpan {
-        text: text.to_string(),
-        font_size: 10.0,
-        bbox: crate::geometry::Rect::new(x, y, 60.0, 10.0),
-        artifact_type: chrome.then_some(ArtifactType::Pagination(PaginationSubtype::Header)),
-        ..TextSpan::default()
-    }
-}
-
-#[test]
-fn test_chrome_and_content_part_between_lines_and_never_within_one() {
-    let head = run("Running head", 72.0, 760.0, true);
-    let body = run("Body under it", 72.0, 748.0, false);
-    let next_head = run("Second head line", 72.0, 748.0, true);
-    let beside = run("label", 20.0, 760.0, false);
-    assert!(chrome_meets_content(&body, &head), "chrome, then body on the next line");
-    assert!(!chrome_meets_content(&next_head, &head), "two lines of one running element");
-    assert!(!chrome_meets_content(&head, &beside), "one line, chrome beside content");
-    assert!(!chrome_meets_content(&body, &run("Body above", 72.0, 762.0, false)));
-    // A repeated cell and the row's values a few points off its baseline.
-    let cell = run("Band name", 72.0, 500.0, true);
-    let values = run("2440 | 17", 200.0, 506.0, false);
-    assert!(!chrome_meets_content(&values, &cell), "one row of a table");
-    // White space between two lines of chrome parts nothing.
-    let blank = run(" ", 72.0, 738.0, false);
-    assert!(!chrome_meets_content(&blank, &head));
-    assert!(!chrome_meets_content(&next_head, &blank));
-    // A running line inferred from repetition parts nothing.
-    let mut inferred = run("Repeated terms line", 72.0, 748.0, false);
-    inferred.artifact_type = Some(ArtifactType::InferredRunningLine);
-    assert!(!chrome_meets_content(&inferred, &run("Body above", 72.0, 762.0, false)));
-}
 
 #[cfg(test)]
 mod line_separation_tests {

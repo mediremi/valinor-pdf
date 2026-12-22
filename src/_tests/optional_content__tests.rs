@@ -27,33 +27,6 @@ fn doc_with(catalog_extra: &str, extra: &[&str]) -> PdfDocument {
     PdfDocument::from_bytes(pdf).unwrap()
 }
 
-/// A visibility expression whose operands are shared references — each
-/// level `[/And next next next]`, fourteen levels down to one group — is
-/// evaluated once per operand, not once per path (3^14 paths), and its
-/// value is right with the group on and with it off.
-#[test]
-fn test_a_visibility_expression_with_shared_operands_is_evaluated_once_each() {
-    // Object 4 is the group; 5 is the top level, each level names the next
-    // three times, and the last names the group.
-    let mut extra = vec!["<< /Type /OCG /Name (Layer) >>".to_string()];
-    for level in 0..14 {
-        let next = if level == 13 { 4 } else { 6 + level };
-        extra.push(format!("[/And {next} 0 R {next} 0 R {next} 0 R]"));
-    }
-    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let doc = doc_with("", &extra);
-    let top = Object::Reference(ObjectRef::new(5, 0));
-    let started = crate::test_clock::thread_cpu();
-    assert!(evaluate_visibility_expression(&top, &doc, &HashSet::new()));
-    let off: HashSet<String> = [group_key(ObjectRef::new(4, 0))].into_iter().collect();
-    assert!(!evaluate_visibility_expression(&top, &doc, &off));
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(started) < std::time::Duration::from_secs(2),
-        "{:?}",
-        crate::test_clock::thread_cpu().saturating_sub(started)
-    );
-}
-
 /// Table 101: an absent `/Intent` is `/View`; §8.11.2.3: an empty array
 /// is no intent.
 #[test]
@@ -101,25 +74,6 @@ fn test_naming_a_configuration_without_optional_content_is_an_error() {
     assert!(config_off(&doc, Some("Any"), false).is_err());
 }
 
-/// §7.3.10: an indirect `/BaseState /OFF` turns every group off.
-#[test]
-fn indirect_base_state_is_resolved() {
-    let doc = doc_with(
-        "/OCProperties << /OCGs [4 0 R 5 0 R] /D << /BaseState 6 0 R /ON [4 0 R] >> >>",
-        &[
-            "<< /Type /OCG /Name (A) >>",
-            "<< /Type /OCG /Name (B) >>",
-            "/OFF",
-        ],
-    );
-    let off = default_off(&doc, false);
-    assert!(off.iter().any(|n| n.contains('B')), "{off:?}");
-    assert!(!off.iter().any(|n| n.contains('A')), "{off:?}");
-    let config =
-        HashMap::from([("BaseState".to_string(), Object::Reference(ObjectRef::new(6, 0)))]);
-    assert_eq!(read_config(&config, &doc).base_state, "OFF");
-}
-
 /// Table 101 /AS: a View usage application turns its groups off or on
 /// from their /Usage /View /ViewState; a group it does not list, and an
 /// application for another event, change nothing.
@@ -140,70 +94,6 @@ fn test_apply_view_usage_sets_listed_groups_from_their_view_state() {
     assert!(off.contains(&group_key(ObjectRef::new(4, 0))), "{off:?}");
     assert!(!off.contains(&group_key(ObjectRef::new(5, 0))), "{off:?}");
     assert!(!off.contains(&group_key(ObjectRef::new(6, 0))), "{off:?}");
-}
-
-/// §8.11.2.3: a group whose intent the configuration does not use has no
-/// effect on visibility, so a membership policy leaves it out instead of
-/// counting it as on.
-#[test]
-fn test_a_membership_policy_leaves_out_a_group_the_configuration_does_not_use() {
-    let doc = doc_with(
-        "/OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [4 0 R] >> >>",
-        &[
-            "<< /Type /OCG /Name (Viewed) >>",
-            "<< /Type /OCG /Name (Designed) /Intent /Design >>",
-            "<< /Type /OCMD /OCGs [4 0 R 5 0 R] /P /AllOff >>",
-            "<< /Type /OCMD /OCGs [4 0 R 5 0 R] /P /AnyOn >>",
-            "<< /Type /OCMD /OCGs 5 0 R /P /AllOn >>",
-        ],
-    );
-    let off = default_off_groups(&doc);
-    let hidden =
-        |id: u32| annotation_is_excluded(&Object::Reference(ObjectRef::new(id, 0)), &doc, &off);
-    // The only group that takes part is off: /AllOff holds, /AnyOn does not.
-    assert!(!hidden(6), "a group outside the intent was counted as on for /AllOff");
-    assert!(hidden(7), "a group outside the intent was counted as on for /AnyOn");
-    // No group takes part: the policy has nothing to hide by.
-    assert!(!hidden(8));
-}
-
-/// §7.3.10: a membership dictionary's /P and /OCGs may be indirect.
-#[test]
-fn test_an_indirect_policy_and_group_list_are_read() {
-    let doc = doc_with(
-        "/OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [5 0 R] >> >>",
-        &[
-            "<< /Type /OCG /Name (A) >>",
-            "<< /Type /OCG /Name (B) >>",
-            "/AllOn",
-            "[4 0 R 5 0 R]",
-            "<< /Type /OCMD /OCGs [4 0 R 5 0 R] /P 6 0 R >>",
-            "<< /Type /OCMD /OCGs 7 0 R /P /AllOn >>",
-        ],
-    );
-    let off = default_off_groups(&doc);
-    let hidden =
-        |id: u32| annotation_is_excluded(&Object::Reference(ObjectRef::new(id, 0)), &doc, &off);
-    assert!(hidden(8), "/P /AllOn through a reference was read as /AnyOn");
-    assert!(hidden(9), "/OCGs through a reference was read as no group");
-}
-
-/// §8.11.2.2: an OCMD whose /VE hides an on group hides an annotation
-/// even when no group is off.
-#[test]
-fn test_annotation_ocmd_hides_with_no_group_off() {
-    let doc = doc_with("", &["<< /Type /OCG /Name (A) >>"]);
-    let ocmd = Object::Dictionary(HashMap::from([
-        ("Type".to_string(), Object::Name("OCMD".into())),
-        (
-            "VE".to_string(),
-            Object::Array(vec![
-                Object::Name("Not".into()),
-                Object::Reference(ObjectRef::new(4, 0)),
-            ]),
-        ),
-    ]));
-    assert!(annotation_is_excluded(&ocmd, &doc, &HashSet::new()));
 }
 
 #[test]

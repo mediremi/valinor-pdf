@@ -24,88 +24,28 @@
 ///
 /// Serializes as the same stable lowercase labels [`Self::as_str`] returns, so
 /// every serde-based binding (WASM/JSON) and every explicit accessor agree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum MappingProvenance {
     /// An `/ActualText` replacement on a structure element or marked-content
     /// sequence (§14.9.4). An explicit, authoritative override of the shown
     /// characters.
-    #[serde(rename = "actual_text")]
     ActualText,
     /// The font's `/ToUnicode` CMap (§9.10.3) — the authoritative per-font map.
-    #[serde(rename = "to_unicode")]
     ToUnicode,
     /// The font `/Encoding` → glyph name → Adobe Glyph List path (§9.10.2, the
     /// simple-font branch).
-    #[serde(rename = "encoding")]
     EncodingName,
     /// A predefined CID→Unicode CMap for a known character collection (§9.10.2,
     /// e.g. `Adobe-Japan1-UCS2`).
-    #[serde(rename = "predefined_cmap")]
     PredefinedCMap,
     /// Inversion of the embedded font program's own `cmap` table — the
     /// recoverable byte-as-GID / Identity subset shape.
-    #[serde(rename = "embedded_cmap")]
     EmbeddedCmap,
     /// No mapping tier produced a value; the character was chosen by fallback
     /// (a CID-as-Unicode echo, or `U+FFFD`). Per §9.10.2 the character code's
     /// meaning is undetermined, so any Unicode here is **fabricated by the
     /// extractor, not read from the file**.
-    #[serde(rename = "fallback")]
     Fallback,
 }
-
-impl MappingProvenance {
-    /// Authority rank, `0` = most authoritative (`ActualText`) … `5` = least
-    /// (`Fallback`). Lower is stronger, so `max` over a span's characters yields
-    /// the span's weakest provenance.
-    #[must_use]
-    pub fn rank(self) -> u8 {
-        match self {
-            Self::ActualText => 0,
-            Self::ToUnicode => 1,
-            Self::EncodingName => 2,
-            Self::PredefinedCMap => 3,
-            Self::EmbeddedCmap => 4,
-            Self::Fallback => 5,
-        }
-    }
-
-    /// Was this value actually read from the file (any real mapping tier), as
-    /// opposed to fabricated by the [`Fallback`](Self::Fallback) path?
-    #[must_use]
-    pub fn is_from_file(self) -> bool {
-        !matches!(self, Self::Fallback)
-    }
-
-    /// A stable, lowercase label for bindings and serialized surfaces. Shared
-    /// so every language binding exposes the same strings:
-    /// `"actual_text"`, `"to_unicode"`, `"encoding"`, `"predefined_cmap"`,
-    /// `"embedded_cmap"`, `"fallback"`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ActualText => "actual_text",
-            Self::ToUnicode => "to_unicode",
-            Self::EncodingName => "encoding",
-            Self::PredefinedCMap => "predefined_cmap",
-            Self::EmbeddedCmap => "embedded_cmap",
-            Self::Fallback => "fallback",
-        }
-    }
-
-    /// The weaker (less authoritative) of two provenances — the reduction used
-    /// to summarise a run of characters by its least-trustworthy member.
-    #[must_use]
-    pub fn weaker(self, other: Self) -> Self {
-        if self.rank() >= other.rank() {
-            self
-        } else {
-            other
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "_tests/provenance__tests.rs"]
-mod tests;

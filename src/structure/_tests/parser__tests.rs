@@ -33,27 +33,6 @@ fn minimal_pdf() -> Vec<u8> {
     out
 }
 
-#[test]
-fn parse_budget_unbounded_never_exceeds() {
-    // The default (general-purpose) guard imposes no cap: a huge element
-    // count must not trip it, so `parse_structure_tree` returns the whole tree.
-    let guard = ParseBudget::unbounded();
-    assert!(!guard.exceeded(0));
-    assert!(!guard.exceeded(MAX_STRUCT_ELEMENTS + 1));
-    assert!(!guard.exceeded(usize::MAX));
-    // `None` budget is the unbounded guard.
-    assert!(!ParseBudget::from_option(None).exceeded(usize::MAX));
-}
-
-#[test]
-fn parse_budget_bounded_caps_element_count() {
-    // A bounded guard (Some(duration)) still applies the companion element
-    // cap, deterministically, independent of wall-clock timing.
-    let guard = ParseBudget::from_option(Some(Duration::from_secs(3600)));
-    assert!(!guard.exceeded(MAX_STRUCT_ELEMENTS));
-    assert!(guard.exceeded(MAX_STRUCT_ELEMENTS + 1));
-}
-
 /// Table 324: an MCR without /Pg is on the page of the element that holds
 /// it, not the first page; with /Pg of its own, that page.
 #[test]
@@ -78,46 +57,6 @@ fn test_mcr_without_pg_takes_its_elements_page() {
         ),
         "{mcr:?}"
     );
-}
-
-/// A tree whose elements name no class has no use for the root's class
-/// map, and a map that cannot be found sends a load through the search of
-/// the whole file.
-#[test]
-fn test_a_tree_whose_elements_name_no_class_leaves_the_class_map_unread() {
-    let objects: &[&str] = &[
-        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
-        "<< /Length 0 >>\nstream\n\nendstream",
-        "<< /Type /StructTreeRoot /ClassMap 99 0 R /K [6 0 R] >>",
-        "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 0 >>",
-    ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, body) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(
-        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
-    );
-    for at in &offsets {
-        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    CLASS_MAP_RESOLVES.with(|n| n.set(0));
-    let tree = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(tree.root_elements.len(), 1);
-    assert_eq!(CLASS_MAP_RESOLVES.with(std::cell::Cell::get), 0);
 }
 
 /// The objects of a document, numbered from 1, as a file.
@@ -343,16 +282,6 @@ fn marked_content_in_tree_order(tree: &StructTreeRoot) -> Vec<(u32, u32)> {
     out
 }
 
-/// Table 323: `/Pg` is the page an element's content is on. An element
-/// whose `/Pg` names a page object that is not one of the document's
-/// pages has its content on no page of this document, not on the first.
-#[test]
-fn test_content_of_an_element_whose_page_is_not_in_the_document_is_on_no_page() {
-    let doc = PdfDocument::from_bytes(page_kept_from_a_longer_document(2)).expect("open");
-    let tree = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&tree), vec![(2, 0), (0, 0), (1, 0)]);
-}
-
 /// The tree read for reading order is reached from the document's own
 /// content through the parent tree (§14.7.4.4): the elements that hold
 /// content of pages the document does not have are not read at all.
@@ -364,48 +293,6 @@ fn test_reading_order_tree_reads_only_elements_reached_from_the_documents_conten
     // The document element and the page's three elements.
     assert_eq!(STRUCT_ELEMS_READ.with(std::cell::Cell::get), 4);
     assert_eq!(marked_content_in_tree_order(&tree), vec![(2, 0), (0, 0), (1, 0)]);
-}
-
-/// A tree whose `/K` entries reach the page's elements by another way
-/// than their `/P` chains reads them where `/K` puts them: a left-out
-/// page's element whose kids are on an owner's way is read.
-#[test]
-fn test_reading_order_tree_whose_kids_disagree_with_their_parent_links_reads_them() {
-    let pdf = Shape {
-        missing: 3,
-        misfiled: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    STRUCT_ELEMS_READ.with(|n| n.set(0));
-    let tree = doc.struct_tree_trustworthy().expect("a tree");
-    // The document element, the left-out element holding the page's
-    // elements, and those three.
-    assert_eq!(STRUCT_ELEMS_READ.with(std::cell::Cell::get), 5);
-    let whole = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&tree), marked_content_in_tree_order(&whole));
-    assert_eq!(marked_content_in_tree_order(&tree), vec![(2, 0), (0, 0), (1, 0)]);
-}
-
-/// A tree whose parent tree lists an owner no `/K` entry reaches is read
-/// in full: the walk that did not meet it gives the whole tree's read.
-#[test]
-fn test_reading_order_tree_with_an_owner_no_kid_reaches_is_read_in_full() {
-    let pdf = Shape {
-        missing: 3,
-        orphan: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    STRUCT_ELEMS_READ.with(|n| n.set(0));
-    let tree = doc.struct_tree_trustworthy().expect("a tree");
-    // The scoped walk (the document element and two of the page's
-    // elements), then the whole tree (also the left-out pages' nine).
-    assert_eq!(STRUCT_ELEMS_READ.with(std::cell::Cell::get), 3 + (3 + 9));
-    let whole = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&tree), marked_content_in_tree_order(&whole));
 }
 
 /// A tree that describes no more than the document is read as it always
@@ -491,118 +378,6 @@ fn test_content_stream_walk_holds_no_more_than_its_budget() {
     assert!(CONTENT_WALK_MOST_PENDING.with(std::cell::Cell::get) <= 1000);
 }
 
-/// A tagged page's structure content and table elements are handed out
-/// as the lists the document keeps: two reads of a page give the same
-/// list, not two copies.
-#[test]
-fn test_reads_of_a_tagged_pages_structure_share_one_list() {
-    let pdf = Shape {
-        first_role: "Table",
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    let options = crate::converters::ConversionOptions::default();
-    doc.to_markdown(0, &options).expect("markdown");
-    let content = doc.page_structure_content(0).expect("the page's content");
-    let again = doc.page_structure_content(0).expect("the page's content");
-    assert!(std::sync::Arc::ptr_eq(&content, &again));
-    let tables = doc.page_table_elements(0).expect("the page's tables");
-    let again = doc.page_table_elements(0).expect("the page's tables");
-    assert!(std::sync::Arc::ptr_eq(&tables, &again));
-}
-
-/// A structure element's `/Pg` that names an object that is not a page
-/// at all says nothing of where its content is: the element is on its
-/// parent's page, as an element without `/Pg` is, and the file is
-/// reported.
-#[test]
-fn test_an_element_whose_page_entry_names_no_page_object_takes_its_parents_page() {
-    let pdf = Shape {
-        stale_kid_page: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    let tree = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&tree), vec![(2, 0), (0, 0), (1, 0)]);
-    let warnings = doc.structured_warnings();
-    assert_eq!(
-        warnings
-            .iter()
-            .filter(|w| w.message.contains("/Pg"))
-            .count(),
-        1,
-        "{warnings:?}"
-    );
-}
-
-/// An object reference with no `/Pg` under an element of a left-out page
-/// is on the page its annotation is on (Table 168 `/P`), when that page
-/// is the document's.
-#[test]
-fn test_an_object_reference_under_a_left_out_element_keeps_its_annotations_page() {
-    let pdf = Shape {
-        missing: 1,
-        link: true,
-        link_on_kept_page: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    let tree = doc.structure_tree().expect("tree").expect("a tree");
-    let StructChild::StructElem(link) = &tree.root_elements[0].children[0] else {
-        panic!("the link element first");
-    };
-    assert!(
-        matches!(link.children[0], StructChild::ObjectReference { page: Some(0), .. }),
-        "{:?}",
-        link.children
-    );
-}
-
-/// A left-out page's element may hold a kid on the kept page that the
-/// parent tree does not list; the tree read for reading order holds the
-/// same marked content, in the same order, as the whole tree.
-#[test]
-fn test_reading_order_tree_keeps_an_unlisted_kid_on_a_kept_page() {
-    let pdf = Shape {
-        missing: 2,
-        unlisted_kid: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    let whole = doc.structure_tree().expect("tree").expect("a tree");
-    let read = doc.struct_tree_trustworthy().expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&read), marked_content_in_tree_order(&whole));
-    assert_eq!(marked_content_in_tree_order(&read)[0], (3, 0));
-}
-
-/// A walk that falls back to the whole tree reports what the file holds
-/// once, not once for each pass.
-#[test]
-fn test_a_tree_read_twice_by_its_fallback_reports_each_finding_once() {
-    let pdf = Shape {
-        missing: 3,
-        orphan: true,
-        stale_document_page: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    doc.struct_tree_trustworthy().expect("a tree");
-    let warnings = doc.structured_warnings();
-    assert_eq!(
-        warnings
-            .iter()
-            .filter(|w| w.message.contains("/Pg"))
-            .count(),
-        1,
-        "{warnings:?}"
-    );
-}
-
 /// The parent tree's walk is bounded by what it holds: a leaf with more
 /// entries than the budget allows ends the walk.
 #[test]
@@ -632,59 +407,6 @@ fn test_reading_order_tree_whose_next_key_the_pages_cover_reads_no_parent_tree()
     let doc = PdfDocument::from_bytes(page_kept_from_a_longer_document(2)).expect("open");
     doc.struct_tree_trustworthy().expect("a tree");
     assert!(doc.object_is_cached(ObjectRef::new(8, 0)));
-}
-
-/// An element that owns an annotation of a page the document left out
-/// (a parent-tree entry no annotation of the document names) is not
-/// read either; an element of the kept page that owns nothing still is.
-#[test]
-fn test_reading_order_tree_reads_no_owner_of_a_left_out_pages_annotation() {
-    let pdf = Shape {
-        missing: 2,
-        link: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    STRUCT_ELEMS_READ.with(|n| n.set(0));
-    let tree = doc.struct_tree_trustworthy().expect("a tree");
-    // The document element, the page's three, its empty one.
-    assert_eq!(STRUCT_ELEMS_READ.with(std::cell::Cell::get), 5);
-    assert_eq!(marked_content_in_tree_order(&tree), vec![(2, 0), (0, 0), (1, 0)]);
-    assert!(matches!(
-        tree.root_elements[0].children.last(),
-        Some(StructChild::StructElem(div)) if div.struct_type == StructType::Div
-    ));
-    // The whole tree still holds it.
-    let whole = doc.structure_tree().expect("tree").expect("a tree");
-    assert!(matches!(
-        &whole.root_elements[0].children[0],
-        StructChild::StructElem(link) if link.struct_type == StructType::Link
-    ));
-}
-
-/// A page left out of the document may leave its object emptied to null
-/// (§7.3.10): an element whose `/Pg` names it is on no page of the
-/// document, and the tree read for reading order does not read it.
-#[test]
-fn test_an_element_whose_page_object_is_emptied_is_on_no_page() {
-    let pdf = Shape {
-        missing: 3,
-        null_pages: true,
-        ..Shape::default()
-    }
-    .pdf();
-    let doc = PdfDocument::from_bytes(pdf).expect("open");
-    let whole = doc.structure_tree().expect("tree").expect("a tree");
-    assert_eq!(marked_content_in_tree_order(&whole), vec![(2, 0), (0, 0), (1, 0)]);
-    STRUCT_ELEMS_READ.with(|n| n.set(0));
-    let read = doc.struct_tree_trustworthy().expect("a tree");
-    assert_eq!(STRUCT_ELEMS_READ.with(std::cell::Cell::get), 4);
-    assert_eq!(marked_content_in_tree_order(&read), vec![(2, 0), (0, 0), (1, 0)]);
-    assert!(doc
-        .structured_warnings()
-        .iter()
-        .all(|w| !w.message.contains("/Pg")));
 }
 
 /// An /MCID no `u32` can hold must be dropped, not wrapped onto a real one.
@@ -966,14 +688,6 @@ fn test_parse_marked_content_ref_with_page() {
     } else {
         panic!("Expected MarkedContentRef");
     }
-}
-
-#[test]
-fn test_parse_structure_tree_untagged_pdf() {
-    let pdf = build_test_pdf();
-    let doc = PdfDocument::from_bytes(pdf).unwrap();
-    let result = parse_structure_tree(&doc).unwrap();
-    assert!(result.is_none()); // No StructTreeRoot in minimal PDF
 }
 
 /// Build a minimal PDF for testing

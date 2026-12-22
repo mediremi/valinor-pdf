@@ -5,24 +5,22 @@
 
 use crate::elements::PathContent;
 use crate::geometry::Rect;
-use crate::layout::{TextChar, TextLine, TextSpan, Word};
+use crate::layout::{TextChar, TextSpan, Word};
 
 /// Filter mode for bounded extraction.
 ///
 /// Determines how elements are selected based on their bounding box
 /// relationship with a target region.
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum RectFilterMode {
     /// Include elements that have any overlap with the target rectangle.
     #[default]
-    #[serde(rename = "intersects")]
     Intersects,
     /// Include only elements that are fully contained within the target rectangle.
-    #[serde(rename = "contained")]
     FullyContained,
     /// Include elements where at least the specified fraction (0.0-1.0) overlaps
     /// with the target rectangle.
-    #[serde(rename = "overlap")]
     MinOverlap(f32),
 }
 
@@ -108,12 +106,6 @@ impl LayoutObjectSpatial for TextSpan {
 }
 
 impl LayoutObjectSpatial for Word {
-    fn bbox(&self) -> Rect {
-        self.bbox
-    }
-}
-
-impl LayoutObjectSpatial for TextLine {
     fn bbox(&self) -> Rect {
         self.bbox
     }

@@ -19,7 +19,6 @@
 //! Decoders can be chained together in a filter pipeline.
 
 use crate::error::{Error, Result};
-use crate::parser_config::ParserOptions;
 
 mod ascii85;
 mod ascii_hex;
@@ -42,44 +41,8 @@ pub(crate) use flate::decompression_limit;
 pub use flate::FlateDecoder;
 pub use jbig2::Jbig2Decoder;
 pub use lzw::LzwDecoder;
-pub use predictor::{decode_predictor, CcittParams, DecodeParams, PngPredictor};
+pub use predictor::{decode_predictor, CcittParams, DecodeParams};
 pub use runlength::RunLengthDecoder;
-
-/// Security limits for decompression (decompression bomb protection).
-///
-/// PDF Spec: ISO 32000-1:2008 does not specify decompression limits, but these
-/// are necessary security measures to prevent memory exhaustion attacks.
-///
-/// Default values:
-/// - Max decompression ratio: 100:1 (compressed:decompressed)
-/// - Max decompressed size: 100 MB
-const DEFAULT_MAX_DECOMPRESSION_RATIO: u32 = 100;
-const DEFAULT_MAX_DECOMPRESSED_SIZE: usize = 100 * 1024 * 1024;
-
-/// PDF stream filter types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    /// FlateDecode (deflate/zlib compression)
-    FlateDecode,
-    /// ASCIIHexDecode (hexadecimal encoding)
-    ASCIIHexDecode,
-    /// ASCII85Decode (base-85 encoding)
-    ASCII85Decode,
-    /// LZWDecode (Lempel-Ziv-Welch compression)
-    LZWDecode,
-    /// RunLengthDecode (run-length encoding)
-    RunLengthDecode,
-    /// DCTDecode (JPEG compression)
-    DCTDecode,
-    /// CCITTFaxDecode (CCITT Fax compression)
-    CCITTFaxDecode,
-    /// JBIG2Decode (JBIG2 compression)
-    JBIG2Decode,
-    /// JPXDecode (JPEG 2000 compression)
-    JPXDecode,
-    /// BrotliDecode (Brotli compression, PDF 2.0)
-    BrotliDecode,
-}
 
 /// Trait for PDF stream decoders.
 ///
@@ -96,9 +59,6 @@ pub trait StreamDecoder {
     ///
     /// The decoded data or an error if decoding fails.
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>>;
-
-    /// Get the name of this decoder (e.g., "FlateDecode").
-    fn name(&self) -> &str;
 }
 
 /// Normalize a PDF filter name, handling spec abbreviations and case variations.
@@ -185,112 +145,6 @@ fn refuse_image_codec<'a>(filters: impl IntoIterator<Item = &'a String>) -> Resu
     Ok(())
 }
 
-/// Decode stream data using a filter pipeline.
-///
-/// PDF streams can have multiple filters applied in sequence. This function
-/// applies each filter in order to decode the data.
-///
-/// # Arguments
-///
-/// * `data` - The raw stream data
-/// * `filters` - List of filter names to apply in order
-///
-/// # Returns
-///
-/// The fully decoded data or an error if any filter fails.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// use pdf_oxide::decoders::decode_stream;
-///
-/// let compressed_data = vec![/* compressed bytes */];
-/// let filters = vec!["FlateDecode".to_string()];
-/// let decoded = decode_stream(&compressed_data, &filters).unwrap();
-/// ```
-pub fn decode_stream(data: &[u8], filters: &[String]) -> Result<Vec<u8>> {
-    decode_stream_with_params(data, filters, None)
-}
-
-/// Decode stream data with parser options (includes decompression bomb protection).
-///
-/// This function extends `decode_stream` by supporting parser options for
-/// security limits and strict mode behavior.
-///
-/// # Arguments
-///
-/// * `data` - The raw stream data
-/// * `filters` - List of filter names to apply in order
-/// * `params` - Optional decode parameters (for predictors, etc.)
-/// * `options` - Parser options for security limits
-///
-/// # Returns
-///
-/// The fully decoded data or an error if any filter fails or security limits are exceeded.
-///
-/// # Security
-///
-/// This function includes decompression bomb protection:
-/// - Checks decompression ratio before decompressing
-/// - Checks output size limit after decompression
-/// - Uses limits from `options` or defaults if None
-pub fn decode_stream_with_options(
-    data: &[u8],
-    filters: &[String],
-    params: Option<&DecodeParams>,
-    options: Option<&ParserOptions>,
-) -> Result<Vec<u8>> {
-    // Get security limits from options or use defaults
-    let max_ratio = options
-        .map(|o| o.max_decompression_ratio)
-        .unwrap_or(DEFAULT_MAX_DECOMPRESSION_RATIO);
-    let max_size = options
-        .map(|o| o.max_decompressed_size)
-        .unwrap_or(DEFAULT_MAX_DECOMPRESSED_SIZE);
-
-    refuse_image_codec(filters)?;
-    let compressed_size = data.len();
-    // The chain's own bounds (its length, and what its intermediate layers
-    // may expand to) hold first; the caller's limits are then checked on
-    // what the chain produced.
-    let chain: Vec<(String, Option<DecodeParams>)> =
-        filters.iter().map(|f| (f.clone(), None)).collect();
-    let mut current = decode_chain_within(data, &chain, &[], flate::decompression_limit())?;
-    // SECURITY: Check the decompression ratio of the result
-    // PDF Spec: ISO 32000-1:2008 does not specify limits, but this is a
-    // critical security measure to prevent decompression bomb attacks.
-    if max_ratio > 0 && compressed_size > 0 {
-        let ratio = current.len() as u64 / compressed_size.max(1) as u64;
-        if ratio > max_ratio as u64 {
-            return Err(Error::Decode(format!(
-                    "Decompression bomb detected: ratio {}:1 exceeds limit {}:1 (compressed: {} bytes, decompressed: {} bytes)",
-                    ratio,
-                    max_ratio,
-                    compressed_size,
-                    current.len()
-                )));
-        }
-    }
-
-    // SECURITY: Check maximum decompressed size
-    if max_size > 0 && current.len() > max_size {
-        return Err(Error::Decode(format!(
-            "Decompression bomb detected: decompressed size {} bytes exceeds limit {} bytes",
-            current.len(),
-            max_size
-        )));
-    }
-
-    // Apply predictor if specified
-    if let Some(params) = params {
-        if params.predictor != 1 {
-            current = decode_predictor(&current, params)?;
-        }
-    }
-
-    Ok(current)
-}
-
 /// Decode stream data through a filter pipeline whose filters each carry
 /// their own parameters.
 ///
@@ -367,48 +221,13 @@ fn decode_chain_within(
         if produced > limit {
             return Err(Error::Decode(format!(
                 "filter chain of {} filters produced {produced} bytes of intermediate layers by \
-                 filter {} ({filter_name}), over its decompression budget of {limit} bytes \
-                 (PDF_OXIDE_MAX_DECOMPRESS_MB)",
+                 filter {} ({filter_name}), over its decompression budget of {limit} bytes",
                 chain.len(),
                 i + 1
             )));
         }
     }
     Ok(current.into_owned())
-}
-
-/// Decode stream data using a filter pipeline with optional decode parameters.
-///
-/// This function extends `decode_stream` by supporting decode parameters
-/// (e.g., PNG predictors) that are applied after the main filters.
-///
-/// # Arguments
-///
-/// * `data` - The raw stream data
-/// * `filters` - List of filter names to apply in order
-/// * `params` - Optional decode parameters (for predictors, etc.)
-///
-/// # Returns
-///
-/// The fully decoded data or an error if any filter fails.
-pub fn decode_stream_with_params(
-    data: &[u8],
-    filters: &[String],
-    params: Option<&DecodeParams>,
-) -> Result<Vec<u8>> {
-    refuse_image_codec(filters)?;
-    let chain: Vec<(String, Option<DecodeParams>)> =
-        filters.iter().map(|f| (f.clone(), None)).collect();
-    let mut current = decode_chain_within(data, &chain, &[], flate::decompression_limit())?;
-
-    // Apply predictor if specified
-    if let Some(params) = params {
-        if params.predictor != 1 {
-            current = decode_predictor(&current, params)?;
-        }
-    }
-
-    Ok(current)
 }
 
 #[cfg(test)]

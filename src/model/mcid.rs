@@ -22,7 +22,7 @@ use crate::object::ObjectRef;
 ///
 /// `ActualTextIndex` and `TextSpan::mcid_scope` use this enum as the
 /// scope half of their `(scope, mcid)` lookup key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum McidScope {
     /// MCID drawn directly by the page content stream. The `u32` is the
     /// 0-based page index.
@@ -35,16 +35,4 @@ pub enum McidScope {
     /// identifies the pattern (so two distinct patterns on one page
     /// stay distinct).
     Pattern(ObjectRef),
-}
-
-impl McidScope {
-    /// Returns the page index when the scope is `Page(p)`, otherwise
-    /// `None`. Useful for assemblers that want a fast-path on the
-    /// common case.
-    pub fn page(&self) -> Option<u32> {
-        match self {
-            McidScope::Page(p) => Some(*p),
-            _ => None,
-        }
-    }
 }

@@ -76,9 +76,6 @@ pub struct StructTreeRoot {
     /// Root structure element(s)
     pub root_elements: Vec<StructElem>,
 
-    /// Parent tree mapping MCIDs to structure elements (optional)
-    pub parent_tree: Option<ParentTree>,
-
     /// Role map for custom structure types (optional)
     pub role_map: HashMap<String, String>,
 
@@ -94,7 +91,6 @@ impl StructTreeRoot {
     pub fn new() -> Self {
         Self {
             root_elements: Vec::new(),
-            parent_tree: None,
             role_map: HashMap::new(),
             stream_owners: HashMap::new(),
         }
@@ -208,6 +204,7 @@ impl StructElem {
 /// Child of a structure element (either another struct elem or marked content reference)
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum StructChild {
     /// Another structure element (recursive hierarchy)
     StructElem(Box<StructElem>),
@@ -241,22 +238,6 @@ pub enum StructChild {
         /// What the object is.
         kind: StructObjectKind,
     },
-}
-
-/// Whether `tag` has the syntax of a language tag (RFC 5646 §2.1): a primary
-/// subtag of two to eight letters, then subtags of one to eight letters or
-/// digits, joined by hyphens, in at most 35 characters. A `/Lang` that does not
-/// is not used: it is a file's text, and it ends up in an attribute.
-pub fn is_valid_language_tag(tag: &str) -> bool {
-    if tag.is_empty() || tag.len() > 35 {
-        return false;
-    }
-    let mut subtags = tag.split('-');
-    let primary = subtags.next().unwrap_or("");
-    if !(2..=8).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return false;
-    }
-    subtags.all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// What an object reference points at (ISO 32000-1:2008 §14.7.4.3).
@@ -546,11 +527,6 @@ impl StructType {
         )
     }
 
-    /// Check if this is a heading type (H, H1-H6)
-    pub fn is_heading(&self) -> bool {
-        matches!(self, Self::H | Self::H1 | Self::H2 | Self::H3 | Self::H4 | Self::H5 | Self::H6)
-    }
-
     /// Check if this is a block-level element
     pub fn is_block(&self) -> bool {
         matches!(
@@ -583,24 +559,6 @@ impl StructType {
         )
     }
 
-    /// Get heading level (1-6) if this is a heading type
-    pub fn heading_level(&self) -> Option<u8> {
-        match self {
-            Self::H | Self::H1 => Some(1),
-            Self::H2 => Some(2),
-            Self::H3 => Some(3),
-            Self::H4 => Some(4),
-            Self::H5 => Some(5),
-            Self::H6 => Some(6),
-            _ => None,
-        }
-    }
-
-    /// Check if this is a list type (L, LI, Lbl, LBody)
-    pub fn is_list(&self) -> bool {
-        matches!(self, Self::L | Self::LI | Self::Lbl | Self::LBody)
-    }
-
     /// Check if this is a word break element (WB)
     ///
     /// Word break elements mark explicit word boundaries in languages
@@ -609,61 +567,6 @@ impl StructType {
     pub fn is_word_break(&self) -> bool {
         matches!(self, Self::WB)
     }
-
-    /// Get markdown prefix for this structure type
-    pub fn markdown_prefix(&self) -> Option<&'static str> {
-        match self {
-            Self::H1 => Some("# "),
-            Self::H2 => Some("## "),
-            Self::H3 => Some("### "),
-            Self::H4 => Some("#### "),
-            Self::H5 => Some("##### "),
-            Self::H6 => Some("###### "),
-            Self::Lbl => Some("- "),
-            _ => None,
-        }
-    }
-}
-
-/// Parent tree that maps marked content IDs to structure elements.
-///
-/// According to PDF spec Section 14.7.4.4, the parent tree is a number tree
-/// that maps MCID values to the structure elements that own them.
-#[derive(Debug, Clone)]
-pub struct ParentTree {
-    /// Mapping from page number to MCID mappings for that page
-    pub page_mappings: HashMap<u32, HashMap<u32, ParentTreeEntry>>,
-}
-
-impl ParentTree {
-    /// Create a new parent tree
-    pub fn new() -> Self {
-        Self {
-            page_mappings: HashMap::new(),
-        }
-    }
-
-    /// Get the structure element that owns the given MCID on the given page
-    pub fn get_parent(&self, page: u32, mcid: u32) -> Option<&ParentTreeEntry> {
-        self.page_mappings
-            .get(&page)
-            .and_then(|page_map| page_map.get(&mcid))
-    }
-}
-
-impl Default for ParentTree {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Entry in the parent tree
-#[derive(Debug, Clone)]
-pub enum ParentTreeEntry {
-    /// Direct reference to a structure element
-    StructElem(Box<StructElem>),
-    /// Object reference (indirect)
-    ObjectRef(u32, u16), // (object_num, generation)
 }
 
 /// MarkInfo dictionary from the document catalog.
@@ -689,17 +592,9 @@ pub struct MarkInfo {
     /// meet the Tagged PDF rules. The structure tree still gives the logical
     /// order of that content.
     pub suspects: bool,
-
-    /// Whether the document uses user-defined properties
-    pub user_properties: bool,
 }
 
 impl MarkInfo {
-    /// Create a new MarkInfo with default values (all false)
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Check if the structure tree should be considered reliable
     ///
     /// Returns true if the document is marked as Tagged PDF. `/Suspects true`

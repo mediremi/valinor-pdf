@@ -12,7 +12,7 @@
 //! - Shape (Line, Square, Circle, Polygon, PolyLine)
 //! - Stamp, Ink, FileAttachment, Popup, Caret, Redact, Widget
 
-use crate::annotation_types::{AnnotationFlags, AnnotationSubtype, WidgetFieldType};
+use crate::annotation_types::{AnnotationSubtype, WidgetFieldType};
 use crate::document::PdfDocument;
 use crate::error::Result;
 use crate::object::Object;
@@ -22,148 +22,8 @@ use crate::object::Object;
 /// Represents all PDF annotation types per ISO 32000-1:2008, Section 12.5.
 #[derive(Debug, Clone)]
 pub struct Annotation {
-    /// Type of annotation (always "Annot" for annotations)
-    pub annotation_type: String,
-
-    /// Annotation subtype (Text, Highlight, Link, etc.)
-    pub subtype: Option<String>,
-
-    /// Parsed annotation subtype enum
-    pub subtype_enum: AnnotationSubtype,
-
-    /// Text contents of the annotation
-    pub contents: Option<String>,
-
     /// Rectangle bounds [x1, y1, x2, y2]
     pub rect: Option<[f64; 4]>,
-
-    /// Author/creator of the annotation (T entry)
-    pub author: Option<String>,
-
-    /// Creation date
-    pub creation_date: Option<String>,
-
-    /// Modification date (M entry)
-    pub modification_date: Option<String>,
-
-    /// Subject of the annotation
-    pub subject: Option<String>,
-
-    /// Link destination (for Link annotations)
-    /// PDF Spec: ISO 32000-1:2008, Section 12.3.2 - Destinations
-    pub destination: Option<LinkDestination>,
-
-    /// Link action (for Link annotations)
-    /// PDF Spec: ISO 32000-1:2008, Section 12.6 - Actions
-    pub action: Option<LinkAction>,
-
-    /// A URI action's `/IsMap` (Table 206): the mouse position is appended
-    /// to the URI when the link is activated.
-    pub uri_is_map: bool,
-
-    /// The border's width, style and dash (Table 166): from `/BS`, which
-    /// supersedes `/Border` (Table 164), or else from `/Border`'s width and
-    /// optional fourth element, a dash array.
-    pub border_style: Option<crate::extractors::forms::BorderStyle>,
-
-    /// A GoToR or Launch action's `/NewWindow` (Tables 200, 203): `true`
-    /// opens the target in a new window, `false` replaces the current one,
-    /// and `None` leaves it to the reader.
-    pub new_window: Option<bool>,
-
-    /// The file a link's GoToR, GoToE or Launch action names (`/F`), or a
-    /// file attachment annotation's file (`/FS`), read by the file
-    /// specification rules of §7.11: a URL when its file system is `/URL`,
-    /// otherwise a file specification string.
-    pub file_specification: Option<crate::file_spec::FileSpecification>,
-
-    /// The annotation name (`/NM`, Table 164), unique on its page.
-    pub name: Option<String>,
-
-    /// The pop-up annotation for entering or editing this one's text
-    /// (`/Popup`, Table 170).
-    pub popup: Option<crate::object::ObjectRef>,
-
-    /// The annotation this one replies to (`/IRT`, Table 170).
-    pub in_reply_to: Option<crate::object::ObjectRef>,
-
-    /// How this annotation relates to `in_reply_to` (`/RT`, default
-    /// Reply); `None` when it replies to nothing.
-    pub reply_type: Option<crate::annotation_types::ReplyType>,
-
-    /// The review or marked state (`/State`, Table 171): when absent with a
-    /// `/StateModel`, its default (Unmarked for Marked, None for Review).
-    pub state: Option<String>,
-
-    /// The state model (`/StateModel`, Table 171): when absent with a
-    /// `/State`, the model that state belongs to.
-    pub state_model: Option<String>,
-
-    /// The trigger events (`/AA`, Table 194) and their actions, by trigger
-    /// name in name order.
-    pub additional_actions: Vec<(String, LinkAction)>,
-
-    /// The entries particular to the annotation's subtype (§12.5.6), for
-    /// FreeText, Line, Link, FileAttachment, Sound, Movie, Screen, Redact
-    /// and 3D.
-    pub subtype_entries: Option<SubtypeEntries>,
-
-    /// QuadPoints for text markup annotations (Highlight, Underline, StrikeOut, Squiggly)
-    /// Each quad is 8 values: x1,y1, x2,y2, x3,y3, x4,y4
-    /// PDF Spec: ISO 32000-1:2008, Section 12.5.6.10
-    pub quad_points: Option<Vec<[f64; 8]>>,
-
-    /// Color array (C entry) - RGB or other color space
-    pub color: Option<Vec<f64>>,
-
-    /// Opacity (CA entry) - 0.0 to 1.0
-    pub opacity: Option<f64>,
-
-    /// Annotation flags (F entry)
-    pub flags: AnnotationFlags,
-
-    /// Border style array (Border entry)
-    pub border: Option<[f64; 3]>,
-
-    /// Interior color for closed shapes (IC entry)
-    pub interior_color: Option<Vec<f64>>,
-
-    // ===== Widget annotation fields (form fields) =====
-    /// Field type for Widget annotations (FT entry: Btn, Tx, Ch, Sig)
-    pub field_type: Option<WidgetFieldType>,
-
-    /// Field name for Widget annotations (T entry)
-    /// Note: This is different from author (also T entry) for other annotation types
-    pub field_name: Option<String>,
-
-    /// Field value for Widget annotations (V entry)
-    pub field_value: Option<String>,
-
-    /// Default value for Widget annotations (DV entry)
-    pub default_value: Option<String>,
-
-    /// Field flags for Widget annotations (Ff entry)
-    pub field_flags: Option<u32>,
-
-    /// Options for choice fields (Opt entry)
-    pub options: Option<Vec<String>>,
-
-    /// Appearance state for checkboxes/radios (AS entry)
-    pub appearance_state: Option<String>,
-
-    /// The 3D annotation and view this markup belongs to, when its `/ExData`
-    /// is a `/Markup3D` external data dictionary (§13.6.6, Table 313). Such
-    /// a markup is shown only while that view is the 3D annotation's
-    /// current view.
-    pub markup_3d: Option<Markup3D>,
-
-    // ===== Round-trip preservation =====
-    /// Raw annotation dictionary for preserving unknown properties during round-trip.
-    ///
-    /// This contains the complete original PDF dictionary, enabling faithful
-    /// preservation of properties that aren't explicitly parsed (appearance streams,
-    /// popup references, vendor-specific extensions, etc.).
-    pub raw_dict: Option<std::collections::HashMap<String, crate::object::Object>>,
 }
 
 /// A markup annotation's link to a 3D annotation's view (§13.6.6, Table
@@ -363,164 +223,6 @@ pub enum LinkAction {
     },
 }
 
-/// The entries particular to an annotation's subtype (ISO 32000-1
-/// §12.5.6), read with their defaults.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[non_exhaustive]
-pub enum SubtypeEntries {
-    /// A free text annotation (Table 174).
-    FreeText {
-        /// `/DA`: the default appearance string.
-        default_appearance: Option<String>,
-        /// `/Q`: 0 left, 1 centred, 2 right (default 0).
-        quadding: i64,
-        /// `/RC`: the rich text (XHTML) contents.
-        rich_text: Option<String>,
-        /// `/DS`: the default style string.
-        default_style: Option<String>,
-        /// `/CL`: the callout line, four or six numbers.
-        callout: Vec<f64>,
-        /// `/IT`: `FreeText`, `FreeTextCallout` or `FreeTextTypeWriter`.
-        intent: Option<String>,
-        /// `/BE`: the border effect.
-        border_effect: Option<BorderEffect>,
-        /// `/RD`: the inner rectangle's differences from `/Rect`.
-        rect_differences: Option<[f64; 4]>,
-        /// `/LE`: the callout line's ending style (default `None`).
-        line_ending: String,
-    },
-    /// A line annotation (Table 175).
-    Line {
-        /// `/L`: the start and end points, x1 y1 x2 y2.
-        points: Option<[f64; 4]>,
-        /// `/LE`: the start and end line ending styles (default `None`).
-        line_endings: [String; 2],
-        /// `/LL`: the leader line length (default 0).
-        leader_length: f64,
-        /// `/LLE`: the leader line extension (default 0).
-        leader_extension: f64,
-        /// `/LLO`: the leader line offset (default 0).
-        leader_offset: f64,
-        /// `/Cap`: whether the contents are a caption on the line.
-        caption: bool,
-        /// `/CP`: `Inline` (the default) or `Top`.
-        caption_position: String,
-        /// `/CO`: the caption's offset (default 0 0).
-        caption_offset: [f64; 2],
-        /// `/IT`: `LineArrow` or `LineDimension`.
-        intent: Option<String>,
-        /// `/Measure`: the measure dictionary, when indirect.
-        measure: Option<crate::object::ObjectRef>,
-    },
-    /// A link annotation (Table 173).
-    Link {
-        /// `/H`: the highlighting mode, `N`, `I` (the default), `O` or `P`.
-        highlight: String,
-        /// `/PA`: the URI action Web Capture replaced with a go-to action.
-        #[serde(serialize_with = "crate::read_json::link_action_opt")]
-        previous_uri_action: Option<LinkAction>,
-    },
-    /// A text annotation, a "sticky note" (Table 172).
-    Text {
-        /// `/Name`: the icon (default `Note`).
-        icon: String,
-    },
-    /// A file attachment annotation (Table 184); its `/FS` is
-    /// [`Annotation::file_specification`].
-    FileAttachment {
-        /// `/Name`: the icon (default `PushPin`).
-        icon: String,
-    },
-    /// A sound annotation (Table 185).
-    Sound {
-        /// `/Sound`: the sound stream.
-        sound: Option<crate::object::ObjectRef>,
-        /// The sound stream's parameters (Table 294), when it can be read.
-        params: Option<crate::multimedia::SoundParams>,
-        /// `/Name`: the icon (default `Speaker`).
-        icon: String,
-    },
-    /// A movie annotation (Table 186).
-    Movie {
-        /// `/T`: the title movie actions refer to it by.
-        title: Option<String>,
-        /// `/Movie`: the movie dictionary (§13.4), resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
-        movie: Option<Object>,
-        /// `/A`: `false`, `true` (the default) or a movie activation
-        /// dictionary, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
-        activation: Option<Object>,
-        /// The movie dictionary, read (Table 295).
-        movie_info: Option<Box<crate::multimedia::MovieInfo>>,
-        /// The activation, read with its defaults (Table 296); `None` when
-        /// `/A` is `false`.
-        activation_info: Option<Box<crate::multimedia::MovieActivation>>,
-    },
-    /// A screen annotation (Table 187).
-    Screen {
-        /// `/T`: the title.
-        title: Option<String>,
-        /// `/A`: the action performed when it is activated, typically a
-        /// rendition action.
-        #[serde(serialize_with = "crate::read_json::link_action_opt")]
-        action: Option<LinkAction>,
-        /// `/MK`: the appearance characteristics (Table 189), resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
-        appearance_characteristics: Option<Object>,
-    },
-    /// A redaction annotation (Table 192); its regions are
-    /// [`Annotation::quad_points`], else its `/Rect`.
-    Redact {
-        /// `/RO`: the overlay form XObject drawn after the content is
-        /// removed.
-        overlay: Option<crate::object::ObjectRef>,
-        /// `/OverlayText`: text drawn over the region (ignored with `/RO`).
-        overlay_text: Option<String>,
-        /// `/Repeat`: whether the overlay text is repeated to fill the
-        /// region (default false).
-        repeat: bool,
-        /// `/DA`: the overlay text's appearance string.
-        default_appearance: Option<String>,
-        /// `/Q`: the overlay text's quadding, 0 left (the default), 1
-        /// centred, 2 right.
-        quadding: i64,
-    },
-    /// A 3D annotation (Table 298).
-    ThreeD {
-        /// `/3DD`: the 3D stream or 3D reference dictionary.
-        artwork: Option<crate::object::ObjectRef>,
-        /// `/3DV`: the default view, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
-        view: Option<Object>,
-        /// `/3DA`: the activation dictionary, resolved.
-        #[serde(serialize_with = "crate::read_json::object_opt")]
-        activation: Option<Object>,
-        /// `/3DI`: whether it is interactive (default true).
-        interactive: bool,
-        /// `/3DB`: the 3D view box.
-        view_box: Option<[f64; 4]>,
-    },
-}
-
-/// A border effect dictionary (Table 167).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct BorderEffect {
-    /// `/S`: `S` (none, the default) or `C` (cloudy).
-    pub style: String,
-    /// `/I`: the effect's intensity, 0 to 2 (default 0).
-    pub intensity: f64,
-}
-
-/// What a document does when opened (the catalog's `/OpenAction`, Table 28).
-#[derive(Debug, Clone, PartialEq)]
-pub enum OpenAction {
-    /// Go to a destination
-    Destination(LinkDestination),
-    /// Perform an action
-    Action(LinkAction),
-}
-
 /// An object an action names: by reference, by name or title, or by index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionTarget {
@@ -593,7 +295,7 @@ impl PdfDocument {
     /// # Example
     ///
     /// ```no_run
-    /// use pdf_oxide::PdfDocument;
+    /// use crate::PdfDocument;
     ///
     /// let mut doc = PdfDocument::open("sample.pdf")?;
     /// let annotations = doc.get_annotations(0)?;
@@ -603,7 +305,7 @@ impl PdfDocument {
     ///         println!("Comment: {}", contents);
     ///     }
     /// }
-    /// # Ok::<(), pdf_oxide::error::Error>(())
+    /// # Ok::<(), crate::error::Error>(())
     /// ```
     pub fn get_annotations(&self, page_index: usize) -> Result<Vec<Annotation>> {
         // Annotation text is made of encrypted strings: a locked document
@@ -641,7 +343,6 @@ impl PdfDocument {
                     category: crate::extractors::warnings::WarningCategory::ContentSkipped,
                     page: Some(page_index),
                     message,
-                    spec_section: Some("12.5.2"),
                 },
             );
         };
@@ -860,7 +561,6 @@ impl PdfDocument {
                 category: crate::extractors::warnings::WarningCategory::ContentSkipped,
                 page,
                 message,
-                spec_section: Some("7.3.10"),
             });
         };
         for (slot, key) in &budget.refused {
@@ -1043,13 +743,6 @@ impl PdfDocument {
         let resolved = self.resolve_annotation_entries(raw_dict);
         let dict = &resolved;
 
-        // Get annotation type and subtype
-        let annotation_type = dict
-            .get("Type")
-            .and_then(|t| t.as_name())
-            .unwrap_or("Unknown")
-            .to_string();
-
         let subtype = dict
             .get("Subtype")
             .and_then(|s| s.as_name())
@@ -1060,12 +753,6 @@ impl PdfDocument {
             .as_deref()
             .map(AnnotationSubtype::from_pdf_name)
             .unwrap_or(AnnotationSubtype::Unknown);
-
-        // Get contents (text)
-        let contents = dict.get("Contents").and_then(|c| match c {
-            Object::String(s) => Some(crate::text_string::decode_text_string(s)),
-            _ => None,
-        });
 
         // Get rectangle, normalised to lower-left then upper-right.
         //
@@ -1093,132 +780,10 @@ impl PdfDocument {
             _ => None,
         });
 
-        // Get author/title (T field)
-        let author = dict.get("T").and_then(|t| match t {
-            Object::String(s) => Some(crate::text_string::decode_text_string(s)),
-            _ => None,
-        });
-
-        // Get creation date
-        let creation_date = dict.get("CreationDate").and_then(|d| match d {
-            Object::String(s) => Some(crate::text_string::decode_text_string(s)),
-            _ => None,
-        });
-
-        // Get modification date (M entry)
-        let modification_date = dict.get("M").and_then(|d| match d {
-            Object::String(s) => Some(crate::text_string::decode_text_string(s)),
-            _ => None,
-        });
-
-        // Get subject
-        let subject = dict.get("Subj").and_then(|s| match s {
-            Object::String(s) => Some(crate::text_string::decode_text_string(s)),
-            _ => None,
-        });
-
-        // Get annotation flags (F entry)
-        let flags = dict
-            .get("F")
-            .and_then(|f| match f {
-                Object::Integer(n) => Some(AnnotationFlags::new(*n as u32)),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        // Get color (C entry)
-        let color = Self::parse_number_array(dict.get("C"));
-
-        // Get opacity (CA entry)
-        let opacity = dict.get("CA").and_then(|o| match o {
-            Object::Real(f) => Some(*f),
-            Object::Integer(n) => Some(*n as f64),
-            _ => None,
-        });
-
-        // Get border (Border entry)
-        let border = dict.get("Border").and_then(|b| match b {
-            Object::Array(arr) if arr.len() >= 3 => {
-                let mut border_arr = [0.0; 3];
-                for (i, obj) in arr.iter().take(3).enumerate() {
-                    border_arr[i] = match obj {
-                        Object::Integer(n) => *n as f64,
-                        Object::Real(f) => *f,
-                        _ => 0.0,
-                    };
-                }
-                Some(border_arr)
-            },
-            _ => None,
-        });
-
-        // Border style: /BS supersedes /Border (Table 164); a /Border with a
-        // fourth element, a dash array, is dashed.
-        let border_style = dict
-            .get("BS")
-            .map(|bs| self.resolve_obj_ref(bs))
-            .and_then(|bs| crate::extractors::forms::FormExtractor::parse_border_style(&bs))
-            .or_else(|| {
-                let arr = dict.get("Border")?.as_array()?;
-                let num = |o: &Object| match o {
-                    Object::Integer(n) => Some(*n as f32),
-                    Object::Real(f) => Some(*f as f32),
-                    _ => None,
-                };
-                let width = arr.get(2).and_then(num)?;
-                let dash_array: Option<Vec<f32>> = arr
-                    .get(3)
-                    .and_then(|d| d.as_array())
-                    .map(|d| d.iter().filter_map(num).collect());
-                Some(crate::extractors::forms::BorderStyle {
-                    width,
-                    style: if dash_array.is_some() {
-                        crate::extractors::forms::BorderStyleType::Dashed
-                    } else {
-                        crate::extractors::forms::BorderStyleType::Solid
-                    },
-                    dash_array,
-                })
-            });
-
-        // Get interior color (IC entry) for closed shapes
-        let interior_color = Self::parse_number_array(dict.get("IC"));
-
-        // Parse QuadPoints for text-markup annotations **and for links**.
-        //
-        // `/Link` is not a text-markup subtype, so a link's `/QuadPoints` was
-        // never read and the field stayed `None` — the rest of the crate had no
-        // way to know the annotation covers two disjoint quadrilaterals, and
-        // fell back to the single `/Rect` bounding both of them.
-        //
-        // Table 173 (`pdf.md:26700`) defines the entry for links: "An array of
-        // 8 x n numbers specifying the coordinates of n quadrilaterals in
-        // default user space that comprise the region in which the link should
-        // be activated. … **If this entry is not present** or the conforming
-        // reader does not recognize it, the region specified by the **Rect**
-        // entry should be used." The fallback is conditioned on absence, so
-        // ignoring a supplied `/QuadPoints` is not a heuristic choice — it
-        // discards the region the file specified.
-        //
-        // §14.8.4.4.2 (`pdf.md:37958`) says the same from the tagging side: a
-        // link whose span "wraps from the end of one line to the beginning of
-        // another" **"shall use the QuadPoint entry to denote the active areas
-        // on the page."**
-        //
-        // Table 192: a redaction's /QuadPoints, when present, are the
-        // regions to remove, rather than its /Rect.
-        let quad_points = if subtype_enum.is_text_markup()
-            || matches!(subtype_enum, AnnotationSubtype::Link | AnnotationSubtype::Redact)
-        {
-            Self::parse_quad_points(dict.get("QuadPoints"))
-        } else {
-            None
-        };
-
         // Parse link-specific fields if this is a Link annotation
         // Table 173: a link has a destination or an action; Table 188 gives
         // a widget the same /A.
-        let (destination, action) = match subtype_enum {
+        let (_destination, _action) = match subtype_enum {
             AnnotationSubtype::Link => {
                 let dest = dict
                     .get("Dest")
@@ -1232,7 +797,6 @@ impl PdfDocument {
                                 message: format!(
                                 "a link's /Dest is not a usable destination and is dropped: {e}"
                             ),
-                                spec_section: Some("12.3.2"),
                             });
                             None
                         },
@@ -1249,7 +813,7 @@ impl PdfDocument {
             ),
             _ => (None, None),
         };
-        let (uri_is_map, new_window) = dict
+        let (_uri_is_map, _new_window) = dict
             .get("A")
             .filter(|_| subtype_enum == AnnotationSubtype::Link)
             .map_or((false, None), |a| self.action_window_flags(a));
@@ -1257,16 +821,8 @@ impl PdfDocument {
             Some(Object::String(s)) => Some(crate::text_string::decode_text_string(s)),
             _ => None,
         };
-        let name = text("NM");
-        let popup = dict.get("Popup").and_then(|p| p.as_reference());
-        let in_reply_to = dict.get("IRT").and_then(|r| r.as_reference());
-        let reply_type = in_reply_to.map(|_| {
-            dict.get("RT")
-                .and_then(|r| r.as_name())
-                .map_or_else(Default::default, crate::annotation_types::ReplyType::from_pdf_name)
-        });
         // Table 171: /State and /StateModel each default from the other.
-        let (state, state_model) = match (text("State"), text("StateModel")) {
+        let (_state, _state_model) = match (text("State"), text("StateModel")) {
             (Some(state), Some(model)) => (Some(state), Some(model)),
             (Some(state), None) => {
                 let model = if matches!(state.as_str(), "Marked" | "Unmarked") {
@@ -1286,87 +842,16 @@ impl PdfDocument {
             },
             (None, None) => (None, None),
         };
-        let additional_actions = self.additional_actions_of(dict.get("AA"));
-        let subtype_entries =
-            self.subtype_entries(dict.get("Subtype").and_then(|s| s.as_name()), dict);
-        // A link's action names a file (GoToR, GoToE, Launch); a file
-        // attachment's /FS is the file itself (Table 184).
-        let file_specification = if subtype_enum == AnnotationSubtype::FileAttachment {
-            dict.get("FS").and_then(|f| self.file_specification_of(f))
-        } else {
-            dict.get("A")
-                .filter(|_| subtype_enum == AnnotationSubtype::Link)
-                .and_then(|a| self.action_file_specification(a))
-        };
 
         // Parse Widget-specific fields if this is a Widget annotation
-        let (field_type, field_name, field_value, default_value, field_flags, options, _as) =
+        let (_field_type, _field_name, _field_value, _default_value, _field_flags, _options, _as) =
             if subtype_enum == AnnotationSubtype::Widget {
                 self.parse_widget_fields(dict)
             } else {
                 (None, None, None, None, None, None, None)
             };
 
-        // `/AS` belongs to **every** annotation, not just `/Widget`.
-        //
-        // Table 164 (`pdf.md:26084`) lists it among the entries "common to all
-        // annotation dictionaries", and the table's own scope sentence
-        // (`pdf.md:26053`) says so in prose: "Table 164 shows the required and
-        // optional entries that are **common to all annotation dictionaries**."
-        // It is not in Table 188, which holds the widget-specific ones. §12.5.5
-        // (`pdf.md:26333`) confirms the construct is general: "Each entry in the
-        // appearance dictionary may contain either a single appearance stream or
-        // an *appearance subdictionary*."
-        //
-        // Reading it inside `parse_widget_fields` meant a `/Square` or `/Stamp`
-        // whose `/AP /N` is a state subdictionary rendered nothing — and the
-        // renderer's own log line blamed the file ("the annotation has no /AS")
-        // when in fact the parser had refused to read it.
-        let appearance_state = dict
-            .get("AS")
-            .and_then(|a| a.as_name())
-            .map(|s| s.to_string());
-
-        Ok(Annotation {
-            annotation_type,
-            subtype,
-            subtype_enum,
-            contents,
-            rect,
-            author,
-            creation_date,
-            modification_date,
-            subject,
-            destination,
-            action,
-            uri_is_map,
-            new_window,
-            file_specification,
-            name,
-            popup,
-            in_reply_to,
-            reply_type,
-            state,
-            state_model,
-            additional_actions,
-            subtype_entries,
-            border_style,
-            quad_points,
-            color,
-            opacity,
-            flags,
-            border,
-            interior_color,
-            field_type,
-            field_name,
-            field_value,
-            default_value,
-            field_flags,
-            options,
-            appearance_state,
-            markup_3d: markup_3d(dict, &|o| self.resolve_object(o).ok()),
-            raw_dict: Some(raw_dict.clone()),
-        })
+        Ok(Annotation { rect })
     }
 
     /// Parse Widget annotation fields (form fields).
@@ -1471,24 +956,16 @@ impl PdfDocument {
                 // ISO 32000-1:2008 Table 226 (docs/spec/pdf.md:29082). Bit
                 // positions there are 1-BASED: NoToggleToOff is 15, Radio is
                 // **16** (`1 << 15`) and Pushbutton is **17** (`1 << 16`).
-                //
-                // These were read swapped — Radio tested `1 << 16` and
-                // Pushbutton `1 << 15` — so a radio group reported as a push
-                // button and a push button as a radio. The writer had the same
-                // table exact all along in `ButtonFieldFlags`; the reader and
-                // the writer disagreeing about one table was the defect, so the
-                // reader now uses the writer's constants rather than a second
-                // set of literals that can drift again.
-                //
                 // Pushbutton is tested first because Table 226 says Radio "may
                 // be set only if the Pushbutton flag is clear": a field with
                 // both is malformed, and this makes the resolution explicit
                 // instead of a consequence of branch order.
-                use crate::writer::form_fields::ButtonFieldFlags;
-                let ff = ButtonFieldFlags::from_bits_truncate(field_flags.unwrap_or(0));
-                if ff.contains(ButtonFieldFlags::PUSHBUTTON) {
+                const RADIO: u32 = 1 << 15;
+                const PUSHBUTTON: u32 = 1 << 16;
+                let ff = field_flags.unwrap_or(0);
+                if ff & PUSHBUTTON != 0 {
                     Some(WidgetFieldType::Button)
-                } else if ff.contains(ButtonFieldFlags::RADIO) {
+                } else if ff & RADIO != 0 {
                     Some(WidgetFieldType::Radio {
                         selected: appearance_state.clone(),
                     })
@@ -1565,65 +1042,6 @@ impl PdfDocument {
         }
     }
 
-    /// Parse an array of numbers (for color, etc.)
-    fn parse_number_array(obj: Option<&Object>) -> Option<Vec<f64>> {
-        match obj {
-            Some(Object::Array(arr)) if !arr.is_empty() => {
-                let nums: Vec<f64> = arr
-                    .iter()
-                    .filter_map(|o| match o {
-                        Object::Integer(n) => Some(*n as f64),
-                        Object::Real(f) => Some(*f),
-                        _ => None,
-                    })
-                    .collect();
-                if nums.is_empty() {
-                    None
-                } else {
-                    Some(nums)
-                }
-            },
-            _ => None,
-        }
-    }
-
-    /// Parse QuadPoints array into groups of 8 values.
-    ///
-    /// QuadPoints are 8 values per quad: x1,y1, x2,y2, x3,y3, x4,y4
-    fn parse_quad_points(obj: Option<&Object>) -> Option<Vec<[f64; 8]>> {
-        match obj {
-            Some(Object::Array(arr)) if arr.len() >= 8 => {
-                let nums: Vec<f64> = arr
-                    .iter()
-                    .filter_map(|o| match o {
-                        Object::Integer(n) => Some(*n as f64),
-                        Object::Real(f) => Some(*f),
-                        _ => None,
-                    })
-                    .collect();
-
-                // Group into 8-value quads
-                let quads: Vec<[f64; 8]> = nums
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|chunk| {
-                        let mut quad = [0.0; 8];
-                        quad.copy_from_slice(chunk);
-                        quad
-                    })
-                    .collect();
-
-                if quads.is_empty() {
-                    None
-                } else {
-                    Some(quads)
-                }
-            },
-            _ => None,
-        }
-    }
-
     /// Parse a destination object.
     ///
     /// PDF Spec: ISO 32000-1:2008, Section 12.3.2 - Destinations
@@ -1677,7 +1095,6 @@ impl PdfDocument {
                                 message: format!(
                                     "link destination names {r}, which is not a page in this                                      document's page tree; its destination page is unknown"
                                 ),
-                                spec_section: Some("12.3.2.2"),
                             });
                             0
                         },
@@ -1746,227 +1163,11 @@ impl PdfDocument {
         (is_map, new_window)
     }
 
-    /// The file a GoToR, GoToE or Launch action's `/F` names (§7.11).
-    fn action_file_specification(
-        &self,
-        action_obj: &Object,
-    ) -> Option<crate::file_spec::FileSpecification> {
-        let action = self.resolve_for_file_spec(action_obj)?;
-        let dict = action.as_dict()?;
-        let kind = dict.get("S").and_then(|s| s.as_name());
-        if !matches!(kind, Some("GoToR" | "Launch" | "GoToE")) {
-            return None;
-        }
-        self.file_specification_of(dict.get("F")?)
-    }
-
     /// Read a file specification string or dictionary, resolving indirect
     /// entries.
     fn file_specification_of(&self, obj: &Object) -> Option<crate::file_spec::FileSpecification> {
         let obj = self.resolve_for_file_spec(obj)?;
         crate::file_spec::FileSpecification::from_object(&obj, |o| self.resolve_for_file_spec(o))
-    }
-
-    /// The trigger events of an `/AA` additional-actions dictionary
-    /// (Tables 194-197) and their actions, in trigger-name order. A trigger
-    /// whose action cannot be read is left out.
-    pub(crate) fn additional_actions_of(&self, aa: Option<&Object>) -> Vec<(String, LinkAction)> {
-        let Some(aa) = aa.and_then(|a| self.resolve_for_file_spec(a)) else {
-            return Vec::new();
-        };
-        let Some(aa) = aa.as_dict() else {
-            return Vec::new();
-        };
-        let mut actions: Vec<(String, LinkAction)> = aa
-            .iter()
-            .filter_map(|(trigger, action)| {
-                self.parse_action(action)
-                    .ok()
-                    .map(|action| (trigger.clone(), action))
-            })
-            .collect();
-        actions.sort_by(|a, b| a.0.cmp(&b.0));
-        actions
-    }
-
-    /// A page's trigger events (`/AA`, Table 195: `/O` opened, `/C`
-    /// closed) and their actions.
-    pub fn page_additional_actions(&self, page_index: usize) -> Result<Vec<(String, LinkAction)>> {
-        self.require_strings_readable()?;
-        let page = self.page_object(page_index)?;
-        Ok(self.additional_actions_of(page.as_dict().and_then(|d| d.get("AA"))))
-    }
-
-    /// The document's trigger events (the catalog's `/AA`, Table 197:
-    /// `/WC`, `/WS`, `/DS`, `/WP`, `/DP`) and their actions.
-    pub fn document_additional_actions(&self) -> Result<Vec<(String, LinkAction)>> {
-        self.require_strings_readable()?;
-        let catalog = self.catalog()?;
-        Ok(self.additional_actions_of(catalog.as_dict().and_then(|d| d.get("AA"))))
-    }
-
-    /// What the document does when opened (the catalog's `/OpenAction`,
-    /// Table 28): a destination or an action. `None` when it has none.
-    pub fn open_action(&self) -> Result<Option<OpenAction>> {
-        self.require_strings_readable()?;
-        let catalog = self.catalog()?;
-        let Some(open) = catalog
-            .as_dict()
-            .and_then(|d| d.get("OpenAction"))
-            .and_then(|o| self.resolve_for_file_spec(o))
-        else {
-            return Ok(None);
-        };
-        Ok(match open {
-            Object::Dictionary(_) => Some(OpenAction::Action(self.parse_action(&open)?)),
-            other => Some(OpenAction::Destination(self.parse_destination(&other)?)),
-        })
-    }
-
-    /// The entries particular to an annotation's subtype (§12.5.6), with
-    /// their defaults; `None` for a subtype without modelled entries.
-    fn subtype_entries(
-        &self,
-        subtype: Option<&str>,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<SubtypeEntries> {
-        let resolved = |key: &str| {
-            set_key(key);
-            dict.get(key).and_then(|o| self.resolve_for_file_spec(o))
-        };
-        let load = |o: &Object| self.load_one_level(o);
-        let name = |key: &str, default: &str| {
-            resolved(key)
-                .and_then(|o| o.as_name().map(str::to_string))
-                .unwrap_or_else(|| default.to_string())
-        };
-        let text = |key: &str| match resolved(key) {
-            Some(Object::String(s)) => Some(crate::text_string::decode_text_string(&s)),
-            _ => None,
-        };
-        let number = |key: &str| match resolved(key) {
-            Some(Object::Integer(i)) => Some(i as f64),
-            Some(Object::Real(r)) => Some(r),
-            _ => None,
-        };
-        let numbers =
-            |key: &str| Self::parse_number_array(resolved(key).as_ref()).unwrap_or_default();
-        let four = |key: &str| <[f64; 4]>::try_from(numbers(key)).ok();
-        Some(match subtype? {
-            "FreeText" => SubtypeEntries::FreeText {
-                default_appearance: text("DA"),
-                quadding: resolved("Q").and_then(|q| q.as_integer()).unwrap_or(0),
-                rich_text: self.action_script(dict.get("RC"), "RC"),
-                default_style: text("DS"),
-                callout: numbers("CL"),
-                intent: resolved("IT").and_then(|i| i.as_name().map(str::to_string)),
-                border_effect: match resolved("BE") {
-                    Some(Object::Dictionary(be)) => Some(BorderEffect {
-                        style: be
-                            .get("S")
-                            .and_then(|s| s.as_name())
-                            .unwrap_or("S")
-                            .to_string(),
-                        intensity: match be.get("I") {
-                            Some(Object::Integer(i)) => *i as f64,
-                            Some(Object::Real(r)) => *r,
-                            _ => 0.0,
-                        },
-                    }),
-                    _ => None,
-                },
-                rect_differences: four("RD"),
-                line_ending: name("LE", "None"),
-            },
-            "Line" => {
-                let endings: Vec<String> = match resolved("LE") {
-                    Some(Object::Array(a)) => a
-                        .iter()
-                        .map(|e| e.as_name().unwrap_or("None").to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                let ending = |i: usize| {
-                    endings
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| "None".to_string())
-                };
-                let offset = numbers("CO");
-                SubtypeEntries::Line {
-                    points: four("L"),
-                    line_endings: [ending(0), ending(1)],
-                    leader_length: number("LL").unwrap_or(0.0),
-                    leader_extension: number("LLE").unwrap_or(0.0),
-                    leader_offset: number("LLO").unwrap_or(0.0),
-                    caption: matches!(resolved("Cap"), Some(Object::Boolean(true))),
-                    caption_position: name("CP", "Inline"),
-                    caption_offset: match offset.as_slice() {
-                        [h, v] => [*h, *v],
-                        _ => [0.0, 0.0],
-                    },
-                    intent: resolved("IT").and_then(|i| i.as_name().map(str::to_string)),
-                    measure: dict.get("Measure").and_then(|m| m.as_reference()),
-                }
-            },
-            "Link" => SubtypeEntries::Link {
-                highlight: name("H", "I"),
-                previous_uri_action: dict
-                    .get("PA")
-                    .and_then(|a| self.parse_action_reporting(a, "a link's /PA")),
-            },
-            "Text" => SubtypeEntries::Text {
-                icon: name("Name", "Note"),
-            },
-            "FileAttachment" => SubtypeEntries::FileAttachment {
-                icon: name("Name", "PushPin"),
-            },
-            "Sound" => SubtypeEntries::Sound {
-                sound: dict.get("Sound").and_then(|s| s.as_reference()),
-                params: resolved("Sound").and_then(|s| {
-                    s.as_dict()
-                        .map(|d| crate::multimedia::sound_params(d, &load))
-                }),
-                icon: name("Name", "Speaker"),
-            },
-            "Movie" => {
-                let movie = resolved("Movie");
-                let activation = resolved("A");
-                SubtypeEntries::Movie {
-                    title: text("T"),
-                    movie_info: movie
-                        .as_ref()
-                        .and_then(|m| m.as_dict())
-                        .map(|d| Box::new(crate::multimedia::movie_info(d, &load))),
-                    activation_info: crate::multimedia::movie_activation(activation.clone(), &load)
-                        .map(Box::new),
-                    movie,
-                    activation,
-                }
-            },
-            "Screen" => SubtypeEntries::Screen {
-                title: text("T"),
-                action: dict
-                    .get("A")
-                    .and_then(|a| self.parse_action_reporting(a, "an annotation's /A")),
-                appearance_characteristics: resolved("MK"),
-            },
-            "Redact" => SubtypeEntries::Redact {
-                overlay: dict.get("RO").and_then(|o| o.as_reference()),
-                overlay_text: text("OverlayText"),
-                repeat: matches!(resolved("Repeat"), Some(Object::Boolean(true))),
-                default_appearance: text("DA"),
-                quadding: resolved("Q").and_then(|q| q.as_integer()).unwrap_or(0),
-            },
-            "3D" => SubtypeEntries::ThreeD {
-                artwork: dict.get("3DD").and_then(|d| d.as_reference()),
-                view: resolved("3DV"),
-                activation: resolved("3DA"),
-                interactive: !matches!(resolved("3DI"), Some(Object::Boolean(false))),
-                view_box: four("3DB"),
-            },
-            _ => return None,
-        })
     }
 
     /// An action's `/F` file specification, as text (§7.11).
@@ -2034,7 +1235,6 @@ impl PdfDocument {
                     category: crate::extractors::warnings::WarningCategory::SpecViolation,
                     page: None,
                     message: format!("{context} is not a usable action and is dropped: {e}"),
-                    spec_section: Some("12.6.2"),
                 });
                 None
             },
@@ -2193,7 +1393,6 @@ impl PdfDocument {
                         category: crate::extractors::warnings::WarningCategory::SpecViolation,
                         page: None,
                         message: format!("a rendition tree was read only in part: {why}"),
-                        spec_section: Some("13.2.3"),
                     });
                 }
                 Ok(LinkAction::Rendition {
@@ -2236,7 +1435,6 @@ impl PdfDocument {
                         message: "a movie action must name its movie annotation by exactly one \
                                   of /Annotation and /T"
                             .to_string(),
-                        spec_section: Some("12.6.4.9"),
                     });
                 }
                 Ok(LinkAction::Movie {
@@ -2485,39 +1683,6 @@ fn deep_size(object: &Object) -> usize {
         }
     }
     size
-}
-
-/// A /DA string's font size (`Tf`) and its colour operator (`g`, `rg` or
-/// `k`), black when it names none.
-pub(crate) fn parse_da(da: &str) -> (f32, String) {
-    let tokens: Vec<&str> = da.split_whitespace().collect();
-    let mut size = 0.0;
-    let mut colour = "0 g".to_string();
-    for (i, t) in tokens.iter().enumerate() {
-        let operands =
-            |n: usize| -> Option<Vec<&str>> { (i >= n).then(|| tokens[i - n..i].to_vec()) };
-        match *t {
-            "Tf" => {
-                if let Some(v) = operands(1).and_then(|o| o[0].parse::<f32>().ok()) {
-                    size = v;
-                }
-            },
-            "g" | "rg" | "k" => {
-                let n = match *t {
-                    "g" => 1,
-                    "rg" => 3,
-                    _ => 4,
-                };
-                if let Some(o) = operands(n)
-                    .filter(|o| o.iter().all(|v| v.parse::<f32>().is_ok_and(f32::is_finite)))
-                {
-                    colour = format!("{} {}", o.join(" "), t);
-                }
-            },
-            _ => {},
-        }
-    }
-    (size, colour)
 }
 
 #[cfg(test)]

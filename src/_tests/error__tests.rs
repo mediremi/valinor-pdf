@@ -58,16 +58,3 @@ fn test_encrypted_pdf_error() {
     assert!(msg.contains("encrypted"));
     assert!(msg.contains("password"));
 }
-
-#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
-#[test]
-fn test_each_error_kind_has_its_c_abi_code() {
-    assert_eq!(Error::Io(std::io::Error::other("x")).c_abi_code(), 2);
-    assert_eq!(Error::InvalidPdf("x".into()).c_abi_code(), 3);
-    assert_eq!(Error::UnexpectedEof.c_abi_code(), 3);
-    assert_eq!(Error::LayoutAnalysis("x".into()).c_abi_code(), 4);
-    assert_eq!(Error::InvalidOperation("x".into()).c_abi_code(), 1);
-    assert_eq!(Error::EncryptedPdf.c_abi_code(), 1);
-    assert_eq!(Error::Unsupported("x".into()).c_abi_code(), 8);
-    assert_eq!(Error::Encode("x".into()).c_abi_code(), 5);
-}

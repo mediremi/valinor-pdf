@@ -23,8 +23,4 @@ impl super::StreamDecoder for JpxDecoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
         Ok(input.to_vec())
     }
-
-    fn name(&self) -> &str {
-        "JPXDecode"
-    }
 }

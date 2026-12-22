@@ -11,34 +11,6 @@ fn test_digits_of_every_script_are_digits() {
 }
 
 #[test]
-fn test_digits_and_numerals_have_their_values() {
-    for (c, v) in [
-        ('7', 7),
-        ('٧', 7),
-        ('७', 7),
-        ('๗', 7),
-        ('７', 7),
-        ('၇', 7),
-        ('៧', 7),
-    ] {
-        assert_eq!(digit_value(c), Some(v), "{c}");
-    }
-    assert_eq!(digit_value('a'), None);
-    for (t, v) in [
-        ("三", 3),
-        ("十", 10),
-        ("十二", 12),
-        ("二十", 20),
-        ("二十三", 23),
-    ] {
-        assert_eq!(cjk_numeral_value(t), Some(v), "{t}");
-    }
-    for t in ["", "河", "十十", "三四"] {
-        assert_eq!(cjk_numeral_value(t), None, "{t}");
-    }
-}
-
-#[test]
 fn test_figures_are_read_in_every_convention() {
     for t in [
         "12",

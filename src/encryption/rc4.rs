@@ -113,7 +113,7 @@ pub fn rc4_crypt(key: &[u8], data: &[u8]) -> crate::Result<Vec<u8>> {
         })
 }
 
-#[cfg(all(test, legacy_crypto))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

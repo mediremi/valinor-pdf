@@ -3,33 +3,12 @@
 //! This module defines structures for representing text elements in a PDF document
 //! with their geometric and styling information.
 
-use crate::geometry::{Point, Rect};
+use crate::geometry::Rect;
+pub use crate::model::text::{Color, FontCaps, FontWeight, TextChar, TextSpan};
 use std::collections::HashMap;
 
-// The text model lives below every layer (`crate::model`); these are its
-// public paths here as before.
-pub(crate) use crate::model::text::{is_zero_f32, DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
-pub use crate::model::text::{Color, FontCaps, FontWeight, TextChar, TextSpan};
-
-/// Complete text extraction result for a single page.
-///
-/// Single-call API that provides spans, per-character data, and page dimensions.
-/// The `chars` field is derived from spans via `TextSpan::to_chars()`, using
-/// font-metric widths when available for accurate per-glyph bounding boxes.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct PageText {
-    /// Text spans in reading order.
-    pub spans: Vec<TextSpan>,
-    /// Per-character data derived from spans (uses font metric widths when available).
-    pub chars: Vec<TextChar>,
-    /// Page width in PDF points.
-    pub page_width: f32,
-    /// Page height in PDF points.
-    pub page_height: f32,
-}
-
 /// A text block (word, line, or paragraph).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone)]
 pub struct TextBlock {
     /// Characters in this block
     pub chars: Vec<TextChar>,
@@ -55,7 +34,6 @@ pub struct TextBlock {
     /// set it explicitly from that span's `sequence`.
     pub sequence: usize,
     /// [`TextSpan::bdc_seq`] of the originating span. 0 when unknown.
-    #[serde(default)]
     pub bdc_seq: u32,
     /// Rotation of the block's glyph run in degrees, snapped to a quadrant
     /// (`0` / `90` / `180` / `-90`), from the composed text-rendering
@@ -64,7 +42,6 @@ pub struct TextBlock {
     /// portrait page. Lets consumers transform coordinates into the
     /// reading frame instead of guessing from bbox aspect.
     /// Derived in `from_chars` from the constituent chars.
-    #[serde(skip_serializing_if = "is_zero_f32", default)]
     pub rotation_degrees: f32,
     /// Page rotation (`/Rotate`) already folded into [`Self::bbox`], in degrees
     /// clockwise — `0` unless span postprocessing mapped this block into a
@@ -85,13 +62,7 @@ pub struct TextBlock {
     /// that cannot be dropped is worth the break in a pre-1.0 line — an
     /// `Option` or a defaulted field would let the same bug back in, since the
     /// bug *is* the missing half.
-    #[serde(skip_serializing_if = "is_zero_i32", default)]
     pub page_rotation_applied: i32,
-}
-
-/// `serde` skip predicate for a rotation that is not applied.
-fn is_zero_i32(v: &i32) -> bool {
-    *v == 0
 }
 
 impl TextBlock {
@@ -209,62 +180,10 @@ impl TextBlock {
         self.text.push_str(&other.text);
         self.chars.extend(other.chars);
     }
-
-    /// Get the center point of the text block.
-    pub fn center(&self) -> Point {
-        self.bbox.center()
-    }
-
-    /// Check if this block is horizontally aligned with another block.
-    pub fn is_horizontally_aligned(&self, other: &TextBlock, tolerance: f32) -> bool {
-        (self.bbox.y - other.bbox.y).abs() < tolerance
-    }
-
-    /// Check if this block is vertically aligned with another block.
-    pub fn is_vertically_aligned(&self, other: &TextBlock, tolerance: f32) -> bool {
-        (self.bbox.x - other.bbox.x).abs() < tolerance
-    }
 }
 
 /// A word is a semantic unit of text (alias for TextBlock).
 pub type Word = TextBlock;
-
-/// A line of text containing multiple words.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct TextLine {
-    /// Words in this line
-    pub words: Vec<Word>,
-    /// Bounding box of the entire line
-    pub bbox: Rect,
-    /// Complete text content of the line (words joined by spaces)
-    pub text: String,
-}
-
-impl TextLine {
-    /// Create a new TextLine from a list of words.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the `words` vector is empty.
-    pub fn new(words: Vec<Word>) -> Self {
-        assert!(!words.is_empty(), "Cannot create TextLine from empty words");
-
-        // Compute bounding box as union of all word bboxes
-        let bbox = words
-            .iter()
-            .map(|w| w.bbox)
-            .fold(words[0].bbox, |acc, r| acc.union(&r));
-
-        // Join word text with spaces
-        let text = words
-            .iter()
-            .map(|w| w.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        Self { words, bbox, text }
-    }
-}
 
 #[cfg(test)]
 #[path = "_tests/text_block__tests.rs"]

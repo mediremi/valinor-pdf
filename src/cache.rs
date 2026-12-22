@@ -216,12 +216,6 @@ impl SharedByteBudget {
         self.max.load(Ordering::Relaxed)
     }
 
-    /// Set the budget, so a test can exercise it with a small document.
-    #[cfg(test)]
-    pub(crate) fn set_max(&self, max: usize) {
-        self.max.store(max, Ordering::Relaxed);
-    }
-
     /// Whether the caches hold more than the budget.
     pub(crate) fn exceeded(&self) -> bool {
         self.used() > self.max()
@@ -394,11 +388,6 @@ impl<K: Eq + std::hash::Hash + Copy, V> BoundedEntryCache<K, V> {
             shared.charge(added);
             shared.release(removed);
         }
-    }
-
-    /// Bytes retained by the values, as the sizer estimates them.
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
     }
 
     /// Mark `key` used now: queue it at the newest generation.

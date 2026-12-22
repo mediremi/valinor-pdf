@@ -148,26 +148,6 @@ pub(crate) fn digit_value(c: char) -> Option<u32> {
         .map(|&zero| cp - zero)
 }
 
-/// The value of a figure written in CJK numerals up to ninety-nine (`三`,
-/// `十`, `十二`, `二十`, `二十三`), as a list numbers its items.
-pub(crate) fn cjk_numeral_value(t: &str) -> Option<u32> {
-    let unit = |c: char| {
-        "〇一二三四五六七八九"
-            .chars()
-            .position(|d| d == c)
-            .map(|v| v as u32)
-    };
-    let chars: Vec<char> = t.chars().collect();
-    match chars.as_slice() {
-        [c] if *c == '十' => Some(10),
-        [c] => unit(*c),
-        ['十', c] => unit(*c).map(|v| 10 + v),
-        [c, '十'] => unit(*c).map(|v| v * 10),
-        [a, '十', b] => Some(unit(*a)? * 10 + unit(*b)?),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 #[path = "_tests/numerals__tests.rs"]
 mod tests;

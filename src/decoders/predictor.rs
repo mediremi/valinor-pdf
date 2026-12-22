@@ -13,23 +13,6 @@
 )]
 use crate::error::{Error, Result};
 
-/// PNG predictor algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PngPredictor {
-    /// No prediction (predictor 10)
-    None = 10,
-    /// Sub: each byte is the difference from the byte to its left (predictor 11)
-    Sub = 11,
-    /// Up: each byte is the difference from the byte above (predictor 12)
-    Up = 12,
-    /// Average: each byte is the difference from the average of left and above (predictor 13)
-    Average = 13,
-    /// Paeth: uses a complex predictor function (predictor 14)
-    Paeth = 14,
-    /// Optimum: PNG allows different predictor per row (predictor 15)
-    Optimum = 15,
-}
-
 /// Decode parameters for stream decoders.
 #[derive(Debug, Clone)]
 pub struct DecodeParams {
@@ -55,24 +38,6 @@ impl Default for DecodeParams {
 }
 
 impl DecodeParams {
-    /// Calculate the number of bytes per row.
-    pub fn bytes_per_row(&self) -> usize {
-        // Each row has: 1 byte for predictor tag + (columns * colors * bits_per_component) / 8
-        // For PNG predictors (10-15), we need to add 1 for the predictor byte
-        let pixel_bytes = (self.columns * self.colors * self.bits_per_component).div_ceil(8);
-
-        if self.predictor >= 10 {
-            pixel_bytes + 1 // PNG: add predictor tag byte
-        } else {
-            pixel_bytes
-        }
-    }
-
-    /// Calculate the number of bytes of actual pixel data per row (without predictor tag).
-    pub fn pixel_bytes_per_row(&self) -> usize {
-        (self.columns * self.colors * self.bits_per_component).div_ceil(8)
-    }
-
     /// The bytes of sample data in one row, checked: `/Columns`, `/Colors` and
     /// `/BitsPerComponent` are integers from the file, and their product sizes
     /// the rows the predictor allocates. A product that overflows, or a row
@@ -136,18 +101,6 @@ impl Default for CcittParams {
             end_of_block: true, // PDF default: RTC code present
             damaged_rows_before_error: 0,
         }
-    }
-}
-
-impl CcittParams {
-    /// Check if this is Group 4 encoding (`K < 0`).
-    pub fn is_group_4(&self) -> bool {
-        self.k < 0
-    }
-
-    /// Check if this is Group 3 encoding
-    pub fn is_group_3(&self) -> bool {
-        self.k >= 0
     }
 }
 
@@ -375,7 +328,6 @@ fn decode_png_predictor(data: &[u8], params: &DecodeParams) -> Result<Vec<u8>> {
                             category: crate::extractors::warnings::WarningCategory::SpecViolation,
                             page: None,
                             message,
-                            spec_section: Some("7.4.4.4"),
                         },
                     );
                 }

@@ -50,18 +50,6 @@ fn test_jbig2_on_a_stream_that_is_not_an_image_is_refused() {
     assert!(matches!(s.decode_stream_data(), Err(Error::UnsupportedFilter(_))));
 }
 
-/// Table 11: `/DamagedRowsBeforeError` is read, defaulting to 0.
-#[test]
-fn test_ccitt_damaged_rows_before_error_is_read() {
-    let mut dict = HashMap::new();
-    dict.insert("EndOfLine".to_string(), Object::Boolean(true));
-    dict.insert("DamagedRowsBeforeError".to_string(), Object::Integer(3));
-    let params = extract_ccitt_params(Some(&Object::Dictionary(dict))).unwrap();
-    assert_eq!(params.damaged_rows_before_error, 3);
-    let params = extract_ccitt_params(Some(&Object::Dictionary(HashMap::new()))).unwrap();
-    assert_eq!(params.damaged_rows_before_error, 0);
-}
-
 /// Table 5: a stream whose dictionary has /F keeps its data in an
 /// external file, and "the bytes between stream and endstream shall be
 /// ignored". Those bytes were decoded as if they were the stream.
@@ -80,14 +68,6 @@ fn test_an_external_file_stream_is_not_decoded_from_its_in_file_bytes() {
         },
         other => panic!("expected Unsupported, got {other:?}"),
     }
-}
-
-#[test]
-fn test_object_integer() {
-    let obj = Object::Integer(42);
-    assert_eq!(obj.as_integer(), Some(42));
-    assert!(obj.as_name().is_none());
-    assert!(!obj.is_null());
 }
 
 #[test]
@@ -114,13 +94,6 @@ fn test_object_real() {
 fn test_object_string() {
     let obj = Object::String(b"Hello".to_vec());
     assert_eq!(obj.as_string(), Some(&b"Hello"[..]));
-}
-
-#[test]
-fn test_object_null() {
-    let obj = Object::Null;
-    assert!(obj.is_null());
-    assert!(obj.as_integer().is_none());
 }
 
 #[test]
@@ -366,22 +339,6 @@ fn test_single_decode_parms_dictionary_with_several_filters() {
     assert_eq!(chain[1].1.as_ref().map(|p| p.predictor), Some(12));
 }
 
-#[test]
-fn test_decode_parms_for_filter_finds_its_position() {
-    let mut ccitt = HashMap::new();
-    ccitt.insert("K".to_string(), Object::Integer(-1));
-    let dict = stream_dict(
-        Object::Array(vec![name("ASCII85Decode"), name("CCITTFaxDecode")]),
-        Some(Object::Array(vec![
-            Object::Dictionary(HashMap::new()),
-            Object::Dictionary(ccitt),
-        ])),
-    );
-    let p = decode_parms_for_filter(&dict, &["CCITTFaxDecode", "CCF"]).unwrap();
-    assert_eq!(p.get("K"), Some(&Object::Integer(-1)));
-    assert!(decode_parms_for_filter(&dict, &["JBIG2Decode"]).is_none());
-}
-
 // ---- Tests for type_name ----
 
 #[test]
@@ -484,17 +441,6 @@ fn test_as_string_returns_none_for_non_string() {
     assert!(Object::Name("X".to_string()).as_string().is_none());
 }
 
-#[test]
-fn test_is_null_returns_false_for_non_null() {
-    assert!(!Object::Integer(0).is_null());
-    assert!(!Object::Boolean(false).is_null());
-    assert!(!Object::Real(0.0).is_null());
-    assert!(!Object::String(vec![]).is_null());
-    assert!(!Object::Name("".to_string()).is_null());
-    assert!(!Object::Array(vec![]).is_null());
-    assert!(!Object::Dictionary(HashMap::new()).is_null());
-}
-
 // ---- Tests for ObjectRef ----
 
 #[test]
@@ -570,127 +516,7 @@ fn test_decode_parms_entries_that_are_not_dictionaries_are_no_parameters() {
 
 // ---- Tests for extract_ccitt_params ----
 
-#[test]
-fn test_extract_ccitt_params_none() {
-    // Table 11: no /DecodeParms is every default.
-    let result = extract_ccitt_params(None).unwrap();
-    assert_eq!((result.k, result.columns), (0, 1728));
-}
-
-#[test]
-fn test_extract_ccitt_params_defaults() {
-    let dict = Object::Dictionary(HashMap::new());
-    let result = extract_ccitt_params(Some(&dict)).unwrap();
-    assert_eq!(result.k, 0); // ISO 32000-1 Table 11 default: Group 3, 1-D
-    assert_eq!(result.columns, 1728);
-    assert!(result.rows.is_none());
-    assert!(!result.black_is_1);
-    assert!(!result.end_of_line);
-    assert!(!result.encoded_byte_align);
-    assert!(result.end_of_block);
-}
-
-#[test]
-fn test_extract_ccitt_params_custom_values() {
-    let mut d = HashMap::new();
-    d.insert("K".to_string(), Object::Integer(0));
-    d.insert("Columns".to_string(), Object::Integer(1728));
-    d.insert("Rows".to_string(), Object::Integer(2376));
-    d.insert("BlackIs1".to_string(), Object::Boolean(true));
-    d.insert("EndOfLine".to_string(), Object::Boolean(true));
-    d.insert("EncodedByteAlign".to_string(), Object::Boolean(true));
-    d.insert("EndOfBlock".to_string(), Object::Boolean(false));
-    let dict = Object::Dictionary(d);
-    let result = extract_ccitt_params(Some(&dict)).unwrap();
-    assert_eq!(result.k, 0);
-    assert_eq!(result.columns, 1728);
-    assert_eq!(result.rows, Some(2376));
-    assert!(result.black_is_1);
-    assert!(result.end_of_line);
-    assert!(result.encoded_byte_align);
-    assert!(!result.end_of_block);
-}
-
-/// Table 11: `/Rows 0` means the height is not predetermined, as an
-/// absent `/Rows` does; it is not an error.
-#[test]
-fn test_ccitt_rows_zero_is_not_predetermined() {
-    let d = HashMap::from([
-        ("K".to_string(), Object::Integer(-1)),
-        ("Columns".to_string(), Object::Integer(8)),
-        ("Rows".to_string(), Object::Integer(0)),
-    ]);
-    assert!(validate_ccitt_dimension(Some(&d), "Rows", 1, "image").is_ok());
-    let result = extract_ccitt_params(Some(&Object::Dictionary(d))).unwrap();
-    assert_eq!(result.rows, None);
-}
-
-#[test]
-fn test_extract_ccitt_params_invalid_type() {
-    // A /DecodeParms that is not a dictionary gives no parameters, so
-    // each takes its Table 11 default.
-    let obj = Object::Integer(42);
-    let result = extract_ccitt_params(Some(&obj)).unwrap();
-    assert_eq!((result.k, result.columns), (0, 1728));
-}
-
-#[test]
-fn test_extract_ccitt_params_from_array() {
-    let mut d = HashMap::new();
-    d.insert("K".to_string(), Object::Integer(-1));
-    d.insert("Columns".to_string(), Object::Integer(612));
-    let dict = Object::Dictionary(d);
-    let arr = Object::Array(vec![dict]);
-    let result = extract_ccitt_params(Some(&arr)).unwrap();
-    assert_eq!(result.k, -1);
-    assert_eq!(result.columns, 612);
-}
-
 // ---- Tests for extract_ccitt_params_with_width ----
-
-#[test]
-fn test_extract_ccitt_params_with_width_override() {
-    // Width override should be used when Columns is absent
-    let dict = Object::Dictionary(HashMap::new());
-    let result = extract_ccitt_params_with_width(Some(&dict), Some(2550)).unwrap();
-    assert_eq!(result.columns, 2550);
-}
-
-#[test]
-fn test_extract_ccitt_params_with_width_columns_takes_precedence() {
-    // Columns in dictionary should take precedence over image_width
-    let mut d = HashMap::new();
-    d.insert("Columns".to_string(), Object::Integer(1000));
-    let dict = Object::Dictionary(d);
-    let result = extract_ccitt_params_with_width(Some(&dict), Some(2550)).unwrap();
-    assert_eq!(result.columns, 1000);
-}
-
-/// Table 11: no /DecodeParms means every default, with the image's
-/// width as /Columns.
-#[test]
-fn test_extract_ccitt_params_with_width_none_params() {
-    let result = extract_ccitt_params_with_width(None, Some(200)).unwrap();
-    assert_eq!(result.k, 0);
-    assert_eq!(result.columns, 200);
-    assert_eq!(result.rows, None);
-    assert!(!result.black_is_1 && !result.end_of_line && !result.encoded_byte_align);
-    assert!(result.end_of_block);
-}
-
-/// Table 11: /Columns defaults to 1728 when nothing else gives it.
-#[test]
-fn test_extract_ccitt_params_with_width_no_override_no_columns() {
-    let dict = Object::Dictionary(HashMap::new());
-    let result = extract_ccitt_params_with_width(Some(&dict), None).unwrap();
-    assert_eq!(result.columns, 1728);
-    assert_eq!(
-        extract_ccitt_params_with_width(Some(&Object::Null), None)
-            .unwrap()
-            .columns,
-        1728
-    );
-}
 
 // ---- Tests for decode_stream_data_with_decryption ----
 
@@ -846,91 +672,3 @@ fn test_as_dict_on_stream_returns_stream_dict() {
 }
 
 // ---- Tests for encode_pdf_text_string / Object::text_string ----
-
-#[test]
-fn test_encode_pdf_text_string_ascii_unchanged() {
-    let bytes = encode_pdf_text_string("Hello, world!");
-    assert_eq!(bytes, b"Hello, world!");
-}
-
-#[test]
-fn test_encode_pdf_text_string_latin1_direct_byte() {
-    // é = U+00E9 → byte 0xE9 in PDFDocEncoding (same as Latin-1)
-    let bytes = encode_pdf_text_string("é");
-    assert_eq!(bytes, vec![0xE9_u8]);
-}
-
-#[test]
-fn test_encode_pdf_text_string_portuguese_accents() {
-    // "Lógico" from an earlier report
-    let bytes = encode_pdf_text_string("Lógico");
-    // L=0x4C  ó=0xF3  g=0x67  i=0x69  c=0x63  o=0x6F
-    assert_eq!(bytes, vec![0x4C, 0xF3, 0x67, 0x69, 0x63, 0x6F]);
-}
-
-#[test]
-fn test_encode_pdf_text_string_all_latin1_supplement() {
-    // Every character U+00A1–U+00FF but U+00AD has the same code in
-    // PDFDocEncoding (Annex D.2) and is written as that one byte.
-    for cp in (0xA1_u8..=0xFF).filter(|&cp| cp != 0xAD) {
-        let ch = char::from(cp);
-        let s: String = ch.into();
-        let bytes = encode_pdf_text_string(&s);
-        assert_eq!(bytes, vec![cp], "failed for U+{:04X}", cp);
-    }
-}
-
-#[test]
-fn test_encode_pdf_text_string_cjk_uses_utf16be_with_bom() {
-    // 中 = U+4E2D
-    let bytes = encode_pdf_text_string("中");
-    // BOM 0xFE 0xFF, then U+4E2D as big-endian: 0x4E 0x2D
-    assert_eq!(bytes, vec![0xFE, 0xFF, 0x4E, 0x2D]);
-}
-
-#[test]
-fn test_encode_pdf_text_string_mixed_triggers_utf16be() {
-    // If any char is above U+00FF the whole string goes UTF-16BE
-    let bytes = encode_pdf_text_string("aé中");
-    assert_eq!(&bytes[..2], &[0xFE, 0xFF], "must start with BOM");
-    // a=0x0061, é=0x00E9, 中=0x4E2D
-    let expected = vec![0xFE, 0xFF, 0x00, 0x61, 0x00, 0xE9, 0x4E, 0x2D];
-    assert_eq!(bytes, expected);
-}
-
-#[test]
-fn test_encode_pdf_text_string_supplementary_plane_surrogate_pair() {
-    // 𝄞 (MUSICAL SYMBOL G CLEF) = U+1D11E, encoded in UTF-16 as surrogate pair
-    let bytes = encode_pdf_text_string("𝄞");
-    assert_eq!(&bytes[..2], &[0xFE, 0xFF], "must start with BOM");
-    // UTF-16BE surrogate pair for U+1D11E: 0xD834 0xDD1E
-    assert_eq!(bytes, vec![0xFE, 0xFF, 0xD8, 0x34, 0xDD, 0x1E]);
-}
-
-#[test]
-fn test_object_text_string_accepts_str() {
-    match Object::text_string("hello") {
-        Object::String(b) => assert_eq!(b, b"hello"),
-        _ => panic!("expected String"),
-    }
-}
-
-#[test]
-fn test_object_text_string_accepts_owned_string() {
-    let s = String::from("Ångström");
-    match Object::text_string(s) {
-        Object::String(b) => {
-            // Å=0xC5  n=0x6E  g=0x67  s=0x73  t=0x74  r=0x72  ö=0xF6  m=0x6D
-            assert_eq!(b, vec![0xC5, 0x6E, 0x67, 0x73, 0x74, 0x72, 0xF6, 0x6D]);
-        },
-        _ => panic!("expected String"),
-    }
-}
-
-#[test]
-fn test_object_text_string_empty() {
-    match Object::text_string("") {
-        Object::String(b) => assert!(b.is_empty()),
-        _ => panic!("expected String"),
-    }
-}

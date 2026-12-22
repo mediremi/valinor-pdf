@@ -453,25 +453,6 @@ static CMAP_CACHE: std::sync::LazyLock<Mutex<CMapCache>> = std::sync::LazyLock::
     ))
 });
 
-/// Clear the global CMap cache.
-///
-/// Call this to reclaim memory in long-lived processes (MCP servers,
-/// Python REPLs, Node.js services) that process many different PDFs.
-pub fn clear_cmap_cache() {
-    CMAP_CACHE.lock_or_recover().clear();
-}
-
-/// Returns the current number of entries in the global CMap cache.
-pub fn cmap_cache_size() -> usize {
-    CMAP_CACHE.lock_or_recover().len()
-}
-
-/// The bytes the global CMap cache retains, as `CMap::retained_bytes`
-/// estimates them, and its 64 MiB budget.
-pub fn cmap_cache_byte_stats() -> (usize, usize) {
-    (CMAP_CACHE.lock_or_recover().bytes(), MAX_CMAP_CACHE_BYTES)
-}
-
 /// Lazy-loaded ToUnicode CMap wrapper.
 ///
 /// Defers parsing of ToUnicode CMap streams until first character lookup,
@@ -547,23 +528,6 @@ impl LazyCMap {
             cache_key,
             parsed: Arc::new(Mutex::new(None)),
         }
-    }
-
-    /// Get a reference to the parsed CMap.
-    ///
-    /// On first call, checks global cache, then parses if needed.
-    /// On subsequent calls, returns the cached `Arc<CMap>`.
-    ///
-    /// # Caching Strategy
-    /// 1. Check local `parsed` cache (fastest, no lock contention)
-    /// 2. Check global `CMAP_CACHE` (fast, shared across fonts)
-    /// 3. Parse and populate both caches on miss
-    ///
-    /// # Returns
-    /// `Some(Arc<CMap>)` if parsing succeeded, `None` if parsing failed or stream was empty
-    /// Get the raw CMap stream bytes.
-    pub fn raw_data(&self) -> &[u8] {
-        &self.raw_stream
     }
 
     /// Return the character code width (1 or 2) declared by `begincodespacerange`.
@@ -788,7 +752,7 @@ fn decode_utf16_hex(hex: &str) -> Option<String> {
 /// # Examples
 ///
 /// ```
-/// use pdf_oxide::fonts::cmap::parse_tounicode_cmap;
+/// use crate::fonts::cmap::parse_tounicode_cmap;
 ///
 /// let cmap_data = b"beginbfchar\n<0041> <0041>\nendbfchar";
 /// let cmap = parse_tounicode_cmap(cmap_data).unwrap();
@@ -960,7 +924,6 @@ pub(crate) fn notdef_cut_warning(base_font: &str) -> crate::extractors::warnings
             "font '{base_font}': its embedded CMap has more than {MAX_NOTDEF_ENTRIES} notdef \
              mappings; the first {MAX_NOTDEF_ENTRIES} are read"
         ),
-        spec_section: Some("9.7.6.3"),
     }
 }
 
@@ -975,7 +938,6 @@ pub(crate) fn tounicode_cut_warning(base_font: &str) -> crate::extractors::warni
              more than {MAX_RANGE_CODES}, or more than {MAX_TOUNICODE_CODES} in all); the rest \
              are left unmapped"
         ),
-        spec_section: Some("9.10.3"),
     }
 }
 
@@ -1562,20 +1524,6 @@ impl CidCMap {
         lens.len() > 1
     }
 
-    /// How many bytes the code at the start of `bytes` takes, by §9.7.6.2:
-    /// the codespace range whose bytes all contain the corresponding bytes of
-    /// the string is the code's. An invalid code — no range matches fully —
-    /// is sized by §9.7.6.3's best partial match: where no range's first byte
-    /// matches, the range with the shortest codes; otherwise the range
-    /// matching the most leading bytes, the shortest such on a tie. Never
-    /// more bytes than remain; one byte when there is no codespace.
-    pub fn code_len_at(&self, bytes: &[u8]) -> usize {
-        if bytes.is_empty() {
-            return 0;
-        }
-        self.code_len_wanted(bytes).min(bytes.len()).max(1)
-    }
-
     /// [`Self::code_len_at`] before it is cut to the bytes that remain: the
     /// length of the codes in the chosen codespace range (§9.7.6.2), which
     /// exceeds `bytes.len()` when the string ends part-way through a code.
@@ -1641,13 +1589,6 @@ impl CidCMap {
         map
     }
 
-    /// Whether this is a predefined CMap (Table 118), or a CMap over one,
-    /// so that a code no entry maps is CID 0 rather than left to the
-    /// caller's convention.
-    pub fn is_predefined(&self) -> bool {
-        self.predefined_name().is_some()
-    }
-
     /// The Table 118 CMap this CMap is, or reads its unmapped codes through.
     pub(crate) fn predefined_name(&self) -> Option<&'static str> {
         self.predefined
@@ -1700,13 +1641,6 @@ impl CidCMap {
         let idx = self.ranges.partition_point(|&(lo, _, _)| lo <= code);
         let &(lo, hi, cid) = self.ranges[..idx].last()?;
         (code <= hi).then(|| cid.saturating_add((code - lo).min(u32::from(u16::MAX)) as u16))
-    }
-
-    /// This CMap over the base it names with `/UseCMap`: its own entries
-    /// win, every other code is the base's, and a CMap that declares no
-    /// codespace of its own takes the base's.
-    pub fn with_base(self, base: CidCMap) -> Self {
-        self.with_shared_base(std::sync::Arc::new(base))
     }
 
     /// [`Self::with_base`] over a base shared with other CMaps, such as a
@@ -2485,13 +2419,6 @@ fn claim_unclaimed(
     }
     claimed.insert(merged_lo, merged_hi);
     pieces
-}
-
-/// Parse a CID to Unicode mapping (simplified version for CID fonts).
-///
-/// This is a wrapper around `parse_tounicode_cmap` for consistency.
-pub fn parse_cid_to_unicode(data: &[u8]) -> Result<CMap> {
-    parse_tounicode_cmap(data)
 }
 
 #[cfg(test)]

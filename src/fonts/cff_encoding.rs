@@ -1116,18 +1116,6 @@ fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Extract the built-in encoding from a CFF font program.
-///
-/// Returns a HashMap mapping character codes (u8) to Unicode characters.
-/// This implements the CFF encoding → charset → glyph name → Unicode pipeline.
-/// Also handles OpenType-wrapped CFF data (FontFile3 with sfnt container).
-/// A code whose glyph name stands for several characters (`f_f_i`) has no
-/// single character and is left out; `parse_cff_encoding_text` keeps it.
-pub fn parse_cff_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
-    let map = super::font_dict::single_char_entries(&parse_cff_encoding_text(font_data)?);
-    (!map.is_empty()).then_some(map)
-}
-
 /// [`parse_cff_encoding`] as code → text, the text of a compound glyph name
 /// being every component's character (Adobe Glyph List specification
 /// section 2: `f_f_i` → "ffi").

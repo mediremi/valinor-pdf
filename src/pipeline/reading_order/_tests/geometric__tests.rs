@@ -141,21 +141,6 @@ fn test_a_list_of_markers_and_a_table_of_labels_are_read_row_by_row() {
     assert_eq!(pieces(&table), 1, "a table of labels and figures is no columns");
 }
 
-/// A gutter narrower than one em is no gutter; a caller's own gutter
-/// width decides instead when given.
-#[test]
-fn test_a_gutter_is_one_em_wide_unless_the_caller_says_otherwise() {
-    let mut spans = Vec::new();
-    for i in 0..4 {
-        let y = 700.0 - 14.0 * i as f32;
-        spans.push(span_at("left", 50.0, 100.0, y));
-        spans.push(span_at("right", 158.0, 100.0, y));
-    }
-    // Eight points apart at 12 pt: one column.
-    assert_eq!(pieces(&spans), 1);
-    assert_eq!(GeometricStrategy::with_column_gap(6.0).pieces(&spans).len(), 2);
-}
-
 /// A right-to-left page's columns are read from its right edge.
 #[test]
 fn test_a_right_to_left_page_reads_its_rightmost_column_first() {

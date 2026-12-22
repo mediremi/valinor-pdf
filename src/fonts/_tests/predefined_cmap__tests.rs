@@ -60,24 +60,3 @@ fn test_vertical_cmap_over_its_horizontal_base() {
     assert_eq!(v.codespaces, h.codespaces);
     assert!(v.has_mixed_codespaces());
 }
-
-#[test]
-fn test_code_lengths_follow_the_codespace() {
-    let gbk2k = predefined_cmap("GBK2K-H").unwrap();
-    assert_eq!(gbk2k.code_len_at(&[0x41, 0x81]), 1);
-    assert_eq!(gbk2k.code_len_at(&[0x81, 0x40]), 2);
-    assert_eq!(gbk2k.code_len_at(&[0x81, 0x30, 0x81, 0x30]), 4);
-    let ucs2 = predefined_cmap("UniJIS-UCS2-H").unwrap();
-    assert!(ucs2.all_codes_two_byte);
-}
-
-#[test]
-fn test_unmapped_code_has_no_cid_and_its_notdef() {
-    assert_eq!(cid("90ms-RKSJ-H", 0x85A0), None);
-    assert!(predefined_cmap("90ms-RKSJ-H").unwrap().is_predefined());
-    // `<00>`–`<1F>` are notdef CID 231 in the horizontal CMap, which the
-    // vertical one uses.
-    let v = predefined_cmap("90ms-RKSJ-V").unwrap();
-    assert_eq!(v.notdef_cid(0x05), Some(231));
-    assert_eq!(v.notdef_cid(0x8140), None);
-}

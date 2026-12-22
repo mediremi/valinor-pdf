@@ -47,10 +47,6 @@ impl StreamDecoder for AsciiHexDecoder {
 
         Ok(output)
     }
-
-    fn name(&self) -> &str {
-        "ASCIIHexDecode"
-    }
 }
 
 /// A bad digit (§7.4.2 says nothing of recovery): the bytes decoded before
@@ -71,7 +67,6 @@ fn recovered_prefix(output: Vec<u8>, bad: u8) -> Result<Vec<u8>> {
         category: crate::extractors::warnings::WarningCategory::ContentSkipped,
         page: None,
         message,
-        spec_section: Some("7.4.2"),
     });
     Ok(output)
 }

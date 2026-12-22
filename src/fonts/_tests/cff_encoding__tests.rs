@@ -690,42 +690,6 @@ fn test_extract_cff_from_opentype_truncated_table_dir() {
 // parse_cff_encoding (integration) tests
 // ==========================================
 
-#[test]
-fn test_parse_cff_encoding_too_short() {
-    assert_eq!(parse_cff_encoding(&[0, 1, 2]), None);
-}
-
-#[test]
-fn test_parse_cff_encoding_wrong_version() {
-    // Not version 1, and not an OpenType wrapper
-    let data = vec![0x02, 0x00, 0x04, 0x01, 0x00];
-    assert_eq!(parse_cff_encoding(&data), None);
-}
-
-#[test]
-fn test_parse_cff_encoding_version1_too_short_after_check() {
-    // Version byte is 1 but too small overall
-    let data = vec![0x01, 0x00, 0x04];
-    assert_eq!(parse_cff_encoding(&data), None);
-}
-
-#[test]
-fn test_parse_cff_encoding_expert_encoding() {
-    // Build a minimal valid CFF with encoding_offset=1 (ExpertEncoding)
-    // This requires: header, name INDEX, top dict INDEX (with encoding=1), string INDEX
-    let data = build_minimal_cff(1, 0);
-    let result = parse_cff_encoding(&data);
-    assert_eq!(result, None); // ExpertEncoding => None
-}
-
-#[test]
-fn test_parse_cff_encoding_standard_encoding_default_charset() {
-    // encoding_offset=0, charset_offset=0 (both defaults)
-    let data = build_minimal_cff(0, 0);
-    let result = parse_cff_encoding(&data);
-    assert_eq!(result, None); // StandardEncoding with default charset => None
-}
-
 /// Helper: builds a minimal CFF font binary with specified encoding and charset offsets.
 fn build_minimal_cff(encoding_offset: i32, charset_offset: i32) -> Vec<u8> {
     // CFF Header: major=1, minor=0, hdrSize=4, offSize=1
@@ -1332,26 +1296,4 @@ fn test_cff_glyph_names_read_in_one_pass_are_the_tables_names() {
             );
         }
     }
-}
-
-/// Naming every glyph of a large font whose charset is one range per
-/// glyph is linear in its glyph count.
-#[test]
-fn test_naming_every_glyph_of_a_large_range_charset_is_linear() {
-    let glyphs: u16 = 60_000;
-    let mut charset = vec![1];
-    for g in 1..glyphs {
-        charset.extend_from_slice(&(g % 391).to_be_bytes());
-        charset.push(0);
-    }
-    let data = cff_with_charset(Some(&charset), &[], glyphs);
-    let started = crate::test_clock::thread_cpu();
-    let names = CffGlyphNames::parse(&data).expect("a name-keyed table");
-    let named = (0..glyphs).filter(|&g| names.name(g).is_some()).count();
-    assert_eq!(named, usize::from(glyphs));
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(started) < std::time::Duration::from_secs(2),
-        "{:?}",
-        crate::test_clock::thread_cpu().saturating_sub(started)
-    );
 }

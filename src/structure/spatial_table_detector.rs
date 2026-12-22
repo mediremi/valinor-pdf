@@ -57,17 +57,14 @@ impl UnionFind {
 }
 
 /// Strategy for detecting table boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TableStrategy {
     /// Use only vector lines to define boundaries.
-    #[serde(rename = "lines")]
     Lines,
     /// Use only text alignment to define boundaries.
-    #[serde(rename = "text")]
     Text,
     /// Use both text and lines (hybrid approach).
     #[default]
-    #[serde(rename = "both")]
     Both,
 }
 
@@ -133,44 +130,6 @@ impl Default for TableDetectionConfig {
             max_table_columns: 15,
             column_merge_threshold: 25.0,
             v_split_gap: 20.0,
-            text_fallback: true,
-        }
-    }
-}
-
-impl TableDetectionConfig {
-    /// Create a strict table detection configuration.
-    pub fn strict() -> Self {
-        Self {
-            enabled: true,
-            horizontal_strategy: TableStrategy::Lines,
-            vertical_strategy: TableStrategy::Lines,
-            column_tolerance: 2.0,
-            row_tolerance: 1.0,
-            min_table_cells: 6,
-            min_table_columns: 3,
-            regular_row_ratio: 0.8,
-            max_table_columns: 12,
-            column_merge_threshold: 10.0,
-            v_split_gap: 4.0,
-            text_fallback: true,
-        }
-    }
-
-    /// Create a relaxed table detection configuration.
-    pub fn relaxed() -> Self {
-        Self {
-            enabled: true,
-            horizontal_strategy: TableStrategy::Text,
-            vertical_strategy: TableStrategy::Text,
-            column_tolerance: 10.0,
-            row_tolerance: 5.0,
-            min_table_cells: 4,
-            min_table_columns: 2,
-            regular_row_ratio: 0.3,
-            max_table_columns: 20,
-            column_merge_threshold: 30.0,
-            v_split_gap: 40.0,
             text_fallback: true,
         }
     }
@@ -3907,41 +3866,6 @@ fn has_split_modal_column_groups(grid: &GridStructure, most_common_count: usize)
     false
 }
 
-/// Backward compatibility: Indices of spans belonging to a table.
-#[derive(Debug, Clone)]
-pub struct DetectedTable {
-    /// Indices of spans that belong to this table.
-    pub span_indices: Vec<usize>,
-}
-
-/// Backward compatibility: Table detector wrapper.
-pub struct SpatialTableDetector {
-    /// Configuration for this detector.
-    pub config: TableDetectionConfig,
-}
-
-impl SpatialTableDetector {
-    /// Create a new detector with config.
-    pub fn with_config(config: TableDetectionConfig) -> Self {
-        Self { config }
-    }
-    /// Detect tables (wrapper).
-    pub fn detect_tables(&self, spans: &[TextSpan]) -> Vec<DetectedTable> {
-        detect_tables_from_spans_column_aware(spans, &self.config)
-            .into_iter()
-            .flat_map(|_| None)
-            .collect()
-    }
-    /// Detect tables using visual lines and text (hybrid).
-    pub fn detect_tables_hybrid(
-        &self,
-        spans: &[TextSpan],
-        lines: &[crate::elements::PathContent],
-    ) -> Vec<Table> {
-        detect_tables_with_lines(spans, lines, &self.config)
-    }
-}
-
 /// Whether the words of `spans` could stand in a grid of two columns over two
 /// rows: two words or more, on different lines, each set apart from the word
 /// before it on its line by half its line's height or more, and aligned with
@@ -4071,7 +3995,6 @@ pub(crate) fn text_could_form_a_grid(spans: &[TextSpan]) -> bool {
 }
 
 mod ruled;
-pub use ruled::detect_tables_with_lines;
 pub(crate) use ruled::*;
 
 fn grid_to_table(

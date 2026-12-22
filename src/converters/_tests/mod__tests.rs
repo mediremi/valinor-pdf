@@ -109,24 +109,6 @@ fn test_bold_marker_behavior_copy_clone() {
 }
 
 #[test]
-fn test_with_default_table_detection() {
-    let opts = ConversionOptions::default().with_default_table_detection();
-    assert!(opts.extract_tables);
-    assert!(opts.table_detection_config.is_none());
-}
-
-#[test]
-fn test_with_table_detection() {
-    let config = crate::structure::TableDetectionConfig::strict();
-    let opts = ConversionOptions::default().with_table_detection(config);
-    assert!(opts.extract_tables);
-    assert!(opts.table_detection_config.is_some());
-    let cfg = opts.table_detection_config.unwrap();
-    assert_eq!(cfg.min_table_columns, 3);
-    assert_eq!(cfg.column_tolerance, 2.0);
-}
-
-#[test]
 fn test_conversion_options_default_table_config() {
     let opts = ConversionOptions::default();
     // In v0.3.16, table extraction is enabled by default
@@ -144,13 +126,4 @@ fn test_include_images_default_false() {
         !opts.include_images,
         "include_images should default to false to prevent bloated output"
     );
-}
-
-fn span(text: &str, x: f32, y: f32, w: f32, size: f32) -> crate::layout::text_block::TextSpan {
-    crate::layout::text_block::TextSpan {
-        text: text.to_string(),
-        bbox: crate::geometry::Rect::new(x, y, w, size),
-        font_size: size,
-        ..Default::default()
-    }
 }

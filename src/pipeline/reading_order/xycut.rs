@@ -290,73 +290,6 @@ impl XYCutStrategy {
         Self::default()
     }
 
-    /// Create with custom valley threshold (0.0-1.0).
-    pub fn with_valley_threshold(mut self, threshold: f32) -> Self {
-        self.valley_threshold = threshold.clamp(0.0, 1.0);
-        self
-    }
-
-    /// Create with custom minimum valley width.
-    pub fn with_min_valley_width(mut self, width: f32) -> Self {
-        self.min_valley_width = width.max(1.0);
-        self
-    }
-
-    /// Enable or disable horizontal partitioning first preference.
-    pub fn with_prefer_horizontal(mut self, prefer: bool) -> Self {
-        self.prefer_horizontal = prefer;
-        self
-    }
-
-    /// Core recursive partitioning algorithm.
-    ///
-    /// Public for use by MarkdownConverter's ColumnAware reading order mode.
-    ///
-    ///runs a pre-pass that detects multi-line heading runs
-    /// (bold or larger-than-body font, ≥ 2 wrapped lines with matching
-    /// X-extent) and locks them as atomic blocks the recursive splitter
-    /// cannot split. Without this, a wrapped heading whose tail lines
-    /// Y-overlap with adjacent-column dense content (table caption, table
-    /// row, image label) gets bucketed across columns: line 1 glued to the
-    /// body paragraph, line 2..N orphaned into the wrong block — and the
-    /// markdown converter then promotes the orphan tail to a phantom
-    /// heading (`### …`) in the wrong location.
-    pub fn partition_region(&self, spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
-        crate::utils::with_row_memo(spans, || self.partition_region_rows_kept(spans))
-    }
-
-    /// [`Self::partition_region`] inside its row memo.
-    fn partition_region_rows_kept(&self, spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
-        let heading_runs = self.find_heading_runs(spans);
-        if heading_runs.is_empty() {
-            // Hot path: no headings found, skip the synthesize/expand
-            // pair entirely so the cost is bounded to one O(n log n) sort
-            // inside find_heading_runs.
-            let indices: Vec<usize> = (0..spans.len()).collect();
-            let index_groups = self.partition_indexed(spans, &indices);
-            return index_groups
-                .into_iter()
-                .map(|group| group.into_iter().map(|i| spans[i].clone()).collect())
-                .collect();
-        }
-
-        // Build synthetic span list: each heading run collapses to ONE
-        // wide span carrying the union bbox; non-heading spans pass
-        // through unchanged. The synthetic list is shorter than the
-        // original by (sum_of_run_sizes - num_runs).
-        let (synthetic, synthetic_origin) = self.synthesize_for_partition(spans, &heading_runs);
-        let synth_indices: Vec<usize> = (0..synthetic.len()).collect();
-        let synth_groups = crate::utils::with_row_memo(&synthetic, || {
-            self.partition_indexed(&synthetic, &synth_indices)
-        });
-
-        // Project synthetic-space groups back into original-span space:
-        // each synthetic span that came from a heading run gets expanded
-        // back into its constituent original spans (in their original
-        // reading-order sequence within the run).
-        self.expand_blocks(synth_groups, spans, &synthetic_origin)
-    }
-
     /// Detect contiguous bold/large-font runs that span ≥ 2 lines with
     /// matching X-extent (i.e. wrapped subsection headings).
     ///
@@ -707,38 +640,6 @@ impl XYCutStrategy {
         }
 
         (synthetic, origins)
-    }
-
-    /// Project partition groups from synthetic-span space back into
-    /// original-span space, expanding each heading-run placeholder into
-    /// its constituent original spans (in their original ordering).
-    fn expand_blocks(
-        &self,
-        synth_groups: Vec<Vec<usize>>,
-        original: &[TextSpan],
-        synthetic_origin: &[Vec<usize>],
-    ) -> Vec<Vec<TextSpan>> {
-        synth_groups
-            .into_iter()
-            .map(|group| {
-                let mut out = Vec::with_capacity(group.len());
-                for synth_idx in group {
-                    for &orig_idx in &synthetic_origin[synth_idx] {
-                        out.push(original[orig_idx].clone());
-                    }
-                }
-                out
-            })
-            .collect()
-    }
-
-    /// Index-based recursive partitioning — returns groups of indices into the input span slice.
-    ///
-    /// Avoids cloning TextSpan at every recursive split level. Spans are only
-    /// read through shared reference; indices are partitioned instead.
-    fn partition_indexed(&self, all_spans: &[TextSpan], indices: &[usize]) -> Vec<Vec<usize>> {
-        let _scope = PageDirectionScope::enter();
-        self.partition_indexed_depth(all_spans, indices, 0, true)
     }
 
     /// `partition_indexed`, with or without moving line tails back across a
@@ -5828,10 +5729,6 @@ impl ReadingOrderStrategy for XYCutStrategy {
             PageRulesScope::enter(PageRules::Known(rules))
         });
         self.apply_with_tails(spans, true)
-    }
-
-    fn name(&self) -> &'static str {
-        "XYCutStrategy"
     }
 }
 

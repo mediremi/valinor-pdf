@@ -18,7 +18,8 @@ impl StreamDecoder for BrotliDecoder {
         // is: a few kilobytes of Brotli can ask for gigabytes.
         let limit = super::flate::decompression_limit();
         let mut output = Vec::new();
-        let mut reader = brotli::Decompressor::new(input, 4096).take(limit.saturating_add(1));
+        let mut reader =
+            brotli_decompressor::Decompressor::new(input, 4096).take(limit.saturating_add(1));
         reader
             .read_to_end(&mut output)
             .map_err(|e| Error::Decode(format!("BrotliDecode: {}", e)))?;
@@ -27,12 +28,4 @@ impl StreamDecoder for BrotliDecoder {
         }
         Ok(output)
     }
-
-    fn name(&self) -> &str {
-        "BrotliDecode"
-    }
 }
-
-#[cfg(test)]
-#[path = "_tests/brotli__tests.rs"]
-mod tests;

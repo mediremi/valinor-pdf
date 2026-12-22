@@ -95,9 +95,3 @@ fn test_ascii85_decode_single_char() {
     let result = decoder.decode(input);
     assert!(result.is_err());
 }
-
-#[test]
-fn test_ascii85_decoder_name() {
-    let decoder = Ascii85Decoder;
-    assert_eq!(decoder.name(), "ASCII85Decode");
-}

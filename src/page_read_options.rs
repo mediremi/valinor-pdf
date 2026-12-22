@@ -95,17 +95,6 @@ pub enum ClippedText {
     Keep,
 }
 
-impl ClippedText {
-    /// The name of the policy, as [`ClippedText::from_str`] reads it:
-    /// `"omit"` or `"keep"`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Omit => "omit",
-            Self::Keep => "keep",
-        }
-    }
-}
-
 impl FromStr for ClippedText {
     type Err = crate::error::Error;
 
@@ -126,7 +115,7 @@ impl FromStr for ClippedText {
 /// page as this library always has.
 ///
 /// ```
-/// use pdf_oxide::page_read_options::{PageReadOptions, RunningArtifacts};
+/// use crate::page_read_options::{PageReadOptions, RunningArtifacts};
 ///
 /// let one_page = PageReadOptions::default().with_running_artifacts(RunningArtifacts::Off);
 /// assert_eq!(one_page.running_artifacts, RunningArtifacts::Off);
@@ -139,20 +128,6 @@ pub struct PageReadOptions {
     pub running_artifacts: RunningArtifacts,
     /// Whether text a clip hides is left out or kept and flagged.
     pub clipped_text: ClippedText,
-}
-
-impl PageReadOptions {
-    /// These options with `running_artifacts`.
-    pub fn with_running_artifacts(mut self, running_artifacts: RunningArtifacts) -> Self {
-        self.running_artifacts = running_artifacts;
-        self
-    }
-
-    /// These options with `clipped_text`.
-    pub fn with_clipped_text(mut self, clipped_text: ClippedText) -> Self {
-        self.clipped_text = clipped_text;
-        self
-    }
 }
 
 #[cfg(test)]

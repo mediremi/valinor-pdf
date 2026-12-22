@@ -56,8 +56,6 @@ struct Charstring {
 pub struct Type1Glyph {
     /// The path, as move/line/cubic commands.
     pub path: Vec<PathOp>,
-    /// The advance width from `hsbw` / `sbw`, in glyph space.
-    pub advance: f32,
 }
 
 /// A path command in glyph space.
@@ -323,16 +321,6 @@ impl Type1Program {
         })
     }
 
-    /// Whether the program has a charstring for `name`.
-    pub fn has_glyph(&self, name: &str) -> bool {
-        self.charstrings.contains_key(name)
-    }
-
-    /// Number of charstrings.
-    pub fn glyph_count(&self) -> usize {
-        self.charstrings.len()
-    }
-
     /// Interpret the charstring for `name` into an outline. `None` when the
     /// glyph does not exist.
     pub fn glyph(&self, name: &str) -> Option<Type1Glyph> {
@@ -341,10 +329,7 @@ impl Type1Program {
         let mut interp = Interp::new(self);
         interp.run(cs, 0);
         interp.finish();
-        Some(Type1Glyph {
-            path: interp.path,
-            advance: interp.width,
-        })
+        Some(Type1Glyph { path: interp.path })
     }
 }
 
@@ -938,134 +923,6 @@ fn standard_encoding_name(code: i32) -> Option<&'static str> {
         return None;
     }
     crate::fonts::cff_encoding::standard_encoding_byte_to_name(code as u8)
-}
-
-/// Builders for synthetic Type 1 programs, for tests and fixtures.
-///
-/// Hidden from the documented API: a regression test needs a Type 1 program
-/// built in code (CONTRIBUTING forbids committing a third-party font), and
-/// building one means encrypting charstrings and an `eexec` section the way
-/// the specification's chapter 7 describes.
-#[doc(hidden)]
-pub mod synth {
-    use super::{CHARSTRING_KEY, EEXEC_KEY};
-
-    /// Encrypt with the Type 1 scheme, prefixing `skip` bytes of padding.
-    pub fn encrypt(plain: &[u8], key: u16, skip: usize) -> Vec<u8> {
-        let mut r: u16 = key;
-        let c1: u16 = 52845;
-        let c2: u16 = 22719;
-        let mut out = Vec::new();
-        let padded: Vec<u8> = std::iter::repeat_n(0u8, skip)
-            .chain(plain.iter().copied())
-            .collect();
-        for &p in &padded {
-            let c = p ^ (r >> 8) as u8;
-            r = (c as u16).wrapping_add(r).wrapping_mul(c1).wrapping_add(c2);
-            out.push(c);
-        }
-        out
-    }
-
-    pub fn num(v: i32) -> Vec<u8> {
-        if (-107..=107).contains(&v) {
-            vec![(v + 139) as u8]
-        } else if (108..=1131).contains(&v) {
-            let w = v - 108;
-            vec![(w / 256 + 247) as u8, (w % 256) as u8]
-        } else if (-1131..=-108).contains(&v) {
-            let w = -v - 108;
-            vec![(w / 256 + 251) as u8, (w % 256) as u8]
-        } else {
-            let mut o = vec![255u8];
-            o.extend_from_slice(&v.to_be_bytes());
-            o
-        }
-    }
-
-    /// A square glyph: hsbw, then four lines, closepath, endchar.
-    pub fn square_charstring() -> Vec<u8> {
-        let mut cs = Vec::new();
-        cs.extend(num(50));
-        cs.extend(num(600));
-        cs.push(13); // hsbw
-        cs.extend(num(0));
-        cs.extend(num(0));
-        cs.push(21); // rmoveto
-        cs.extend(num(500));
-        cs.push(6); // hlineto
-        cs.extend(num(500));
-        cs.push(7); // vlineto
-        cs.extend(num(-500));
-        cs.push(6); // hlineto
-        cs.push(9); // closepath
-        cs.push(14); // endchar
-        cs
-    }
-
-    /// Build a complete PFA program with the given named charstrings.
-    pub fn build_pfa(glyphs: &[(&str, Vec<u8>)], encoding: &[(u8, &str)]) -> Vec<u8> {
-        build_pfa_declaring(glyphs, encoding, glyphs.len())
-    }
-
-    /// As [`build_pfa`], with `declared` written as the `/CharStrings` count.
-    pub fn build_pfa_declaring(
-        glyphs: &[(&str, Vec<u8>)],
-        encoding: &[(u8, &str)],
-        declared: usize,
-    ) -> Vec<u8> {
-        build_pfa_with(glyphs, encoding, declared, 4)
-    }
-
-    /// As [`build_pfa`], declaring `/lenIV -1`: the charstrings and
-    /// subroutines stored without encryption.
-    pub fn build_pfa_with_clear_charstrings(
-        glyphs: &[(&str, Vec<u8>)],
-        encoding: &[(u8, &str)],
-    ) -> Vec<u8> {
-        build_pfa_with(glyphs, encoding, glyphs.len(), -1)
-    }
-
-    fn build_pfa_with(
-        glyphs: &[(&str, Vec<u8>)],
-        encoding: &[(u8, &str)],
-        declared: usize,
-        len_iv: i32,
-    ) -> Vec<u8> {
-        let charstring = |cs: &[u8]| -> Vec<u8> {
-            if len_iv < 0 {
-                cs.to_vec()
-            } else {
-                encrypt(cs, CHARSTRING_KEY, len_iv as usize)
-            }
-        };
-        let mut clear = String::from("%!PS-AdobeFont-1.0: TestFont\n/FontName /TestFont def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n");
-        for (code, name) in encoding {
-            clear.push_str(&format!("dup {code} /{name} put\n"));
-        }
-        clear.push_str("readonly def\ncurrentfile eexec\n");
-        let mut private = String::from("dup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n").into_bytes();
-        private.extend_from_slice(format!("/lenIV {len_iv} def\n/Subrs 1 array\n").as_bytes());
-        let sub0 = charstring(&[11u8]); // return
-        private.extend_from_slice(format!("dup 0 {} RD ", sub0.len()).as_bytes());
-        private.extend_from_slice(&sub0);
-        private.extend_from_slice(b" NP\nND\nend\n");
-        private.extend_from_slice(format!("/CharStrings {declared} dict dup begin\n").as_bytes());
-        for (name, cs) in glyphs {
-            let enc = charstring(cs);
-            private.extend_from_slice(format!("/{name} {} RD ", enc.len()).as_bytes());
-            private.extend_from_slice(&enc);
-            private.extend_from_slice(b" ND\n");
-        }
-        private.extend_from_slice(b"end\nend\nmark currentfile closefile\n");
-        let cipher = encrypt(&private, EEXEC_KEY, 4);
-        let mut out = clear.into_bytes();
-        for b in cipher {
-            out.extend_from_slice(format!("{b:02x}").as_bytes());
-        }
-        out.extend_from_slice(b"\n0000000000000000\ncleartomark\n");
-        out
-    }
 }
 
 #[cfg(test)]

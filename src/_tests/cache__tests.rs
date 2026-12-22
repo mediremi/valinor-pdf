@@ -57,20 +57,6 @@ fn test_a_poisoned_cache_comes_back_empty_rather_than_half_written() {
 }
 
 #[test]
-fn byte_budget_evicts_the_oldest_until_the_total_fits() {
-    let mut c: BoundedEntryCache<u32, Vec<u8>> =
-        BoundedEntryCache::with_byte_budget(100, 10, |v| v.len());
-    c.insert(1, vec![0; 4]);
-    c.insert(2, vec![0; 4]);
-    assert_eq!((c.len(), c.bytes()), (2, 8));
-    c.insert(3, vec![0; 4]);
-    assert_eq!((c.len(), c.bytes()), (2, 8), "the oldest went to make room");
-    assert!(c.get(&1).is_none() && c.get(&3).is_some());
-    c.insert(4, vec![0; 20]);
-    assert_eq!(c.len(), 0, "a value over the whole budget cannot stay");
-}
-
-#[test]
 fn test_caches_sharing_a_budget_count_their_bytes_together() {
     let budget = SharedByteBudget::new(100);
     let mut a: BoundedEntryCache<u32, Vec<u8>> =

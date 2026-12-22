@@ -33,39 +33,16 @@
 
 pub mod config;
 pub mod converters;
-/// The extraction log macros, at their public path here (`crate::foundation`).
-pub use crate::foundation::logging;
-pub mod metrics;
 // pub mod input_parsers;  // Keep disabled - for PDF creation feature later
 pub mod ordered_span;
 pub mod page_order;
 pub mod reading_order;
 /// Rows of runs: continuation, scripts, baseline snapping.
 pub(crate) mod rows;
-pub mod text_processing;
-
 // Re-export main types
-pub use config::{
-    BoldMarkerBehavior, LogLevel, OutputConfig, PageImage, ReadingOrderConfig,
-    ReadingOrderStrategyType, TextPipelineConfig, WordBoundaryMode,
-};
-#[allow(deprecated)]
-pub use config::{SpacingConfig, TjThresholdConfig};
-pub use converters::{
-    HtmlOutputConverter, MarkdownOutputConverter, OutputConverter, PlainTextConverter,
-};
-pub use logging::{
-    extract_log_debug, extract_log_error, extract_log_info, extract_log_trace, extract_log_warn,
-};
-pub use metrics::{BatchMetrics, ExtractionMetrics};
-pub use ordered_span::{
-    OrderedSpans, OrderedTextSpan, ReadingOrderInfo, ReadingOrderSource, StructRole, TextDecoration,
-};
-pub use page_order::{page_reading_order, page_reading_order_no_artifacts};
-pub use reading_order::{
-    ReadingOrderContext, ReadingOrderStrategy, TategakiStrategy, XYCutStrategy,
-};
-pub use text_processing::WhitespaceNormalizer;
+pub use config::{ReadingOrderConfig, TextPipelineConfig};
+pub use ordered_span::{OrderedTextSpan, ReadingOrderInfo};
+pub use reading_order::{ReadingOrderContext, ReadingOrderStrategy};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
@@ -77,7 +54,6 @@ use reading_order::create_strategy;
 /// It processes TextSpans through reading order determination and
 /// prepares them for output conversion.
 pub struct TextPipeline {
-    config: TextPipelineConfig,
     reading_order_strategy: Box<dyn ReadingOrderStrategy>,
 }
 
@@ -91,7 +67,6 @@ impl TextPipeline {
     pub fn with_config(config: TextPipelineConfig) -> Self {
         let strategy = create_strategy(&config.reading_order);
         Self {
-            config,
             reading_order_strategy: strategy,
         }
     }
@@ -186,11 +161,6 @@ impl TextPipeline {
             o.reading_order = order;
         }
         Ok(Some(ordered))
-    }
-
-    /// Get the current configuration.
-    pub fn config(&self) -> &TextPipelineConfig {
-        &self.config
     }
 }
 

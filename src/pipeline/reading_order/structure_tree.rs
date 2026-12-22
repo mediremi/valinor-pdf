@@ -327,10 +327,6 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
 
         Ok(result)
     }
-
-    fn name(&self) -> &'static str {
-        "StructureTreeStrategy"
-    }
 }
 
 #[cfg(test)]

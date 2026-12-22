@@ -114,7 +114,7 @@ impl LigatureDecisionMaker {
 /// # Examples
 ///
 /// ```
-/// use pdf_oxide::text::ligature_processor::get_ligature_components;
+/// use crate::text::ligature_processor::get_ligature_components;
 ///
 /// assert_eq!(get_ligature_components('ﬁ'), Some("fi"));
 /// assert_eq!(get_ligature_components('ﬂ'), Some("fl"));
@@ -151,7 +151,7 @@ pub fn get_ligature_components(ligature: char) -> Option<&'static str> {
 /// # Examples
 ///
 /// ```
-/// use pdf_oxide::text::ligature_processor::expand_ligature_to_chars;
+/// use crate::text::ligature_processor::expand_ligature_to_chars;
 ///
 /// let components = expand_ligature_to_chars('ﬁ', 500.0);
 /// assert_eq!(components.len(), 2);

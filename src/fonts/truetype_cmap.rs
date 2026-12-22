@@ -295,27 +295,6 @@ impl TrueTypeCMap {
         self.gid_to_unicode.is_empty()
     }
 
-    /// A cmap read from a Unicode subtable holding exactly these glyph →
-    /// character pairs, for tests that need one without a font program.
-    #[cfg(test)]
-    pub(crate) fn from_gid_to_unicode(pairs: &[(u16, char)]) -> Self {
-        Self {
-            gid_to_unicode: std::sync::Arc::new(pairs.iter().copied().collect()),
-            symbol_code_to_gid: std::sync::Arc::default(),
-            unicode_subtable: true,
-        }
-    }
-
-    /// [`Self::from_gid_to_unicode`] read from a byte-keyed symbol or
-    /// Mac-roman subtable: its values are codes, not characters.
-    #[cfg(test)]
-    pub(crate) fn from_gid_to_byte_codes(pairs: &[(u16, char)]) -> Self {
-        Self {
-            unicode_subtable: false,
-            ..Self::from_gid_to_unicode(pairs)
-        }
-    }
-
     // ==================================================================================
     // Private Helper Methods
     // ==================================================================================

@@ -34,7 +34,6 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
-pub mod devicen;
 pub(crate) mod space;
 
 use std::sync::Arc;
@@ -50,7 +49,8 @@ use backend::{ActiveIccBackend, IccBackend, TransformFlags};
 /// Per §8.6.5.8: "If a conforming reader does not recognize the
 /// specified name, it shall use the RelativeColorimetric intent by
 /// default."
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum RenderingIntent {
     /// Preserve perceptual relationships; may modify in-gamut colours
     /// to maintain their relationship with out-of-gamut colours.
@@ -65,20 +65,6 @@ pub enum RenderingIntent {
     /// No white-point adaptation; preserve absolute colourimetric
     /// values across source and destination.
     AbsoluteColorimetric,
-}
-
-impl RenderingIntent {
-    /// Resolve a PDF intent name to the enum, applying the spec's
-    /// "unrecognised → RelativeColorimetric" fallback rule.
-    pub fn from_pdf_name(name: &str) -> Self {
-        match name {
-            "Perceptual" => Self::Perceptual,
-            "Saturation" => Self::Saturation,
-            "AbsoluteColorimetric" => Self::AbsoluteColorimetric,
-            // §8.6.5.8: unrecognized names fall through to RelativeColorimetric.
-            _ => Self::RelativeColorimetric,
-        }
-    }
 }
 
 /// ICC profile header (first 128 bytes, per ICC.1:2004-10 §7.2).
@@ -197,21 +183,10 @@ impl IccProfile {
         })
     }
 
-    /// Raw profile bytes, post-decompression. The CMM layer consumes
-    /// these directly when building a compiled transform.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
     /// Input component count (1, 3, or 4) as declared by the PDF
     /// dictionary and cross-checked against the profile header.
     pub fn n_components(&self) -> u8 {
         self.n_components
-    }
-
-    /// Parsed 128-byte ICC header — cheap to access, no re-parsing cost.
-    pub fn header(&self) -> &IccHeader {
-        &self.header
     }
 
     /// Hash the profile bytes for use as a transform-cache key. Two
@@ -281,83 +256,9 @@ impl Transform {
         crate::extractors::images::cmyk_pixel_to_rgb(c, m, y, k)
     }
 
-    /// Convert a packed CMYK byte slice to RGB. When the CMM is
-    /// available this is a single batched call; otherwise it falls
-    /// back to the per-pixel process-ink model.
-    pub fn convert_cmyk_buffer(&self, cmyk: &[u8]) -> Vec<u8> {
-        if let Some(holder) = &self.inner {
-            if self.source_components == 4 {
-                if let Some(out) =
-                    <ActiveIccBackend as IccBackend>::convert_cmyk_buffer(holder, cmyk)
-                {
-                    return out;
-                }
-            }
-        }
-        let mut out = Vec::with_capacity((cmyk.len() / 4) * 3);
-        for ch in cmyk.as_chunks::<4>().0 {
-            let rgb = self.convert_cmyk_pixel(ch[0], ch[1], ch[2], ch[3]);
-            out.extend_from_slice(&rgb);
-        }
-        out
-    }
-
-    /// Convert a packed RGB byte slice through the source profile to
-    /// sRGB. Useful for `/ICCBased` N=3 colour spaces (Adobe RGB,
-    /// ProPhoto, wide-gamut cameras …). When no CMM is available or
-    /// the profile isn't RGB, returns the input unchanged (the input
-    /// is already assumed to be sRGB-like).
-    pub fn convert_rgb_buffer(&self, rgb: &[u8]) -> Vec<u8> {
-        if let Some(holder) = &self.inner {
-            if self.source_components == 3 {
-                if let Some(out) = <ActiveIccBackend as IccBackend>::convert_rgb_buffer(holder, rgb)
-                {
-                    return out;
-                }
-            }
-        }
-        rgb.to_vec()
-    }
-
-    /// Convert a packed grayscale byte slice through the source profile
-    /// to sRGB (outputs 3 bytes per input byte). When no CMM is
-    /// available or the profile isn't Gray, replicates the grayscale
-    /// channel into RGB.
-    pub fn convert_gray_buffer(&self, gray: &[u8]) -> Vec<u8> {
-        if let Some(holder) = &self.inner {
-            if self.source_components == 1 {
-                if let Some(out) =
-                    <ActiveIccBackend as IccBackend>::convert_gray_buffer(holder, gray)
-                {
-                    return out;
-                }
-            }
-        }
-        let mut out = Vec::with_capacity(gray.len() * 3);
-        for &g in gray {
-            out.extend_from_slice(&[g, g, g]);
-        }
-        out
-    }
-
-    /// Component count the source profile accepts (1, 3, or 4). Callers
-    /// use this to pick the matching `convert_*_buffer` method for a
-    /// given pixel format and to suppress mismatched transforms.
-    pub fn source_n_components(&self) -> u8 {
-        self.source_components
-    }
-
     /// Whether a real ICC transform is in play (vs the process-ink fallback).
     pub fn has_cmm(&self) -> bool {
         self.inner.is_some()
-    }
-
-    /// How many CMYK colours the source profile has been evaluated at to
-    /// build this transform and convert through it so far; `None` with no
-    /// CMM or one that does not tell. Test support only.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn cmyk_profile_evaluations(&self) -> Option<usize> {
-        <ActiveIccBackend as IccBackend>::cmyk_profile_evaluations(self.inner.as_ref()?)
     }
 }
 
@@ -371,185 +272,6 @@ impl std::fmt::Debug for Transform {
             .field("backend", &backend::active_backend_name())
             .finish()
     }
-}
-
-/// A compiled CMYK → CMYK retargeting transform.
-///
-/// Used by the DeviceN /Process /ICCBased path when the embedded
-/// process profile is genuinely different from the document
-/// OutputIntent profile. The transform flows source CMYK through the
-/// source profile's AToB → Lab PCS → destination profile's BToA →
-/// destination CMYK, honouring rendering intent and (when configured)
-/// Black Point Compensation. The output is the same colour the press
-/// would produce if the press were the destination profile.
-///
-/// The `icc-lcms2` backend builds it with Little CMS; the qcms default,
-/// which has no CMYK output path, with the library's own reading of the
-/// two profiles (`press`), so a build without C has it too. Without
-/// either feature the constructor returns `None` and
-/// `extract_process_paint_cmyk` falls through to the "natural form"
-/// reading.
-pub struct CmykRetargetTransform {
-    /// Source and destination profiles, kept for the cache key /
-    /// diagnostics surface.
-    src_profile: Arc<IccProfile>,
-    dst_profile: Arc<IccProfile>,
-    intent: RenderingIntent,
-    inner: <ActiveIccBackend as IccBackend>::CmykRetarget,
-}
-
-impl CmykRetargetTransform {
-    /// Build a CMYK→CMYK retarget transform. Returns `None` when the
-    /// active backend can't compile the transform (no CMYK-out path,
-    /// malformed profile bytes, or non-CMYK profiles). The press
-    /// default — relative-colorimetric intent + BPC on — is applied;
-    /// callers that need a different intent override via
-    /// [`Self::new_with_flags`].
-    pub fn new(
-        src_profile: Arc<IccProfile>,
-        dst_profile: Arc<IccProfile>,
-        intent: RenderingIntent,
-    ) -> Option<Self> {
-        Self::new_with_flags(src_profile, dst_profile, intent, TransformFlags::press_default())
-    }
-
-    /// Build a CMYK→CMYK retarget transform with explicit flags.
-    /// Mainly used by probes that want to pin BPC behaviour
-    /// independently of the press default.
-    pub fn new_with_flags(
-        src_profile: Arc<IccProfile>,
-        dst_profile: Arc<IccProfile>,
-        intent: RenderingIntent,
-        flags: TransformFlags,
-    ) -> Option<Self> {
-        let inner = <ActiveIccBackend as IccBackend>::build_cmyk_retarget(
-            &src_profile,
-            &dst_profile,
-            intent,
-            flags,
-        )?;
-        Some(Self {
-            src_profile,
-            dst_profile,
-            intent,
-            inner,
-        })
-    }
-
-    /// Retarget a single CMYK quadruple. Inputs and outputs are
-    /// unit-interval f32 (channel order C, M, Y, K). The caller is
-    /// responsible for any further 8-bit quantisation at the storage
-    /// boundary.
-    pub fn retarget_pixel(&self, cmyk: [f32; 4]) -> [f32; 4] {
-        <ActiveIccBackend as IccBackend>::retarget_cmyk_pixel(&self.inner, cmyk)
-    }
-
-    /// The rendering intent the transform was built for.
-    pub fn intent(&self) -> RenderingIntent {
-        self.intent
-    }
-}
-
-impl std::fmt::Debug for CmykRetargetTransform {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CmykRetargetTransform")
-            .field("intent", &self.intent)
-            .field("src_bytes", &self.src_profile.bytes.len())
-            .field("dst_bytes", &self.dst_profile.bytes.len())
-            .field("backend", &backend::active_backend_name())
-            .finish()
-    }
-}
-
-/// Whether the active backend supports CMYK→CMYK retargeting. The
-/// gap-closure path in `extract_process_paint_cmyk` consults this to
-/// decide between full retargeting and the round-5 "natural form"
-/// fallback. Compile-time constant so dead-code elimination keeps the
-/// qcms-only build's hot path inlined.
-pub const fn active_backend_supports_cmyk_retarget() -> bool {
-    cfg!(any(feature = "icc-lcms2", feature = "icc-qcms"))
-}
-
-/// A compiled sRGB → destination-CMYK transform.
-///
-/// Used by the transparency sidecar's RGB-paint mirror path to convert
-/// the rasterised sRGB composite into the document's OutputIntent CMYK
-/// space so subsequent transparent CMYK paints over an RGB backdrop
-/// composite against the converted backdrop per ISO 32000-1 §11.3.4 +
-/// §11.4.5.1 (§11.4.5.1 defines the group's /CS as the single blend
-/// colour space; §11.3.4 is the per-pixel compositing computation that
-/// runs inside it).
-///
-/// `icc-lcms2` builds construct it with Little CMS and `icc-qcms` builds
-/// with the library's own reading of the profile (`press`). A build
-/// with neither returns `None`; the
-/// call site at `mirror_rgb_paint_into_sidecar` falls through to the
-/// §10.3.4 inverse `(C, M, Y) = (1-R, 1-G, 1-B)` with `K = 0`. The
-/// fallback loses ink-coverage information in dark areas (no K
-/// component) but is colorimetrically sound for the common case where
-/// the press recovers K via the same press's GCR/UCR after composition.
-pub struct SrgbToCmykTransform {
-    /// Destination profile kept for diagnostics + cache key.
-    dst_profile: Arc<IccProfile>,
-    intent: RenderingIntent,
-    inner: <ActiveIccBackend as IccBackend>::SrgbToCmykTransform,
-}
-
-impl SrgbToCmykTransform {
-    /// Build an sRGB→destination-CMYK transform using the press
-    /// default (relative-colorimetric intent + BPC on). Returns `None`
-    /// when the backend can't compile the transform — qcms / no-CMM
-    /// builds, or destination profiles that aren't valid CMYK printer
-    /// profiles.
-    pub fn new(dst_profile: Arc<IccProfile>, intent: RenderingIntent) -> Option<Self> {
-        Self::new_with_flags(dst_profile, intent, TransformFlags::press_default())
-    }
-
-    /// Build an sRGB→destination-CMYK transform with explicit flags.
-    /// The destination profile must declare CMYK by header signature.
-    pub fn new_with_flags(
-        dst_profile: Arc<IccProfile>,
-        intent: RenderingIntent,
-        flags: TransformFlags,
-    ) -> Option<Self> {
-        let inner =
-            <ActiveIccBackend as IccBackend>::build_srgb_to_cmyk(&dst_profile, intent, flags)?;
-        Some(Self {
-            dst_profile,
-            intent,
-            inner,
-        })
-    }
-
-    /// Convert a single sRGB pixel to the destination CMYK profile.
-    /// Inputs and outputs are unit-interval f32. Caller quantises to
-    /// 8-bit at the storage boundary.
-    pub fn convert_pixel(&self, rgb: [f32; 3]) -> [f32; 4] {
-        <ActiveIccBackend as IccBackend>::convert_srgb_to_cmyk_pixel(&self.inner, rgb)
-    }
-
-    /// The rendering intent the transform was built for.
-    pub fn intent(&self) -> RenderingIntent {
-        self.intent
-    }
-}
-
-impl std::fmt::Debug for SrgbToCmykTransform {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SrgbToCmykTransform")
-            .field("intent", &self.intent)
-            .field("dst_bytes", &self.dst_profile.bytes.len())
-            .field("backend", &backend::active_backend_name())
-            .finish()
-    }
-}
-
-/// Whether the active backend supports sRGB → destination-CMYK
-/// conversion through a real CMM transform (vs the §10.3.4 inverse
-/// fallback). Compile-time constant so the rendering hot path can be
-/// branched at the call site without a runtime check.
-pub const fn active_backend_supports_srgb_to_cmyk() -> bool {
-    cfg!(any(feature = "icc-lcms2", feature = "icc-qcms"))
 }
 
 /// sRGB of each corner of the DeviceCMYK unit cube, indexed `c<<3 | m<<2 | y<<1 | k`.
@@ -812,7 +534,6 @@ pub(crate) fn lab_white_point(
                     category: crate::extractors::warnings::WarningCategory::SpecViolation,
                     page: None,
                     message,
-                    spec_section: Some("8.6.5.4"),
                 }
             });
             LAB_DEFAULT_WHITE
@@ -973,7 +694,7 @@ pub(crate) fn xyz_to_srgb(x: f32, y: f32, z: f32) -> (f32, f32, f32) {
 /// shadings and images — so a colour reads the same wherever it is drawn.
 ///
 /// ```
-/// use pdf_oxide::color::cmyk_to_rgb;
+/// use crate::color::cmyk_to_rgb;
 ///
 /// // The K ink is #231F20, not #000000 - the case that matters most, since print
 /// // PDFs set body text with `0 0 0 1 k`.
@@ -1007,114 +728,6 @@ pub fn cmyk_to_rgb(c: f32, m: f32, y: f32, k: f32) -> (f32, f32, f32) {
         }
     }
     (acc[0].clamp(0.0, 1.0), acc[1].clamp(0.0, 1.0), acc[2].clamp(0.0, 1.0))
-}
-
-/// Whether a text colour is the document's "black" — the case a converter
-/// treats as *no explicit colour*, so the destination document's theme applies.
-///
-/// Exact `(0, 0, 0)` is RGB black. **CMYK black is not `(0, 0, 0)`.** Text
-/// painted `0 0 0 1 k` converts through the process-ink model to the measured
-/// 000K corner, approximately `(0.137, 0.122, 0.126)` — a dark grey. Converters
-/// testing only for exact zero therefore stamped a hard-coded dark grey into
-/// DOCX/PPTX/XLSX output for every print-origin PDF, instead of leaving the
-/// run's colour unset for the theme to supply. A word-level corpus diff cannot
-/// see it: the text is identical and only the colour attribute changed.
-///
-/// This recognises the specific value the CMYK conversion produces rather than
-/// applying a blanket tolerance, so genuinely dark-grey text — an author's
-/// deliberate choice — still carries its colour through.
-pub fn is_document_black(r: f32, g: f32, b: f32) -> bool {
-    /// Tight enough that only the conversion's own output matches, loose
-    /// enough to absorb the f32 round trip through 8-bit and back.
-    const EPS: f32 = 0.01;
-    let exact_rgb_black = r == 0.0 && g == 0.0 && b == 0.0;
-    let (kr, kg, kb) = cmyk_to_rgb(0.0, 0.0, 0.0, 1.0);
-    let process_black = (r - kr).abs() < EPS && (g - kg).abs() < EPS && (b - kb).abs() < EPS;
-    exact_rgb_black || process_black
-}
-
-/// Solve the 3x3 linear system `a * x = b` by Cramer's rule. `None` when the
-/// matrix is (near-)singular.
-fn solve3(a: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
-    let det3 = |m: [[f32; 3]; 3]| {
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-    };
-    let det = det3(a);
-    if det.abs() < 1e-9 {
-        return None;
-    }
-    let mut out = [0.0f32; 3];
-    for i in 0..3 {
-        let mut m = a;
-        for r in 0..3 {
-            m[r][i] = b[r];
-        }
-        out[i] = det3(m) / det;
-    }
-    Some(out)
-}
-
-/// Process-ink DeviceRGB -> DeviceCMYK separation: the (approximate) inverse of
-/// [`cmyk_to_rgb`].
-///
-/// Used to mirror a pure-RGB paint into the CMYK overprint sidecar so that
-/// RGB -> CMYK -> RGB round-trips as closely as the process gamut allows
-/// (ISO 32000-1 s11.7.4.3). Uses `K = 0` (no black generation) and solves for
-/// the `(C, M, Y)` whose process-ink forward reproduces `(r, g, b)`, by Newton
-/// iteration with a finite-difference Jacobian.
-///
-/// The process gamut is SMALLER than sRGB, so an out-of-gamut RGB (e.g. sRGB
-/// primary blue) cannot be reproduced by any CMY mix - it maps to the nearest
-/// in-gamut CMY (each ink clamped to `0..=1`). Called ONCE PER PAINT (not per
-/// pixel), so the handful of forward evaluations is negligible. It starts from,
-/// and never returns worse than, the additive complement `(1-r, 1-g, 1-b, 0)`
-/// (the legacy inverse), so it can only tighten the round-trip.
-pub fn rgb_to_cmyk(r: f32, g: f32, b: f32) -> (f32, f32, f32, f32) {
-    let target = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
-    let fwd = |x: [f32; 3]| {
-        let (fr, fg, fb) = cmyk_to_rgb(x[0], x[1], x[2], 0.0);
-        [fr, fg, fb]
-    };
-    let resid = |x: [f32; 3]| {
-        let f = fwd(x);
-        (target[0] - f[0]).abs() + (target[1] - f[1]).abs() + (target[2] - f[2]).abs()
-    };
-    // Start from the additive complement: a good first guess AND the safe floor.
-    let mut x = [1.0 - target[0], 1.0 - target[1], 1.0 - target[2]];
-    let mut best_x = x;
-    let mut best_r = resid(x);
-    const EPS: f32 = 1e-3;
-    for _ in 0..16 {
-        if best_r < 1.0 / 255.0 {
-            break;
-        }
-        let f0 = fwd(x);
-        let res = [target[0] - f0[0], target[1] - f0[1], target[2] - f0[2]];
-        // Jacobian J[i][j] = d fwd_i / d x_j by one-sided finite differences,
-        // stepping inward when x_j is on the [0,1] boundary.
-        let mut j = [[0.0f32; 3]; 3];
-        for c in 0..3 {
-            let step = if x[c] + EPS <= 1.0 { EPS } else { -EPS };
-            let mut xp = x;
-            xp[c] += step;
-            let fp = fwd(xp);
-            for (row, jr) in j.iter_mut().enumerate() {
-                jr[c] = (fp[row] - f0[row]) / step;
-            }
-        }
-        let Some(delta) = solve3(j, res) else { break };
-        for (k, xk) in x.iter_mut().enumerate() {
-            *xk = (*xk + delta[k]).clamp(0.0, 1.0);
-        }
-        let rr = resid(x);
-        if rr < best_r {
-            best_r = rr;
-            best_x = x;
-        }
-    }
-    (best_x[0], best_x[1], best_x[2], 0.0)
 }
 
 #[cfg(test)]

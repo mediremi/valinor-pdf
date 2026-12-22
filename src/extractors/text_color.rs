@@ -79,26 +79,6 @@ impl TextColourCaches {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl TextColourCaches {
-    /// How many ICC transforms the document's text colours have built.
-    pub(crate) fn icc_build_count(&self) -> usize {
-        self.icc.build_count()
-    }
-
-    /// How many CMYK colours the profiles of the document's text colours
-    /// have been evaluated at; `None` when the CMM does not tell.
-    pub(crate) fn icc_cmyk_profile_evaluations(&self) -> Option<usize> {
-        self.icc.cmyk_profile_evaluations()
-    }
-
-    /// How many times the document's text colours asked for an ICC
-    /// transform, built or found.
-    pub(crate) fn icc_lookup_count(&self) -> usize {
-        self.icc.lookup_count()
-    }
-}
-
 impl std::fmt::Debug for ColorSpacePlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

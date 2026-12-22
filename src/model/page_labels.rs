@@ -32,18 +32,6 @@ impl PageLabelStyle {
             _ => PageLabelStyle::None,
         }
     }
-
-    /// Convert to PDF name value.
-    pub fn to_name(&self) -> Option<&'static str> {
-        match self {
-            PageLabelStyle::Decimal => Some("D"),
-            PageLabelStyle::RomanUpper => Some("R"),
-            PageLabelStyle::RomanLower => Some("r"),
-            PageLabelStyle::AlphaUpper => Some("A"),
-            PageLabelStyle::AlphaLower => Some("a"),
-            PageLabelStyle::None => None,
-        }
-    }
 }
 
 /// A page label range definition.
@@ -75,32 +63,6 @@ impl Default for PageLabelRange {
 }
 
 impl PageLabelRange {
-    /// Create a new page label range.
-    pub fn new(start_page: usize) -> Self {
-        Self {
-            start_page,
-            ..Default::default()
-        }
-    }
-
-    /// Set the numbering style.
-    pub fn with_style(mut self, style: PageLabelStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    /// Set the prefix string.
-    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.prefix = Some(prefix.into());
-        self
-    }
-
-    /// Set the starting value for page numbering.
-    pub fn with_start_value(mut self, start_value: u64) -> Self {
-        self.start_value = start_value;
-        self
-    }
-
     /// Generate the label string for a given page within this range.
     ///
     /// # Arguments

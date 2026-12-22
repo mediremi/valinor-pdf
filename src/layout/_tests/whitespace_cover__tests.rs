@@ -166,7 +166,6 @@ struct Open {
     quality: f32,
     bx: Bx,
     obstacles: Vec<usize>,
-    seen: usize,
 }
 
 impl PartialEq for Open {
@@ -219,7 +218,6 @@ fn maximal_empty_rectangles_by_draining(
             quality: q,
             bx: bound,
             obstacles: (0..obs.len()).collect(),
-            seen: 0,
         });
     }
     let mut examined = 0;
@@ -281,7 +279,6 @@ fn maximal_empty_rectangles_by_draining(
                 quality: q,
                 bx: piece,
                 obstacles,
-                seen: 0,
             });
         }
     }
@@ -404,32 +401,6 @@ fn test_no_found_rectangle_overlaps_text_or_another() {
     }
     // Best first.
     assert!(found.windows(2).all(|w| area(&w[0]) >= area(&w[1])));
-}
-
-/// A page built to make every split a new candidate — a grid of tiny
-/// boxes — returns in bounded time with what the budget allowed, and no
-/// result overlaps a box.
-#[test]
-fn test_a_shattered_page_stays_bounded() {
-    let mut obstacles = Vec::new();
-    for i in 0..120 {
-        for j in 0..120 {
-            let (x, y) = (i as f32 * 5.0, j as f32 * 5.0);
-            obstacles.push(Bx::new(x, y, x + 2.0, y + 2.0));
-        }
-    }
-    let bound = Bx::new(0.0, 0.0, 600.0, 600.0);
-    let start = crate::test_clock::thread_cpu();
-    let found = maximal_empty_rectangles(bound, &obstacles, |b| b.width() * b.height(), 64, 0.0);
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(start) < std::time::Duration::from_secs(20),
-        "bounded"
-    );
-    for f in &found {
-        assert!(obstacles.iter().all(|o| !f.overlaps(o)));
-    }
-    let boxes: Vec<(Bx, f32)> = obstacles.iter().map(|b| (*b, 2.0)).collect();
-    assert!(column_separators(&boxes, &[]).is_empty(), "past the box cap no search runs");
 }
 
 /// A page with no text is one empty rectangle; degenerate and

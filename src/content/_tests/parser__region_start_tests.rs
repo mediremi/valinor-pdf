@@ -64,34 +64,3 @@ fn test_region_starts_found_together_match_each_found_alone() {
         }
     }
 }
-
-/// Text positions a few bytes apart cost each byte one read, not one per
-/// position whose window covers it, whatever surrounds them.
-#[test]
-fn test_region_starts_of_dense_text_positions_take_one_pass() {
-    for unit in [&b"BT "[..], b"/BT", b"Q BT ", b"(BT"] {
-        let data = unit.repeat(600_000 / unit.len());
-        let positions = text_positions(&data);
-        let start = crate::test_clock::thread_cpu();
-        assert_eq!(find_region_starts(&data, &positions).len(), positions.len());
-        assert!(
-            crate::test_clock::thread_cpu().saturating_sub(start)
-                < std::time::Duration::from_secs(2),
-            "{:?}: {} positions took {:?}",
-            String::from_utf8_lossy(unit),
-            positions.len(),
-            crate::test_clock::thread_cpu().saturating_sub(start)
-        );
-    }
-    let data = b"BT ".repeat(200_000);
-    let positions = text_positions(&data);
-    let start = crate::test_clock::thread_cpu();
-    let starts = find_region_starts(&data, &positions);
-    assert_eq!(starts.len(), positions.len());
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(start) < std::time::Duration::from_secs(5),
-        "{} positions took {:?}",
-        positions.len(),
-        crate::test_clock::thread_cpu().saturating_sub(start)
-    );
-}

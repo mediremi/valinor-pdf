@@ -95,9 +95,3 @@ fn test_runlength_decode_missing_run_byte() {
     let result = decoder.decode(&input);
     assert!(result.is_err());
 }
-
-#[test]
-fn test_runlength_decoder_name() {
-    let decoder = RunLengthDecoder;
-    assert_eq!(decoder.name(), "RunLengthDecode");
-}

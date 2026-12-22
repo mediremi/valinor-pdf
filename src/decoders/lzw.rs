@@ -31,10 +31,6 @@ impl StreamDecoder for LzwDecoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
         decode_lzw(input, true)
     }
-
-    fn name(&self) -> &str {
-        "LZWDecode"
-    }
 }
 
 /// Decode an LZW stream whose code length grows one code early when
@@ -109,7 +105,6 @@ fn report(category: crate::extractors::warnings::WarningCategory, message: Strin
         category,
         page: None,
         message,
-        spec_section: Some("7.4.4"),
     });
 }
 

@@ -29,17 +29,6 @@
 //! Widened or narrowed, any of these moves reading order on every multi-column
 //! page in the corpus, so a change here is a change that needs the sweep.
 
-/// `structured::detect_gutter_x` — the narrowest corridor that survives a 1-D
-/// projection of body spans with cross-column chrome (anything wider than half
-/// the content width) already removed.
-///
-/// The lowest of the five, and it can afford to be: by the time the projection
-/// is taken, every line that would bridge the corridor has been excluded, so an
-/// ordinary inter-word gap cannot survive — some line crosses it. The corridor
-/// has to hold for the full height of the body. Short, ragged verse columns
-/// need it this low; at 18 pt a two-column Bible collapsed to one.
-pub(crate) const PROJECTED_CORRIDOR_MIN_PT: f32 = 8.0;
-
 /// `PdfDocument::has_clean_column_gutter` — the width of a forward jump in a
 /// left-to-right sweep-merge of span extents that counts as an empty channel.
 ///
@@ -69,42 +58,3 @@ pub(crate) const CENTRAL_CORRIDOR_MIN_PT: f32 = 18.0;
 /// narrower than the distance between their left margins; a bar set at the ink
 /// gap would pair a hanging indent with its own paragraph.
 pub(crate) const LINE_START_MODE_GAP_MIN_PT: f32 = 30.0;
-
-/// The gap between two words on one baseline beyond which they are two
-/// *lines* rather than one.
-///
-/// Reported as inert: the `3.0` multiplier only binds above 10 pt, so
-/// for 48.5 % of the corpus's text the floor decides and the rule is not
-/// font-relative at all. The arithmetic is right; the consequence it was given
-/// is not. This constant does not decide whether a page has columns — since
-/// the gutter work of an earlier report, earlier reports and an earlier report, that is
-/// [`PROJECTED_CORRIDOR_MIN_PT`] and its neighbours above, which measure the
-/// whitespace corridor against the rows it divides at any type size.
-///
-/// What is left to it is the line question, and there the floor is doing a
-/// job. At 8 pt, three ems is 24 pt and the floor raises it to 30: a 3.75 em
-/// hole on one baseline of 8 pt type is a wide word space or a tab between two
-/// cells of a table row, and breaking the line there yields one line per cell.
-/// Lowering the floor would move every small-type table row on the corpus and
-/// buy nothing in column detection.
-///
-/// §14.8.2.5 NOTE 2 (`docs/spec/pdf.md`:37479) says a conforming reader does
-/// not need to guess word breaks from glyph positioning. This is a guess, and
-/// it is ours.
-const LINE_BREAK_GAP_FLOOR_PT: f32 = 30.0;
-
-/// Three ems, or [`LINE_BREAK_GAP_FLOOR_PT`], whichever is larger.
-///
-/// One function, because it was two copies — `layout::clustering`'s word
-/// clusterer and `is_column_gap` in the markdown converter — that had to be
-/// kept in step by a comment in each saying it mirrored the other.
-/// A caller passes the larger of the two spans' sizes; `max(1.0)` is here
-/// rather than at one of the call sites, because a font size of zero would
-/// otherwise make every gap a break.
-pub(crate) fn line_break_gap_pt(font_size: f32) -> f32 {
-    (font_size.max(1.0) * 3.0).max(LINE_BREAK_GAP_FLOOR_PT)
-}
-
-#[cfg(test)]
-#[path = "_tests/column_thresholds__tests.rs"]
-mod tests;

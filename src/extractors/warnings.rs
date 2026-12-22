@@ -9,11 +9,10 @@
 
 #![forbid(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 /// A single structured warning raised during PDF processing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Warning {
     /// The category — used by callers to filter.
     pub category: WarningCategory,
@@ -25,17 +24,14 @@ pub struct Warning {
     /// preserve grep-ability for users transitioning off the stderr
     /// noise.
     pub message: String,
-    /// PDF spec section the warning references, when applicable.
-    /// E.g. "7.3.8.1" for the stream-keyword newline violation.
-    pub spec_section: Option<&'static str>,
 }
 
 /// Coarse-grained category for filtering. Each maps to a target in
-/// `log::warn!` calls — `pdf_oxide::parser`, `pdf_oxide::fonts`,
-/// `pdf_oxide::content`, etc.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// `log::warn!` calls — `crate::parser`, `crate::fonts`,
+/// `crate::content`, etc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum WarningCategory {
     /// PDF spec violations during xref / stream / content-stream parsing.
     /// E.g. "SPEC VIOLATION: No newline after stream keyword".
@@ -240,7 +236,6 @@ pub(crate) fn document_warnings_go_to_thread_sink() -> bool {
 /// operation: each operation that drains the sink starts over), for a defect met on a per-pixel or per-glyph path. The message
 /// is built, formatted and logged only the first time, so a repeat costs one
 /// hash-set lookup.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
 pub(crate) fn push_global_warning_once(key: u64, build: impl FnOnce() -> Warning) {
     if !REPORTED_ONCE.with(|seen| seen.borrow_mut().insert(key)) {
         return;
@@ -298,7 +293,6 @@ fn record(to: RaisedTo, warning: &Warning) {
                         message: format!(
                             "further diagnostics were dropped after the {MAX_SINK_ENTRIES}-entry cap"
                         ),
-                        spec_section: None,
                     },
                 )),
                 std::cmp::Ordering::Greater => {},
@@ -358,21 +352,6 @@ pub fn push_global_warning(warning: Warning) {
     });
 }
 
-/// How many warnings this thread's sink holds: a mark for
-/// [`discard_global_warnings_since`].
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-pub(crate) fn global_warning_mark() -> usize {
-    WARNING_SINK.with(|sink| sink.borrow().len())
-}
-
-/// Drop the warnings pushed since `mark`. For a second pass over content that
-/// was already rendered and reported — the alone pass of a transparency group
-/// — whose warnings would only repeat the first pass's.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-pub(crate) fn discard_global_warnings_since(mark: usize) {
-    WARNING_SINK.with(|sink| sink.borrow_mut().truncate(mark));
-}
-
 /// Log and report content that was left out of the output — a page-tree
 /// branch, a form XObject or an image skipped so the rest of the document
 /// still reads or renders — as a [`WarningCategory::ContentSkipped`] warning.
@@ -384,7 +363,6 @@ pub(crate) fn report_content_skipped(message: String) {
         category: WarningCategory::ContentSkipped,
         page: None,
         message,
-        spec_section: None,
     });
 }
 
@@ -403,15 +381,9 @@ pub fn drain_global_warnings() -> Vec<Warning> {
             message: format!(
                 "{dropped} further diagnostics were dropped after the {MAX_SINK_ENTRIES}-entry cap"
             ),
-            spec_section: None,
         });
     }
     out
-}
-
-/// Snapshot this thread's sink without draining (for tests / observability).
-pub fn snapshot_global_warnings() -> Vec<Warning> {
-    WARNING_SINK.with(|sink| sink.borrow().clone())
 }
 
 /// How many warnings this thread's sink holds.
@@ -507,7 +479,6 @@ impl WarningSink {
                 message: format!(
                     "further diagnostics were dropped after the {MAX_SINK_ENTRIES}-entry cap"
                 ),
-                spec_section: None,
             };
             record(RaisedTo::Document, &marker);
             v.push(marker);
@@ -519,33 +490,6 @@ impl WarningSink {
         }
     }
 
-    /// Snapshot of all warnings raised so far. Returns owned clones so
-    /// the caller can keep them past the document's lifetime.
-    pub fn snapshot(&self) -> Vec<Warning> {
-        self.warnings.lock().map(|v| v.clone()).unwrap_or_default()
-    }
-
-    /// Total warning count.
-    pub fn len(&self) -> usize {
-        self.warnings.lock().map(|v| v.len()).unwrap_or(0)
-    }
-
-    /// True if no warnings have been raised.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Clear all warnings. Used by `PdfDocument::reset_warnings()` for
-    /// callers who want to track per-operation warnings.
-    pub fn clear(&self) {
-        if let Ok(mut v) = self.warnings.lock() {
-            v.clear();
-            if let Ok(mut once) = self.once.lock() {
-                once.clear();
-            }
-        }
-    }
-
     /// Push multiple warnings at once. Used by callers that merge a
     /// drained external sink (e.g. the process-wide global sink) into
     /// the per-document sink under a single lock acquisition.
@@ -554,26 +498,8 @@ impl WarningSink {
             v.extend(warnings);
         }
     }
-
-    /// Drain and return all accumulated warnings.
-    pub fn take(&self) -> Vec<Warning> {
-        if let Ok(mut v) = self.warnings.lock() {
-            // What was kept leaves with the warnings: a condition that
-            // arises again after they were taken is a new report.
-            if let Ok(mut once) = self.once.lock() {
-                once.clear();
-            }
-            std::mem::take(&mut *v)
-        } else {
-            Vec::new()
-        }
-    }
 }
 
 #[cfg(test)]
 #[path = "_tests/warnings__tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "_tests/warnings__sink_scope_tests.rs"]
-mod sink_scope_tests;

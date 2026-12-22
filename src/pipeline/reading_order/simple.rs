@@ -39,10 +39,6 @@ impl ReadingOrderStrategy for SimpleStrategy {
             })
             .collect())
     }
-
-    fn name(&self) -> &'static str {
-        "SimpleStrategy"
-    }
 }
 
 #[cfg(test)]

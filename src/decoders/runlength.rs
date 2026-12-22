@@ -70,10 +70,6 @@ impl StreamDecoder for RunLengthDecoder {
 
         Ok(output)
     }
-
-    fn name(&self) -> &str {
-        "RunLengthDecode"
-    }
 }
 
 /// A stream cut short (§7.4.5 says nothing of recovery): the bytes decoded
@@ -93,7 +89,6 @@ fn recovered_prefix(output: Vec<u8>, fault: String) -> Result<Vec<u8>> {
         category: crate::extractors::warnings::WarningCategory::ContentSkipped,
         page: None,
         message,
-        spec_section: Some("7.4.5"),
     });
     Ok(output)
 }

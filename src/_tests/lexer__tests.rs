@@ -355,17 +355,6 @@ fn test_parse_name_with_invalid_hex_escape() {
     assert_eq!(result, Ok((&b""[..], Token::Name("A#ZZ".to_string()))));
 }
 
-#[test]
-fn test_decode_name_escapes_directly() {
-    // Test the decoder function directly
-    assert_eq!(decode_name_escapes("Type"), "Type");
-    assert_eq!(decode_name_escapes("A#20B"), "A B");
-    assert_eq!(decode_name_escapes("A#20B#23C"), "A B#C");
-    assert_eq!(decode_name_escapes("A#"), "A#"); // Invalid - # at end
-    assert_eq!(decode_name_escapes("A#2"), "A#2"); // Invalid - only 1 digit
-    assert_eq!(decode_name_escapes("A#ZZ"), "A#ZZ"); // Invalid hex
-}
-
 // ========================================================================
 // Keyword Tests
 // ========================================================================
@@ -489,18 +478,6 @@ fn test_multiple_tokens() {
     let (input, tok4) = token(input).unwrap();
     assert_eq!(tok4, Token::True);
     assert_eq!(input, &b""[..]);
-}
-
-#[test]
-fn test_tokens_function() {
-    let input = b"42 /Type (Hello) true";
-    let (remaining, toks) = tokens(input).unwrap();
-    assert_eq!(remaining, &b""[..]);
-    assert_eq!(toks.len(), 4);
-    assert_eq!(toks[0], Token::Integer(42));
-    assert_eq!(toks[1], Token::Name("Type".to_string()));
-    assert_eq!(toks[2], Token::LiteralString(b"Hello"));
-    assert_eq!(toks[3], Token::True);
 }
 
 #[test]

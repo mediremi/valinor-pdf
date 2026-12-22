@@ -109,14 +109,6 @@ pub struct FontInfo {
     /// PDF Spec: ISO 32000-1:2008, Section 9.6.2
     /// Typical values: <80 = light, 80-110 = normal/medium, >110 = bold
     pub stem_v: Option<f32>,
-    /// Ascent above the baseline (fraction of em, from FontDescriptor /Ascent).
-    /// Converted from PDF's 1/1000-em units to a fraction of em (raw value ÷ 1000).
-    /// Defaults to 0.95 when the font descriptor is absent (matching Poppler's fallback).
-    pub ascent: f32,
-    /// Descent below the baseline (fraction of em, from FontDescriptor /Descent).
-    /// Converted from PDF's 1/1000-em units to a fraction of em; always ≤ 0.
-    /// Defaults to -0.35 when the font descriptor is absent (matching Poppler's fallback).
-    pub descent: f32,
     /// The font's own `/Ascent` as a fraction of the em: the font
     /// descriptor's value ÷ 1000, or the built-in metric of a standard 14
     /// font. `None` when the font gives neither and [`Self::ascent`] is the
@@ -157,9 +149,6 @@ pub struct FontInfo {
     /// cannot map is then extracted as U+FFFD, not as the code point.
     /// Decided once, on first use.
     pub cid_codes_are_glyph_ids: std::sync::OnceLock<bool>,
-    /// Whether a Type0 font's CIDFont carries the /FontDescriptor Table 117
-    /// requires: the description of the face it names.
-    pub cid_font_described: bool,
     /// Whether the font's descriptor names a font program (`/FontFile`,
     /// `/FontFile2` or `/FontFile3`), or cannot be read to tell, whether
     /// or not the program loaded. A font that names one is drawn by it, so
@@ -240,27 +229,11 @@ pub struct FontInfo {
     /// CID at all). The renderer resolves `/CIDToGIDMap` and `/W` through
     /// [`FontInfo::cid_for_code`], which consults this first.
     pub encoding_cmap: Option<std::sync::Arc<super::cmap::CidCMap>>,
-    /// Pre-computed byte→char lookup for simple (non-Type0) fonts.
-    /// Index by byte value (0-255). '\0' means "use full char_to_unicode fallback".
-    /// Built lazily on first text decode. Avoids per-byte HashMap lookups.
-    pub byte_to_char_table: std::sync::OnceLock<[char; 256]>,
     /// Lookup tables derived from this font's fields on first use, for the
     /// lookups text extraction makes once per glyph. Not part of the font's
     /// description: build a `FontInfo` with `Default::default()` here.
     #[doc(hidden)]
     pub glyph_tables: GlyphTables,
-    /// No longer read: the font's own lookups remember codes past their
-    /// per-code table in a table of their own. Kept so that code building a
-    /// `FontInfo` field by field still compiles.
-    ///
-    /// Formerly: per-font memo of `char_to_unicode`. Type0/CID fonts have no
-    /// `byte_to_char_table`, so without this each glyph re-runs the decode
-    /// cascade. `Arc<Mutex<…>>` keeps `FontInfo: Clone` (clones share the memo).
-    /// Each entry also records what the decode found to report (a code read
-    /// by guess, or one with no Unicode value), so a memo hit is reported
-    /// like the first decode.
-    pub type0_unicode_memo:
-        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u32, (Option<String>, u8)>>>,
     /// Pre-computed byte→width lookup for simple (non-Type0) fonts.
     /// Index by byte value (0-255). Built lazily on first advance_position call.
     /// Eliminates per-byte bounds check and subtraction in get_glyph_width.
@@ -320,32 +293,6 @@ pub struct FontInfo {
     /// Parsed from `/DW2` (defaults to [`VerticalMetrics::SPEC_DEFAULT`] when
     /// `/DW2` is absent). Held by value because the struct is `Copy`.
     pub cid_default_vertical_metrics: VerticalMetrics,
-    /// `Some(collection)` when this is a Type0 CIDFont referencing one of
-    /// Adobe's predefined CJK base names (`Ryumin-Light`, `GothicBBB-Medium`,
-    /// `STSong-Light`, `MHei-Medium`, `HYSMyeongJo-Medium`, …), has no
-    /// embedded font program (no `/FontFile{,2,3}` key on either the Type0
-    /// wrapper's or the CIDFont descendant's descriptor), AND uses an
-    /// Identity charcode→CID `/Encoding` (Identity-H/V or an
-    /// Adobe-collection identity CMap stream). ISO 32000-2 §9.7.5.2 requires
-    /// a conforming reader to supply glyphs for these character collections;
-    /// the renderer consults this field to route the paint through a bundled
-    /// covering font (see [`super::predefined_cidfont`]) and convert each CID
-    /// through the appropriate [`super::cid_mappings`] table to a Unicode
-    /// code point. The collection follows the descendant's `/CIDSystemInfo`
-    /// Ordering when it names a known collection, falling back to the
-    /// name-derived collection for Identity/unknown orderings.
-    ///
-    /// `None` for every other font, including:
-    /// - Type0 fonts whose CIDFont declares an embedded program — even when
-    ///   that program fails to load/decode, substitution would mask the
-    ///   decode defect; the failure is logged instead;
-    /// - Type0 fonts with a non-Identity predefined CMap (`90ms-RKSJ-H`,
-    ///   `GBK-EUC-H`, …) whose charcodes are raw legacy multi-byte values,
-    ///   not CIDs — unsupported until a charcode→CID CMap pass is wired;
-    /// - Type0 fonts whose base name is not in the predefined registry (we
-    ///   cannot safely guess a substitution);
-    /// - Simple Type1 / TrueType fonts.
-    pub cjk_substitution: Option<super::predefined_cidfont::CharacterCollection>,
     /// The descriptor's `/MissingWidth` when it states one (Table 122): the
     /// width of a code outside FirstChar..LastChar in a font with `/Widths`.
     pub missing_width: Option<f32>,
@@ -551,27 +498,6 @@ impl UnicodeTable {
             },
         };
         page.get(usize::try_from(code & 0xFF).ok()?)
-    }
-}
-
-#[cfg(test)]
-impl UnicodeTable {
-    /// The codes decoded so far, in order: for tests of what a page decodes.
-    fn decoded_codes(&self) -> Vec<u32> {
-        let Some(pages) = self.pages.get() else {
-            return Vec::new();
-        };
-        let mut codes = Vec::new();
-        for (p, page) in pages.iter().enumerate() {
-            if let Some(page) = page.get() {
-                for (k, entry) in page.iter().enumerate() {
-                    if entry.get().is_some() {
-                        codes.push(((p as u32) << 8) | k as u32);
-                    }
-                }
-            }
-        }
-        codes
     }
 }
 
@@ -786,13 +712,6 @@ pub(crate) fn glyph_slot_program(glyphs: u16, drawn: &[u16], long_offsets: bool)
     glyph_slot_program_of(glyphs, drawn, long_offsets, false)
 }
 
-/// [`glyph_slot_program`] with a `cmap` table of its own (its contents are
-/// not read here).
-#[cfg(test)]
-pub(crate) fn glyph_slot_program_with_cmap(glyphs: u16, drawn: &[u16]) -> Vec<u8> {
-    glyph_slot_program_of(glyphs, drawn, false, true)
-}
-
 #[cfg(test)]
 fn glyph_slot_program_of(glyphs: u16, drawn: &[u16], long_offsets: bool, cmap: bool) -> Vec<u8> {
     let mut head = vec![0u8; 54];
@@ -906,9 +825,6 @@ pub struct CIDSystemInfo {
 
     /// Ordering string (e.g., "Japan1", "GB1", "CNS1", "Korea1")
     pub ordering: String,
-
-    /// Supplement number (version of the character collection)
-    pub supplement: i32,
 }
 
 /// Per-CID vertical-writing metrics from a CIDFont's `/W2` array.
@@ -975,69 +891,6 @@ pub(crate) fn wmode_from_predefined_cmap_name(name: &str) -> u8 {
     } else {
         0
     }
-}
-
-/// The Adobe Core-14 width of WinAnsi code `code` in the Standard-14 face
-/// `base_font`, in 1000-unit em — the metrics §9.6.2.2 makes part of those
-/// fonts, read through the same lookup the extractor uses for a Standard-14
-/// font dictionary without `/Widths`. `None` when `base_font` is not one of
-/// the fourteen, or the face has no metric for the code.
-pub(crate) fn standard14_width(base_font: &str, code: u8) -> Option<f32> {
-    let font = FontInfo {
-        base_font: base_font.to_string(),
-        subtype: "Type1".to_string(),
-        encoding: Encoding::Standard("WinAnsiEncoding".to_string()),
-        to_unicode: None,
-        font_weight: None,
-        flags: None,
-        stem_v: None,
-        ascent: crate::model::text::DEFAULT_ASCENT_EM,
-        declared_ascent: None,
-        declared_descent: None,
-        descent: crate::model::text::DEFAULT_DESCENT_EM,
-        embedded_font_data: None,
-        truetype_cmap: std::sync::OnceLock::new(),
-        embedded_glyph_names: std::sync::OnceLock::new(),
-        cid_unicode_guessed: std::sync::OnceLock::new(),
-        load_warnings: Vec::new(),
-        cid_codes_are_glyph_ids: std::sync::OnceLock::new(),
-        cid_font_described: false,
-        names_font_program: false,
-        is_truetype_font: false,
-        widths: None,
-        first_char: None,
-        last_char: None,
-        font_matrix_a: 0.001,
-        type3_em: None,
-        default_width: 500.0,
-        cid_to_gid_map: None,
-        cid_system_info: None,
-        cid_font_type: None,
-        cid_widths: None,
-        cid_default_width: 1000.0,
-        has_explicit_dw: false,
-        cff_gid_map: None,
-        cff_cid_to_gid: None,
-        encoding_cmap: None,
-        multi_char_map: HashMap::new(),
-        byte_to_char_table: std::sync::OnceLock::new(),
-        glyph_tables: Default::default(),
-        type0_unicode_memo: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-        byte_to_width_table: std::sync::OnceLock::new(),
-        weight_memo: std::sync::OnceLock::new(),
-        italic_memo: std::sync::OnceLock::new(),
-        std14_memo: std::sync::OnceLock::new(),
-        name_flags_memo: std::sync::OnceLock::new(),
-        space_width_memo: std::sync::OnceLock::new(),
-        diff_glyph_names: HashMap::new(),
-        base_encoding: None,
-        wmode: 0,
-        cid_vertical_metrics: None,
-        cid_default_vertical_metrics: VerticalMetrics::SPEC_DEFAULT,
-        cjk_substitution: None,
-        missing_width: None,
-    };
-    font.get_standard_font_width(u16::from(code))
 }
 
 /// The glyph names an embedded sfnt program gives, in the order
@@ -1723,85 +1576,6 @@ impl FontInfo {
             })
     }
 
-    /// For each one-byte code of a simple font, whether its embedded program
-    /// has a glyph for it (§9.6.6: the code selects a glyph through the
-    /// encoding, by name in a Type 1 or CFF program, through the `cmap` in a
-    /// TrueType one, §9.6.6.4). `None` when the font embeds no program, or one
-    /// this cannot read, so the question cannot be answered from the program.
-    pub(crate) fn embedded_glyph_codes(&self) -> Option<Box<[bool; 256]>> {
-        if self.subtype == "Type0" || self.subtype == "Type3" {
-            return None;
-        }
-        let data = self.embedded_font_data.as_deref()?;
-        let mut present = Box::new([false; 256]);
-        if super::type1_program::Type1Program::looks_like_type1(data) {
-            let program = self.type1_program()?;
-            for code in 0..=255u8 {
-                present[usize::from(code)] = self
-                    .type1_glyph_name(code, &program)
-                    .is_some_and(|name| name != ".notdef" && program.has_glyph(&name));
-            }
-            return Some(present);
-        }
-        let face = counted_face_parse(data, 0).ok()?;
-        let truetype = face.tables().glyf.is_some();
-        // A TrueType program with no cmap selects glyphs by nothing this can
-        // read: no answer, rather than "no glyph".
-        if truetype && face.tables().cmap.is_none() {
-            return None;
-        }
-        // A program with no Unicode subtable cannot be reached by §9.6.6.4's
-        // name route at all; a reader then finds glyphs by the code, as the
-        // renderer does: in a (3,0) table (also in its 0xF0xx range) whatever
-        // the Symbolic flag says, then in (1,0). With a Unicode subtable the
-        // name route is the answer, and a code it finds no glyph for has none
-        // (the byte would select some other glyph).
-        let unicode_cmap = face.tables().cmap.is_some_and(|c| {
-            c.subtables.into_iter().any(|s| {
-                matches!(
-                    (s.platform_id, s.encoding_id),
-                    (ttf_parser::PlatformId::Windows, 1 | 10)
-                        | (ttf_parser::PlatformId::Unicode, _)
-                )
-            })
-        });
-        let by_code = |code: u8| -> Option<u16> {
-            if unicode_cmap {
-                return None;
-            }
-            let c = u32::from(code);
-            let subtables = face.tables().cmap?.subtables;
-            subtables
-                .into_iter()
-                .filter(|s| {
-                    matches!(
-                        (s.platform_id, s.encoding_id),
-                        (ttf_parser::PlatformId::Windows, 0)
-                            | (ttf_parser::PlatformId::Macintosh, 0)
-                    )
-                })
-                .find_map(|s| [c, 0xF000 + c].into_iter().find_map(|cp| s.glyph_index(cp)))
-                .map(|g| g.0)
-                .filter(|&g| g != 0)
-        };
-        for code in 0..=255u8 {
-            let gid = if truetype {
-                self.simple_truetype_gid(&face, code)
-                    .or_else(|| by_code(code))
-            } else if let Some(map) = self.cff_gid_map() {
-                map.get(&code).copied().filter(|&g| g != 0)
-            } else {
-                self.truetype_glyph_name(code)
-                    .filter(|name| name != ".notdef")
-                    .and_then(|name| face.glyph_index_by_name(&name))
-                    .map(|g| g.0)
-                    .filter(|&g| g != 0)
-            };
-            present[usize::from(code)] = gid.is_some();
-        }
-        Some(present)
-    }
-
     fn glyph_name_for_code(&self, char_code: u32) -> Option<&str> {
         if let Some(name) = self.diff_glyph_names.get(&(char_code as u8)) {
             return Some(name.as_str());
@@ -1891,7 +1665,7 @@ impl FontInfo {
                     )
                 })
                 .ok()?;
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             doc.note_font_program_decode();
             let data = doc
                 .decode_stream_with_encryption(&stream, program_ref)
@@ -1943,9 +1717,9 @@ impl FontInfo {
     /// # Examples
     ///
     /// ```no_run
-    /// use pdf_oxide::document::PdfDocument;
-    /// use pdf_oxide::fonts::FontInfo;
-    /// use pdf_oxide::object::ObjectRef;
+    /// use crate::document::PdfDocument;
+    /// use crate::fonts::FontInfo;
+    /// use crate::object::ObjectRef;
     ///
     /// # fn example(doc: PdfDocument, font_ref: ObjectRef) -> Result<(), Box<dyn std::error::Error>> {
     /// let font_obj = doc.load_object(font_ref)?;
@@ -2003,7 +1777,6 @@ impl FontInfo {
                 category: crate::extractors::warnings::WarningCategory::Type3Font,
                 page: None,
                 message: msg,
-                spec_section: Some("9.6.4"),
             });
         }
 
@@ -2288,7 +2061,6 @@ impl FontInfo {
                                  predefined CMaps of Table 118; its codes are mapped to CIDs \
                                  by approximation, so glyphs and widths may be wrong"
                             ),
-                            spec_section: Some("9.7.5.2"),
                         };
                         doc.push_structured_warning(warning.clone());
                         load_warnings.push(warning);
@@ -2857,25 +2629,12 @@ impl FontInfo {
         let standard = (subtype != "Type3")
             .then(|| standard_font_metrics(&base_font))
             .flatten();
-        let (default_ascent, default_descent) = standard.unwrap_or((
+        let (_default_ascent, _default_descent) = standard.unwrap_or((
             crate::model::text::DEFAULT_ASCENT_EM,
             crate::model::text::DEFAULT_DESCENT_EM,
         ));
         let declared_ascent = raw_ascent.map(|v| v / 1000.0).or(standard.map(|m| m.0));
         let declared_descent = raw_descent.map(|v| v / 1000.0).or(standard.map(|m| m.1));
-        let ascent = raw_ascent.map(|v| v / 1000.0).unwrap_or(default_ascent);
-        // PDF Descent should be ≤ 0 (below baseline). Some PDFs store it as a positive
-        // magnitude; Poppler normalizes by negating. Mirror that here.
-        let descent = raw_descent
-            .map(|v| {
-                let d = v / 1000.0;
-                if d > 0.0 {
-                    -d
-                } else {
-                    d
-                }
-            })
-            .unwrap_or(default_descent);
 
         // Final writing-mode resolution.
         //
@@ -2906,91 +2665,6 @@ impl FontInfo {
                 );
             }
         }
-
-        // Detect Adobe predefined CIDFont substitution candidates.
-        // Conditions (all must hold):
-        //   1. Type0 font (the only place predefined CMaps are referenced).
-        //   2. No embedded font program — neither the Type0 wrapper's nor the
-        //      CIDFont descendant's FontDescriptor carries a `/FontFile{,2,3}`
-        //      KEY. Key presence (not extraction success) is what gates here:
-        //      a present-but-undecodable program means the document embeds its
-        //      own outlines and the decode failure must surface as a warning,
-        //      not be masked by a silent sans-serif substitution.
-        //   3. The /Encoding resolves to an Identity charcode→CID mapping
-        //      (Identity-H/V or an Adobe-collection identity CMap stream).
-        //      Non-Identity predefined CMaps (90ms-RKSJ-H, GBK-EUC-H, …) carry
-        //      raw legacy multi-byte codes, not CIDs — substituting would
-        //      index the CID→Unicode tables with Shift-JIS / EUC values and
-        //      paint wrong glyphs. Those CMaps stay unsubstituted until a
-        //      charcode→CID CMap pass is wired.
-        //   4. The base font name (after subset-prefix + CMap-suffix strip)
-        //      matches one of the registered predefined names from
-        //      Adobe's Technical Notes for the Japanese, Chinese and Korean
-        //      character collections.
-        // The character collection comes from the descendant's /CIDSystemInfo
-        // Ordering when it names a known collection (it is authoritative for
-        // CID semantics per ISO 32000-1 §9.7.3); the name-derived collection
-        // is the fallback for Identity/unknown orderings.
-        // When all hold, the renderer routes the paint through the bundled
-        // covering font; otherwise we leave `cjk_substitution` at `None` and
-        // the existing render path runs unchanged.
-        let cjk_substitution = if subtype == "Type0"
-            && !has_font_program
-            && embedded_font_data.is_none()
-            && matches!(encoding, Encoding::Identity)
-        {
-            use super::predefined_cidfont::CharacterCollection;
-            let name_collection = super::predefined_cidfont::is_predefined(&base_font);
-            let ordering_collection = cid_system_info
-                .as_ref()
-                .and_then(|info| CharacterCollection::from_ordering(&info.ordering));
-            let collection = match (name_collection, ordering_collection) {
-                (Some(n), Some(o)) if n != o => {
-                    log::info!(
-                        "Font '{}': base name implies collection {:?} but \
-                         /CIDSystemInfo Ordering says {:?}; trusting CIDSystemInfo",
-                        base_font,
-                        n,
-                        o
-                    );
-                    Some(o)
-                },
-                (Some(n), _) => Some(n),
-                (None, _) => None,
-            };
-            if let Some(c) = collection {
-                log::info!(
-                    "Font '{}': flagged for CJK predefined-CIDFont substitution \
-                     (collection {:?}); no embedded outlines, base name is an \
-                     Adobe predefined CIDFont per ISO 32000-2 §9.7.5.2",
-                    base_font,
-                    c
-                );
-            }
-            collection
-        } else {
-            if subtype == "Type0" && super::predefined_cidfont::is_predefined(&base_font).is_some()
-            {
-                if has_font_program && embedded_font_data.is_none() {
-                    log::warn!(
-                        "Font '{}': /FontFile{{,2,3}} present but the font program \
-                         failed to load/decode (see warnings above); NOT substituting \
-                         the bundled CJK fallback — glyphs for this font will not render",
-                        base_font
-                    );
-                } else if !has_font_program && !matches!(encoding, Encoding::Identity) {
-                    log::info!(
-                        "Font '{}': Adobe predefined CIDFont without embedded outlines, \
-                         but /Encoding is a non-Identity CMap — charcodes are not CIDs, \
-                         so CJK substitution is skipped",
-                        base_font
-                    );
-                }
-            }
-            None
-        };
-        let cid_font_described =
-            subtype == "Type0" && Self::descendant_has_descriptor(font_dict, doc);
         let descriptor_unreadable = font_dict.get("FontDescriptor").is_some_and(|slot| {
             Self::resolve_descriptor(slot, doc).is_none_or(|d| d.as_dict().is_none())
         });
@@ -3004,8 +2678,6 @@ impl FontInfo {
             font_weight,
             flags,
             stem_v,
-            ascent,
-            descent,
             declared_ascent,
             declared_descent,
             embedded_font_data,
@@ -3014,7 +2686,6 @@ impl FontInfo {
             cid_unicode_guessed: std::sync::OnceLock::new(),
             load_warnings,
             cid_codes_are_glyph_ids: std::sync::OnceLock::new(),
-            cid_font_described,
             names_font_program,
             is_truetype_font,
             cid_to_gid_map,
@@ -3033,14 +2704,10 @@ impl FontInfo {
             cff_cid_to_gid,
             encoding_cmap,
             multi_char_map: diff_multi_char_map,
-            byte_to_char_table: std::sync::OnceLock::new(),
             glyph_tables: GlyphTables {
                 cff_gid_lazy,
                 ..Default::default()
             },
-            type0_unicode_memo: std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
             byte_to_width_table: std::sync::OnceLock::new(),
             weight_memo: std::sync::OnceLock::new(),
             italic_memo: std::sync::OnceLock::new(),
@@ -3052,7 +2719,6 @@ impl FontInfo {
             wmode,
             cid_vertical_metrics,
             cid_default_vertical_metrics,
-            cjk_substitution,
             missing_width,
         })
     }
@@ -3109,28 +2775,7 @@ impl FontInfo {
             supplement
         );
 
-        Ok(CIDSystemInfo {
-            registry,
-            ordering,
-            supplement,
-        })
-    }
-
-    /// Whether a Type0 font's CIDFont has a /FontDescriptor (Table 117).
-    fn descendant_has_descriptor(font_dict: &HashMap<String, Object>, doc: &PdfDocument) -> bool {
-        let resolve = |o: &Object| match o.as_reference() {
-            Some(r) => doc.load_object(r).ok(),
-            None => Some(o.clone()),
-        };
-        font_dict
-            .get("DescendantFonts")
-            .and_then(resolve)
-            .and_then(|a| a.as_array()?.first().cloned())
-            .and_then(|d| resolve(&d))
-            .is_some_and(|d| {
-                d.as_dict()
-                    .is_some_and(|d| d.contains_key("FontDescriptor"))
-            })
+        Ok(CIDSystemInfo { registry, ordering })
     }
 
     /// Phase 3: Parse DescendantFonts array for Type0 fonts
@@ -4767,24 +4412,12 @@ impl FontInfo {
             // The parsed program is kept for extraction too; the outlines
             // only by a build that draws.
             program
-                + if cfg!(feature = "rendering") {
-                    GLYPH_OUTLINES_MAX_BYTES
-                } else {
-                    0
-                }
         } else {
             0
         };
         // The struct itself and its small tables, and the per-code text
         // table at its fixed limit.
         1024 + program + drawn + to_unicode + encoding_cmap + tables + UnicodeTable::MAX_BYTES
-    }
-
-    /// The CID a character code selects in a Type0 font (§9.7.5).
-    ///
-    /// See `Self::cid_of`, which takes codes of up to four bytes.
-    pub fn cid_for_code(&self, code: u16) -> u16 {
-        self.cid_of(u32::from(code))
     }
 
     /// The CID character code `code` selects in a Type0 font (§9.7.5).
@@ -4946,7 +4579,7 @@ impl FontInfo {
     /// # Examples
     ///
     /// ```no_run
-    /// # use pdf_oxide::fonts::FontInfo;
+    /// # use crate::fonts::FontInfo;
     /// # fn example(font: &FontInfo) {
     /// if let Some(unicode) = font.char_to_unicode(0x41) {
     ///     println!("Character: {}", unicode); // Should print "A"
@@ -4983,7 +4616,7 @@ impl FontInfo {
     /// # Examples
     ///
     /// ```no_run
-    /// use pdf_oxide::fonts::FontInfo;
+    /// use crate::fonts::FontInfo;
     ///
     /// # fn example(font: &FontInfo) {
     /// // Get width for character 'A' (code 65)
@@ -6066,17 +5699,6 @@ impl FontInfo {
             Encoding::Custom(map) => !map.is_empty() && bytes.iter().all(|b| map.contains_key(b)),
             _ => false,
         }
-    }
-
-    /// Returns a 256-element array: non-'\0' = single printable char, '\0' = needs fallback.
-    /// Control chars (except tab/newline/cr), multi-char, and \u{FFFD} are stored as '\0'.
-    ///
-    /// Each entry is [`Self::byte_char`] of its byte, so building the table
-    /// decodes all 256 codes; a caller reading a few codes asks
-    /// [`Self::byte_char`] instead.
-    pub fn get_byte_to_char_table(&self) -> &[char; 256] {
-        self.byte_to_char_table
-            .get_or_init(|| std::array::from_fn(|i| self.byte_char(i as u8)))
     }
 
     /// The entry of [`Self::get_byte_to_char_table`] for one byte, decoded
@@ -7978,13 +7600,6 @@ impl FontInfo {
             .any(|&base| name == base || name.split('+').next_back() == Some(base))
     }
 
-    /// The character collection a composite font's CIDs belong to — the
-    /// `/CIDSystemInfo` `/Ordering` (§9.7.3, Table 116): `GB1`, `CNS1`,
-    /// `Japan1`, `Korea1`, `Identity`, or a producer's own name.
-    pub fn character_collection(&self) -> Option<&str> {
-        self.cid_system_info.as_ref().map(|c| c.ordering.as_str())
-    }
-
     /// Did the file's `/Differences` array name a glyph for this code?
     ///
     /// **`diff_glyph_names`, not the `Encoding::Custom` map.** The Custom map is
@@ -8026,7 +7641,7 @@ impl FontInfo {
     /// # Examples
     ///
     /// ```ignore
-    /// use pdf_oxide::fonts::FontInfo;
+    /// use crate::fonts::FontInfo;
     ///
     /// let font_info = /* ... load font ... */;
     /// if let Some(ch) = font_info.get_encoded_char(0x64) {
@@ -8060,31 +7675,6 @@ impl FontInfo {
             },
         }
     }
-
-    /// Check if font has custom encoding.
-    ///
-    /// Custom encoding support
-    ///
-    /// Returns true if the font uses a custom encoding with /Differences array,
-    /// which overrides standard encoding for specific character codes.
-    ///
-    /// # Returns
-    ///
-    /// true if the font has a custom encoding, false otherwise
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// use pdf_oxide::fonts::FontInfo;
-    ///
-    /// let font_info = /* ... load font ... */;
-    /// if font_info.has_custom_encoding() {
-    ///     println!("Font uses custom encoding");
-    /// }
-    /// ```
-    pub fn has_custom_encoding(&self) -> bool {
-        matches!(self.encoding, Encoding::Custom(_))
-    }
 }
 
 /// Map a PDF glyph name to a Unicode character.
@@ -8109,7 +7699,7 @@ impl FontInfo {
 /// # Examples
 ///
 /// ```ignore
-/// # use pdf_oxide::fonts::font_dict::glyph_name_to_unicode;
+/// # use crate::fonts::font_dict::glyph_name_to_unicode;
 /// assert_eq!(glyph_name_to_unicode("bullet"), Some('•'));
 /// assert_eq!(glyph_name_to_unicode("emdash"), Some('—'));
 /// assert_eq!(glyph_name_to_unicode("A"), Some('A'));
@@ -8598,7 +8188,6 @@ fn missing_tounicode_warning(base_font: &str) -> crate::extractors::warnings::Wa
         category: crate::extractors::warnings::WarningCategory::ToUnicodeMissing,
         page: None,
         message: format!("Type0 font '{base_font}' has no ToUnicode entry!"),
-        spec_section: Some("9.10.2"),
     }
 }
 
@@ -9045,7 +8634,7 @@ fn _old_glyph_name_to_unicode_removed() {
 /// # Examples
 ///
 /// ```ignore
-/// # use pdf_oxide::fonts::font_dict::is_ligature_char;
+/// # use crate::fonts::font_dict::is_ligature_char;
 /// assert_eq!(is_ligature_char('ﬁ'), true); // U+FB01
 /// assert_eq!(is_ligature_char('ﬂ'), true); // U+FB02
 /// assert_eq!(is_ligature_char('A'), false);
@@ -9079,7 +8668,7 @@ fn is_ligature_char(c: char) -> bool {
 /// # Examples
 ///
 /// ```ignore
-/// # use pdf_oxide::fonts::font_dict::expand_ligature_char;
+/// # use crate::fonts::font_dict::expand_ligature_char;
 /// assert_eq!(expand_ligature_char('ﬁ'), Some("fi"));
 /// assert_eq!(expand_ligature_char('ﬂ'), Some("fl"));
 /// assert_eq!(expand_ligature_char('A'), None);

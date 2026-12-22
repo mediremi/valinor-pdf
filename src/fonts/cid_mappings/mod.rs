@@ -38,15 +38,6 @@ pub enum CidUnicode {
 }
 
 impl CidUnicode {
-    /// The first code point: the character itself, or the base character of
-    /// a sequence.
-    pub fn first(self) -> u32 {
-        match self {
-            CidUnicode::One(u) => u,
-            CidUnicode::Sequence(s) => s[0],
-        }
-    }
-
     /// The value as text, or `None` if a code point is not a scalar value.
     pub fn to_text(self) -> Option<String> {
         match self {
@@ -66,52 +57,6 @@ pub fn lookup(collection: CharacterCollection, cid: u16) -> Option<CidUnicode> {
         CharacterCollection::AdobeKorea1 => adobe_korea1::lookup(cid),
         CharacterCollection::AdobeKR => adobe_kr::lookup(cid),
     }
-}
-
-/// The highest CID `collection`'s table maps.
-pub fn max_cid(collection: CharacterCollection) -> u16 {
-    match collection {
-        CharacterCollection::AdobeGB1 => adobe_gb1::MAX_GB1_CID,
-        CharacterCollection::AdobeJapan1 => adobe_japan1::MAX_JAPAN1_CID,
-        CharacterCollection::AdobeCNS1 => adobe_cns1::MAX_CNS1_CID,
-        CharacterCollection::AdobeKorea1 => adobe_korea1::MAX_KOREA1_CID,
-        CharacterCollection::AdobeKR => adobe_kr::MAX_KR_CID,
-    }
-}
-
-/// Look up the Unicode code point for a CID in Adobe-GB1 (Simplified
-/// Chinese): the first code point of its value.
-#[inline]
-pub fn lookup_adobe_gb1(cid: u16) -> Option<u32> {
-    adobe_gb1::lookup(cid).map(CidUnicode::first)
-}
-
-/// Look up the Unicode code point for a CID in Adobe-Japan1 (Japanese): the
-/// first code point of its value.
-#[inline]
-pub fn lookup_adobe_japan1(cid: u16) -> Option<u32> {
-    adobe_japan1::lookup(cid).map(CidUnicode::first)
-}
-
-/// Look up the Unicode code point for a CID in Adobe-CNS1 (Traditional
-/// Chinese): the first code point of its value.
-#[inline]
-pub fn lookup_adobe_cns1(cid: u16) -> Option<u32> {
-    adobe_cns1::lookup(cid).map(CidUnicode::first)
-}
-
-/// Look up the Unicode code point for a CID in Adobe-Korea1 (Korean): the
-/// first code point of its value.
-#[inline]
-pub fn lookup_adobe_korea1(cid: u16) -> Option<u32> {
-    adobe_korea1::lookup(cid).map(CidUnicode::first)
-}
-
-/// Look up the Unicode code point for a CID in Adobe-KR (Korean): the first
-/// code point of its value.
-#[inline]
-pub fn lookup_adobe_kr(cid: u16) -> Option<u32> {
-    adobe_kr::lookup(cid).map(CidUnicode::first)
 }
 
 /// look up Unicode code point for a CID in

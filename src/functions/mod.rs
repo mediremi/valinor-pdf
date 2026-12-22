@@ -535,26 +535,6 @@ impl Program {
     }
 }
 
-/// How many times [`Program::compile`] has parsed a program on this thread.
-///
-/// A compiled `Program` is meant to be reused: the doc on [`Program`] says to
-/// compile once and evaluate many times, because a shading evaluates its
-/// function once per grid point and an image tint transform once per pixel.
-/// That intent is invisible to a test unless the count is observable, so this
-/// counter exists to let one assert compile-once directly rather than by
-/// timing, which would be flaky and would not say *why* it got slower.
-///
-/// The count is **per thread**. A process-wide counter would be read by
-/// concurrent tests as each other's compiles, which makes an exact
-/// compile-once assertion impossible to write; per-thread, each caller sees
-/// only the work it caused.
-///
-/// Test-only, so a release build carries neither the cell nor the increment.
-#[cfg(test)]
-pub(crate) fn compile_count() -> usize {
-    COMPILE_COUNT.with(|c| c.get())
-}
-
 #[cfg(test)]
 thread_local! {
     static COMPILE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -569,23 +549,9 @@ fn note_compile() {
 #[cfg(not(test))]
 fn note_compile() {}
 
-/// Evaluate a Type 4 PostScript calculator program.
-///
-/// `program` is the raw stream content (e.g. `{ dup 0.84 mul ... }`).
-/// `inputs` are pushed onto the stack before execution.
-/// After execution the remaining stack values are returned as the output.
-///
-/// This compiles and evaluates the program in one shot. For per-pixel
-/// evaluation (e.g. a Separation tint transform applied to every sample),
-/// use [`Program::compile`] once and call [`Program::evaluate`] many times.
-pub fn evaluate_type4(program: &[u8], inputs: &[f64]) -> Result<Vec<f64>> {
-    Program::compile(program)?.evaluate(inputs)
-}
-
 /// Clip `values` to the `[min max]` pairs of `bounds` — a function's
 /// `/Domain` for its inputs or `/Range` for its outputs (§7.10.1: they "shall
 /// be clipped"). A value without a pair of its own is left as it is.
-#[cfg_attr(not(feature = "rendering"), allow(dead_code))]
 /// Cubic interpolation within a cell of a sampled function (§7.10.2,
 /// Table 39 /Order 3): the cubic between samples `f1` and `f2` at fraction
 /// `t`, its slopes there the central differences `(f2 - f0) / 2` and

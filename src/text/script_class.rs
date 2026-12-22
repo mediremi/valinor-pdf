@@ -190,20 +190,6 @@ pub(crate) fn is_fullwidth_or_math_op(c: char) -> bool {
     )
 }
 
-/// The width of `text` in display columns (Unicode East Asian Width, UAX
-/// #11): an ideograph, kana, Hangul syllable or full-width form takes two,
-/// any other character one. A length bound in columns holds a line of
-/// Chinese and a line of English set to the same measure alike, where a
-/// count of characters made the Chinese half as long and a count of
-/// segmented words twice as long.
-pub(crate) fn display_columns(text: &str) -> usize {
-    // No ASCII glyph is wide.
-    if text.is_ascii() {
-        return text.len();
-    }
-    text.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum()
-}
-
 /// How many display columns the glyphs of `text` take: a combining mark none,
 /// a wide glyph two, the rest one; white space only where `with_spaces`.
 pub(crate) fn display_columns_of(text: &str, with_spaces: bool) -> usize {

@@ -183,8 +183,8 @@ impl PageLabelExtractor {
     /// # Example
     ///
     /// ```no_run
-    /// use pdf_oxide::document::PdfDocument;
-    /// use pdf_oxide::extractors::page_labels::PageLabelExtractor;
+    /// use crate::document::PdfDocument;
+    /// use crate::extractors::page_labels::PageLabelExtractor;
     ///
     /// let mut doc = PdfDocument::open("book.pdf")?;
     /// let labels = PageLabelExtractor::extract(&mut doc)?;
@@ -192,7 +192,7 @@ impl PageLabelExtractor {
     /// for range in &labels {
     ///     println!("Page {} starts with style {:?}", range.start_page, range.style);
     /// }
-    /// # Ok::<(), pdf_oxide::error::Error>(())
+    /// # Ok::<(), crate::error::Error>(())
     /// ```
     pub fn extract(doc: &PdfDocument) -> Result<Vec<PageLabelRange>> {
         // Label prefixes are encrypted strings: a locked document refuses.
@@ -216,47 +216,6 @@ impl PageLabelExtractor {
 
         // Parse the number tree
         Self::parse_number_tree(doc, &page_labels_obj)
-    }
-
-    /// Get the label for a specific page.
-    ///
-    /// # Arguments
-    ///
-    /// * `ranges` - The page label ranges (from `extract`)
-    /// * `page_index` - Zero-based page index
-    ///
-    /// # Returns
-    ///
-    /// The formatted page label, or a default decimal label if no
-    /// label range covers the page.
-    pub fn get_label(ranges: &[PageLabelRange], page_index: usize) -> String {
-        // Find the range that applies to this page
-        // (the last range with start_page <= page_index)
-        let range = ranges.iter().rev().find(|r| r.start_page <= page_index);
-
-        match range {
-            Some(r) => r.format_label(page_index),
-            None => {
-                // No label defined, use default (1-based page number)
-                (page_index + 1).to_string()
-            },
-        }
-    }
-
-    /// Get labels for all pages in a document.
-    ///
-    /// # Arguments
-    ///
-    /// * `ranges` - The page label ranges (from `extract`)
-    /// * `page_count` - Total number of pages in the document
-    ///
-    /// # Returns
-    ///
-    /// A vector of page labels, one for each page.
-    pub fn get_all_labels(ranges: &[PageLabelRange], page_count: usize) -> Vec<String> {
-        (0..page_count)
-            .map(|i| Self::get_label(ranges, i))
-            .collect()
     }
 }
 

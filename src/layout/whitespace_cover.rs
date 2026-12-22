@@ -113,13 +113,6 @@ thread_local! {
     static CANDIDATE_OBSTACLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many obstacles this thread's searches have read, and how many the
-/// candidates they examined held.
-#[cfg(test)]
-pub(crate) fn obstacle_reads_and_held() -> (usize, usize) {
-    (OBSTACLE_READS.with(|n| n.get()), CANDIDATE_OBSTACLES.with(|n| n.get()))
-}
-
 #[inline]
 fn count_candidate_obstacles(n: usize) {
     #[cfg(test)]

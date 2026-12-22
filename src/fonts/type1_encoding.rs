@@ -18,20 +18,6 @@
 
 use std::collections::HashMap;
 
-/// Parse the encoding from a Type 1 font program.
-///
-/// Scans the clear text section of the font program for `/Encoding` array
-/// definitions and extracts `dup CODE /GLYPHNAME put` entries.
-///
-/// Returns a HashMap mapping character codes (u8) to Unicode characters,
-/// or None if no custom encoding is found. A code whose glyph name stands for
-/// several characters (`f_f_i`) has no single character and is left out;
-/// `parse_type1_encoding_text` keeps it.
-pub fn parse_type1_encoding(font_data: &[u8]) -> Option<HashMap<u8, char>> {
-    let map = super::font_dict::single_char_entries(&parse_type1_encoding_text(font_data)?);
-    (!map.is_empty()).then_some(map)
-}
-
 /// [`parse_type1_encoding`] as code → text, the text of a compound glyph
 /// name being every component's character (Adobe Glyph List specification
 /// section 2: `f_f_i` → "ffi").

@@ -10,6 +10,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Error types that can occur during PDF processing.
 #[derive(Debug, thiserror::Error)]
 #[allow(clippy::enum_variant_names)] // "Invalid" prefix is intentional for clarity
+#[allow(dead_code)] // some are only made by what this fork leaves out
 pub enum Error {
     /// Invalid PDF header (expected '%PDF-')
     #[error("Invalid PDF header: expected '%PDF-', found '{0}'")]
@@ -168,38 +169,6 @@ pub enum Error {
         /// Why it could not be read.
         reason: String,
     },
-}
-
-// The C ABI and the WASM binding read it; a wasm32 build without the WASM
-// binding has neither.
-#[cfg(any(not(target_arch = "wasm32"), feature = "wasm"))]
-impl Error {
-    /// The C ABI error code of this error (`src/ffi.rs`): 2 for I/O, 3 for a
-    /// document that does not parse, 4 for layout analysis, 1 for an invalid
-    /// operation and for a password that does not open the document (the
-    /// argument is what is wrong), 8 for an unsupported capability, and 5
-    /// otherwise. The bindings carry it as their errors' code.
-    pub(crate) fn c_abi_code(&self) -> i32 {
-        match self {
-            Error::Io(_) => 2,
-            Error::InvalidHeader(_)
-            | Error::UnsupportedVersion(_)
-            | Error::ParseError { .. }
-            | Error::ParseWarning { .. }
-            | Error::InvalidXref
-            | Error::ObjectNotFound(_, _)
-            | Error::InvalidObjectType { .. }
-            | Error::UnexpectedEof
-            | Error::InvalidPdf(_)
-            | Error::Decode(_)
-            | Error::ResourceUnreadable { .. } => 3,
-            Error::LayoutAnalysis(_) => 4,
-            Error::InvalidOperation(_) => 1,
-            Error::EncryptedPdf => 1,
-            Error::Unsupported(_) | Error::UnsupportedFilter(_) | Error::Barcode(_) => 8,
-            _ => 5,
-        }
-    }
 }
 
 #[cfg(test)]

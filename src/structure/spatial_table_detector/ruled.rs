@@ -1193,18 +1193,6 @@ pub(crate) fn grid_text_sizes() -> usize {
     GRID_TEXT_SIZES.with(|n| n.get())
 }
 
-/// How many column rules this thread's highlight checks have visited.
-#[cfg(test)]
-pub(crate) fn rule_visits() -> usize {
-    RULE_VISITS.with(|n| n.get())
-}
-
-/// How many times this thread has extracted a set of rules' edges.
-#[cfg(test)]
-pub(crate) fn edge_extractions() -> usize {
-    EDGE_EXTRACTIONS.with(|n| n.get())
-}
-
 #[inline]
 fn count_rule_visit() {
     #[cfg(test)]
@@ -7362,15 +7350,6 @@ pub(super) fn lines_clear_of_text(
     lines.iter().filter(|l| !over_text(l)).cloned().collect()
 }
 
-/// Detect tables using vector lines and text spans (main entry point for hybrid detection).
-pub fn detect_tables_with_lines(
-    spans: &[TextSpan],
-    lines: &[crate::elements::PathContent],
-    config: &TableDetectionConfig,
-) -> Vec<Table> {
-    detect_tables_with_lines_sharing(spans, lines, config, &std::cell::OnceCell::new())
-}
-
 /// `tables` without the rows of one that a larger table reads: a row every
 /// span of which is a cell's of a table with more rows. Two ruled grids drawn
 /// overlapping by a stroke or two — a title strip over a table, its lower
@@ -8019,10 +7998,6 @@ pub(crate) fn detect_tables_with_lines_sharing(
 #[cfg(test)]
 #[path = "_tests/ruled__index_equivalence_tests.rs"]
 mod index_equivalence_tests;
-
-#[cfg(test)]
-#[path = "_tests/ruled__paper_coloured_fill_tests.rs"]
-mod paper_coloured_fill_tests;
 
 #[cfg(test)]
 #[path = "_tests/ruled__rule_reach_tests.rs"]

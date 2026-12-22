@@ -16,7 +16,7 @@
 //! batches or when reclaiming memory.
 //!
 //! ```no_run
-//! use pdf_oxide::fonts::global_cache::{clear_global_font_cache, global_font_cache_stats};
+//! use crate::fonts::global_cache::{clear_global_font_cache, global_font_cache_stats};
 //!
 //! // Process many PDFs... fonts are cached automatically
 //!
@@ -201,10 +201,6 @@ impl FifoFontCache {
         }
     }
 
-    fn get(&self, key: u64) -> Option<Arc<FontInfo>> {
-        self.entries.get(&key).map(|e| Arc::clone(&e.font))
-    }
-
     /// The font under `key` only when it was stored with `digest`; an entry
     /// under the same key with another digest (or none) is a miss.
     fn get_checked(&self, key: u64, digest: &FontDigest) -> Option<Arc<FontInfo>> {
@@ -212,10 +208,6 @@ impl FifoFontCache {
             .get(&key)
             .filter(|e| e.digest.as_ref() == Some(digest))
             .map(|e| Arc::clone(&e.font))
-    }
-
-    fn insert(&mut self, key: u64, font: Arc<FontInfo>) {
-        self.insert_entry(key, None, font);
     }
 
     fn insert_checked(&mut self, key: u64, digest: FontDigest, font: Arc<FontInfo>) {
@@ -250,30 +242,6 @@ impl FifoFontCache {
             }
         }
     }
-
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    fn capacity(&self) -> usize {
-        self.max_entries
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.bytes = 0;
-    }
-
-    fn set_capacity(&mut self, new_max: usize) {
-        self.max_entries = new_max;
-        self.evict_to_bounds();
-    }
-
-    fn set_byte_budget(&mut self, new_max: usize) {
-        self.max_bytes = new_max;
-        self.evict_to_bounds();
-    }
 }
 
 /// Global singleton font cache, initialized on first access.
@@ -283,41 +251,6 @@ static GLOBAL_FONT_CACHE: OnceLock<RwLock<FifoFontCache>> = OnceLock::new();
 fn cache() -> &'static RwLock<FifoFontCache> {
     GLOBAL_FONT_CACHE
         .get_or_init(|| RwLock::new(FifoFontCache::new(DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BYTES)))
-}
-
-/// Look up a font in the global cross-document cache by a bare 64-bit key.
-///
-/// Returns the entry stored under `identity_hash`, whatever font it is: the
-/// key is not checked against the font's content. Document loading does not
-/// use this function; it looks fonts up by their full SHA-256 identity, and
-/// an entry stored through [`global_font_cache_insert`] is never served to it.
-#[deprecated(
-    since = "0.3.80",
-    note = "unchecked 64-bit key; document loading looks fonts up by their full SHA-256 \
-            identity and never reads entries stored through `global_font_cache_insert`"
-)]
-pub fn global_font_cache_get(identity_hash: u64) -> Option<Arc<FontInfo>> {
-    // Concurrent read lock; on poison (another thread panicked) skip the cache
-    // rather than propagating the panic — font loading should still work.
-    cache().read().ok()?.get(identity_hash)
-}
-
-/// Insert a font into the global cross-document cache under a bare 64-bit
-/// key, replacing any entry under that key.
-///
-/// The entry carries no content digest, so document loading — which looks
-/// fonts up by their full SHA-256 identity — never serves it; only
-/// [`global_font_cache_get`] reads it back. It does count toward the cache's
-/// entry and byte bounds.
-#[deprecated(
-    since = "0.3.80",
-    note = "unchecked 64-bit key; document loading never serves an entry stored here, \
-            it caches fonts by their full SHA-256 identity itself"
-)]
-pub fn global_font_cache_insert(identity_hash: u64, font: Arc<FontInfo>) {
-    if let Ok(mut guard) = cache().write() {
-        guard.insert(identity_hash, font);
-    }
 }
 
 /// Look up a font whose full identity is `digest`: a hit requires the entry
@@ -333,99 +266,6 @@ pub(crate) fn global_font_cache_get_checked(digest: &FontDigest) -> Option<Arc<F
 pub(crate) fn global_font_cache_insert_checked(digest: FontDigest, font: Arc<FontInfo>) {
     if let Ok(mut guard) = cache().write() {
         guard.insert_checked(digest.key(), digest, font);
-    }
-}
-
-/// Clear all entries from the global font cache.
-///
-/// Call this between batch processing runs or when you need to reclaim memory.
-/// Subsequent `PdfDocument` operations will rebuild the cache as fonts are
-/// encountered.
-///
-/// # Example
-///
-/// ```no_run
-/// use pdf_oxide::fonts::global_cache::clear_global_font_cache;
-///
-/// // After processing a batch of PDFs
-/// clear_global_font_cache();
-/// ```
-pub fn clear_global_font_cache() {
-    if let Ok(mut guard) = cache().write() {
-        guard.clear();
-    }
-}
-
-/// Return the current size and capacity of the global font cache.
-///
-/// Returns `(current_entries, max_capacity)`.
-///
-/// # Example
-///
-/// ```no_run
-/// use pdf_oxide::fonts::global_cache::global_font_cache_stats;
-///
-/// let (size, capacity) = global_font_cache_stats();
-/// println!("Global font cache: {}/{} entries", size, capacity);
-/// ```
-pub fn global_font_cache_stats() -> (usize, usize) {
-    cache()
-        .read()
-        .map(|guard| (guard.len(), guard.capacity()))
-        .unwrap_or((0, 0))
-}
-
-/// Set the maximum number of entries in the global font cache.
-///
-/// If `max_entries` is smaller than the current cache size, the least-recently-used
-/// entries are evicted immediately. Setting this to 0 effectively disables caching
-/// (all inserts are immediately evicted).
-///
-/// # Example
-///
-/// ```no_run
-/// use pdf_oxide::fonts::global_cache::set_global_font_cache_capacity;
-///
-/// // Increase cache for large batch processing
-/// set_global_font_cache_capacity(4096);
-/// ```
-pub fn set_global_font_cache_capacity(max_entries: usize) {
-    if let Ok(mut guard) = cache().write() {
-        guard.set_capacity(max_entries);
-    }
-}
-
-/// The bytes the global font cache currently retains, and its byte budget.
-///
-/// The size counts each font's embedded program and its larger tables
-/// ([`FontInfo::retained_bytes`]); it is an estimate of heap use, not a
-/// measurement. The budget defaults to 256 MiB.
-pub fn global_font_cache_byte_stats() -> (usize, usize) {
-    cache()
-        .read()
-        .map(|guard| (guard.bytes, guard.max_bytes))
-        .unwrap_or((0, 0))
-}
-
-/// Set the byte budget of the global font cache.
-///
-/// The oldest fonts are evicted at once until the retained size fits. A
-/// long-lived service that meets heavy CJK documents wants this bound, not
-/// the entry count: a thousand fonts of a few kilobytes and a thousand of
-/// twenty megabytes are the same number of entries. Setting
-/// it to 0 disables caching.
-///
-/// # Example
-///
-/// ```no_run
-/// use pdf_oxide::fonts::global_cache::set_global_font_cache_byte_budget;
-///
-/// // A worker with 2 GB to spend keeps fonts to 64 MiB of it.
-/// set_global_font_cache_byte_budget(64 * 1024 * 1024);
-/// ```
-pub fn set_global_font_cache_byte_budget(max_bytes: usize) {
-    if let Ok(mut guard) = cache().write() {
-        guard.set_byte_budget(max_bytes);
     }
 }
 

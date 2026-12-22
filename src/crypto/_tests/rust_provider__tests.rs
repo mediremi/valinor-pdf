@@ -153,13 +153,3 @@ fn rc4_round_trip() {
 }
 
 // --- Random bytes — non-zero output, non-determinism.
-
-#[test]
-fn random_bytes_are_non_constant() {
-    let p = provider();
-    let mut a = [0u8; 32];
-    let mut b = [0u8; 32];
-    p.random_bytes(&mut a).unwrap();
-    p.random_bytes(&mut b).unwrap();
-    assert_ne!(a, b, "random_bytes must not return constant data");
-}

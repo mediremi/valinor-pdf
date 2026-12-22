@@ -4,7 +4,7 @@
 //! including password authentication and stream/string decryption.
 
 use super::algorithms;
-use super::{Algorithm, EncryptDict, Permissions};
+use super::{Algorithm, EncryptDict};
 use crate::error::{Error, Result};
 use crate::object::Object;
 use std::collections::HashMap;
@@ -206,54 +206,6 @@ impl EncryptionHandler {
         self.dict.encrypt_metadata
     }
 
-    /// Get the encryption key (if authenticated).
-    pub fn encryption_key(&self) -> Option<&[u8]> {
-        self.encryption_key.as_deref()
-    }
-
-    /// A writer that encrypts new objects the way this document's own are:
-    /// under its file key, per object (§7.6.2 Algorithm 1), with its
-    /// algorithm and its `/EncryptMetadata`. `None` until authenticated.
-    ///
-    /// An incremental update appends objects to a file whose trailer keeps
-    /// `/Encrypt` and `/ID`, so a reader decrypts them with this key; a key
-    /// derived afresh would not match it.
-    pub(crate) fn write_handler(&self) -> Option<super::EncryptionWriteHandler> {
-        self.encryption_key.as_ref().map(|key| {
-            super::EncryptionWriteHandler::with_file_key(
-                key.clone(),
-                self.algorithm,
-                self.dict.encrypt_metadata,
-            )
-        })
-    }
-
-    /// Get the permissions.
-    pub fn permissions(&self) -> Permissions {
-        Permissions::from_bits(self.dict.permissions)
-    }
-
-    /// Get the raw `/P` permission flag integer per PDF spec §7.6.3.2
-    /// Table 22. Used by [`crate::document::PdfDocument::permissions`]
-    /// to construct the [`crate::encryption::permissions::PdfPermissions`]
-    /// struct.
-    ///
-    /// PDF spec uses two's-complement int32 with bits 13-32 reserved.
-    pub fn raw_permissions(&self) -> i32 {
-        self.dict.permissions
-    }
-
-    /// The standard security handler's revision `/R` (Table 21), which
-    /// decides how `/P` is read.
-    pub fn revision(&self) -> u32 {
-        self.dict.revision
-    }
-
-    /// Get the encryption algorithm.
-    pub fn algorithm(&self) -> Algorithm {
-        self.algorithm
-    }
-
     /// Decrypt a stream using the encryption key.
     ///
     /// PDF Spec: Section 7.6.2 - General Encryption Algorithm
@@ -442,7 +394,6 @@ impl EncryptionHandler {
         gen_num: u32,
         algorithm: Algorithm,
     ) -> Result<Vec<u8>> {
-
         {
             // Phase C: route the Algorithm-1 per-object-key MD5
             // through the governed provider (byte-identical under the

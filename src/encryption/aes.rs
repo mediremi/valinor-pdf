@@ -36,24 +36,6 @@ fn map_err(e: crate::crypto::Error) -> &'static str {
     }
 }
 
-/// Encrypt data using AES-128 in CBC mode with PKCS#7 padding.
-///
-/// # Arguments
-///
-/// * `key` - The 16-byte encryption key
-/// * `iv` - The 16-byte initialization vector
-/// * `data` - The data to encrypt
-///
-/// # Returns
-///
-/// The encrypted data with PKCS#7 padding, or an error if encryption fails
-pub fn aes128_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    active()
-        .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes128, key, iv, data, Padding::Pkcs7)
-        .map_err(map_err)
-}
-
 /// Encrypt data using AES-128 in CBC mode WITHOUT padding.
 ///
 /// Used by Algorithm 2.B (R=6) which handles its own data alignment.
@@ -90,24 +72,6 @@ pub fn aes256_decrypt_no_padding(
         .map_err(map_err)
 }
 
-/// Encrypt data using AES-256 in CBC mode without padding.
-///
-/// Used for R>=5 file encryption key wrapping (UE/OE encryption).
-/// Data length must be a multiple of 16.
-pub fn aes256_encrypt_no_padding(
-    key: &[u8],
-    iv: &[u8],
-    data: &[u8],
-) -> Result<Vec<u8>, &'static str> {
-    if data.is_empty() {
-        return Ok(Vec::new());
-    }
-    active()
-        .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes256, key, iv, data, Padding::None)
-        .map_err(map_err)
-}
-
 /// Decrypt data using AES-128 in CBC mode and remove PKCS#7 padding.
 ///
 /// # Arguments
@@ -129,14 +93,6 @@ pub fn aes128_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'s
         .map_err(map_err)
 }
 
-/// Encrypt data using AES-256 in CBC mode with PKCS#7 padding.
-pub fn aes256_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    active()
-        .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes256, key, iv, data, Padding::Pkcs7)
-        .map_err(map_err)
-}
-
 /// Decrypt data using AES-256 in CBC mode and remove PKCS#7 padding.
 pub fn aes256_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.is_empty() {
@@ -147,7 +103,3 @@ pub fn aes256_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'s
         .aes_cbc_decrypt(AesKeySize::Aes256, key, iv, data, Padding::Pkcs7)
         .map_err(map_err)
 }
-
-#[cfg(test)]
-#[path = "_tests/aes__tests.rs"]
-mod tests;

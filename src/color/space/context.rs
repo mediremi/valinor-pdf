@@ -21,7 +21,7 @@
 //! page (or once per Form XObject scope) and hand it to every resolution
 //! without per-colour allocation.
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -29,9 +29,7 @@ use crate::cache::MutexExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::color::{
-    CmykRetargetTransform, IccProfile, RenderingIntent, SrgbToCmykTransform, Transform,
-};
+use crate::color::{IccProfile, RenderingIntent, Transform};
 use crate::document::PdfDocument;
 use crate::object::Object;
 
@@ -91,51 +89,13 @@ pub(crate) struct IccTransformCache {
     /// Keyed by the profile's content hash and component count (as the
     /// CMYK retarget cache below is), and the intent.
     entries: Mutex<HashMap<(u64, u8, RenderingIntent), Arc<Transform>>>,
-    /// Embedded ICCBased profiles already decoded and parsed, by the
-    /// stream's reference and the component count asked of it; `None`
-    /// for one that did not parse.
-    profiles: Mutex<HashMap<(crate::object::ObjectRef, u8), Option<Arc<IccProfile>>>>,
-    /// The same for a profile stream held directly, with no reference to
-    /// key it: by a hash of the stream's encoded bytes and filters, their
-    /// length, and the component count.
-    direct_profiles: Mutex<HashMap<(u64, usize, u8), Option<Arc<IccProfile>>>>,
-    /// sRGB → destination-CMYK transforms keyed by the destination
-    /// profile content hash + intent. The transparency sidecar's
-    /// RGB-paint mirror path consults this cache to convert RGB-source
-    /// paints into the OutputIntent CMYK space so subsequent
-    /// transparent CMYK paints over an RGB backdrop composite against
-    /// the converted backdrop per §11.3.4 + §11.4.5.1 (§11.4.5.1
-    /// defines the group's /CS as the single blend colour space;
-    /// §11.3.4 is the per-pixel computation that runs inside it).
-    /// Built on miss (lcms2 builds only — qcms returns `None`); cached
-    /// for the page lifetime.
-    srgb_to_cmyk_entries: Mutex<HashMap<(u64, RenderingIntent), Option<Arc<SrgbToCmykTransform>>>>,
-    /// CMYK → CMYK retarget transforms keyed by `(src_fingerprint,
-    /// dst_fingerprint, intent)` where each fingerprint is
-    /// `(n_components, byte_len, content_hash)`. The wider key (vs the
-    /// scalar `content_hash` used elsewhere) is the same hardening the
-    /// font-identity cache uses — `content_hash` alone is SipHash u64,
-    /// so a same-byte-length / same-hash collision would route a
-    /// wrong-profile transform; including `n_components` and
-    /// `byte_len` makes a collision strictly stronger to fabricate.
-    /// Built on miss; cached for the page lifetime. The retarget path
-    /// is on the DeviceN /Process /ICCBased N=4 hot path (called once
-    /// per paint by `try_retarget_cmyk_via_embedded_profile`); without
-    /// the cache, each paint re-parses the OutputIntent + embedded
-    /// profile and rebuilds the lcms2 CLUT.
-    cmyk_retarget_entries: Mutex<
-        HashMap<
-            ((u8, usize, u64), (u8, usize, u64), RenderingIntent),
-            Option<Arc<CmykRetargetTransform>>,
-        >,
-    >,
     /// Test-support counter: every cache miss (i.e. every call that
     /// actually constructs a fresh `Transform`) increments this
     /// instance-local counter. Distinct from the global
     /// `crate::color::TRANSFORM_BUILD_COUNT` so tests can assert on
     /// per-cache hit rates without racing other parallel tests that
     /// might also build transforms.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) build_count: AtomicUsize,
     /// Test-support counter: every `get_or_build` CALL — hit or miss —
     /// increments this counter. Hoist-correctness probes use it to
@@ -144,31 +104,18 @@ pub(crate) struct IccTransformCache {
     /// per-page CMYK cache returns the same `Arc<Transform>` on every
     /// hit and the cost we're guarding against is the `content_hash`
     /// call needed to PROBE the cache, not the build itself.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) lookup_count: AtomicUsize,
-    /// Test-support counter: every CMYK→CMYK retarget cache miss
-    /// (i.e. every actual `CmykRetargetTransform::new` call) increments
-    /// this counter. Used by the M2 perf-bound probe to pin "the
-    /// retarget transform builds exactly once per unique profile
-    /// pair, even across many paints".
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) cmyk_retarget_build_count: AtomicUsize,
 }
 
 impl IccTransformCache {
     pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
-            profiles: Mutex::new(HashMap::new()),
-            direct_profiles: Mutex::new(HashMap::new()),
-            srgb_to_cmyk_entries: Mutex::new(HashMap::new()),
-            cmyk_retarget_entries: Mutex::new(HashMap::new()),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             build_count: AtomicUsize::new(0),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             lookup_count: AtomicUsize::new(0),
-            #[cfg(any(test, feature = "test-support"))]
-            cmyk_retarget_build_count: AtomicUsize::new(0),
         }
     }
 
@@ -178,16 +125,12 @@ impl IccTransformCache {
     /// `Arc<Transform>`. The borrow on `entries` is released between
     /// the `get` probe and the `insert` so the closure can re-enter
     /// the cache safely (it won't — but defensive locking shape).
-    #[cfg_attr(
-        not(any(feature = "icc-qcms", feature = "icc-lcms2")),
-        allow(dead_code)
-    )] // a CMM
     pub(crate) fn get_or_build(
         &self,
         profile: &Arc<IccProfile>,
         intent: RenderingIntent,
     ) -> Arc<Transform> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         self.lookup_count.fetch_add(1, Ordering::Relaxed);
         let key = (profile.content_hash(), profile.n_components(), intent);
         if let Some(t) = self.entries.lock_or_recover().get(&key).cloned() {
@@ -195,182 +138,9 @@ impl IccTransformCache {
         }
         let t = Arc::new(Transform::new_srgb_target(Arc::clone(profile), intent));
         self.entries.lock_or_recover().insert(key, Arc::clone(&t));
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         self.build_count.fetch_add(1, Ordering::Relaxed);
         t
-    }
-
-    /// Look up or build the compiled sRGB→destination-CMYK transform
-    /// for the document's OutputIntent CMYK profile. Returns `None`
-    /// (cached) on backends that can't build the transform (qcms /
-    /// no-CMM); call sites then fall back to the §10.3.4 inverse.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // separation output
-    pub(crate) fn get_or_build_srgb_to_cmyk(
-        &self,
-        dst_profile: &Arc<IccProfile>,
-        intent: RenderingIntent,
-    ) -> Option<Arc<SrgbToCmykTransform>> {
-        let key = (dst_profile.content_hash(), intent);
-        if let Some(slot) = self.srgb_to_cmyk_entries.lock_or_recover().get(&key) {
-            return slot.clone();
-        }
-        let built = SrgbToCmykTransform::new(Arc::clone(dst_profile), intent).map(Arc::new);
-        self.srgb_to_cmyk_entries
-            .lock_or_recover()
-            .insert(key, built.clone());
-        built
-    }
-
-    /// Look up or build the compiled CMYK→CMYK retarget transform for
-    /// `(src_profile, dst_profile, intent)`. `None` (cached) is
-    /// returned when the active backend can't compile the transform
-    /// (qcms — no CMYK output path). The key uses
-    /// `(n_components, byte_len, content_hash)` per profile rather than
-    /// the bare `content_hash` to harden against collisions; mirrors
-    /// the font-identity-cache shape.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // separation output
-    pub(crate) fn get_or_build_cmyk_retarget(
-        &self,
-        src_profile: &Arc<IccProfile>,
-        dst_profile: &Arc<IccProfile>,
-        intent: RenderingIntent,
-    ) -> Option<Arc<CmykRetargetTransform>> {
-        let src_key = (
-            src_profile.n_components(),
-            src_profile.bytes().len(),
-            src_profile.content_hash(),
-        );
-        let dst_key = (
-            dst_profile.n_components(),
-            dst_profile.bytes().len(),
-            dst_profile.content_hash(),
-        );
-        let key = (src_key, dst_key, intent);
-        if let Some(slot) = self.cmyk_retarget_entries.lock_or_recover().get(&key) {
-            return slot.clone();
-        }
-        let built =
-            CmykRetargetTransform::new(Arc::clone(src_profile), Arc::clone(dst_profile), intent)
-                .map(Arc::new);
-        self.cmyk_retarget_entries
-            .lock_or_recover()
-            .insert(key, built.clone());
-        #[cfg(any(test, feature = "test-support"))]
-        self.cmyk_retarget_build_count
-            .fetch_add(1, Ordering::Relaxed);
-        built
-    }
-
-    /// The parsed profile of the ICCBased stream `key` refers to, read as
-    /// `n` components; `parse` decodes and parses it on first sight, and a
-    /// stream that does not parse is remembered as such.
-    #[cfg_attr(
-        not(any(feature = "icc-qcms", feature = "icc-lcms2")),
-        allow(dead_code)
-    )]
-    pub(crate) fn profile(
-        &self,
-        key: crate::object::ObjectRef,
-        n: u8,
-        parse: impl FnOnce() -> Option<Arc<IccProfile>>,
-    ) -> Option<Arc<IccProfile>> {
-        if let Some(slot) = self.profiles.lock_or_recover().get(&(key, n)) {
-            return slot.clone();
-        }
-        let parsed = parse();
-        self.profiles
-            .lock_or_recover()
-            .insert((key, n), parsed.clone());
-        parsed
-    }
-
-    /// [`Self::profile`] for a profile stream held directly (`stream`, an
-    /// [`Object::Stream`](crate::object::Object::Stream)), keyed by its
-    /// content: its encoded bytes and the filters that decode them.
-    #[cfg_attr(
-        not(any(feature = "icc-qcms", feature = "icc-lcms2")),
-        allow(dead_code)
-    )]
-    pub(crate) fn direct_profile(
-        &self,
-        stream: &crate::object::Object,
-        n: u8,
-        parse: impl FnOnce() -> Option<Arc<IccProfile>>,
-    ) -> Option<Arc<IccProfile>> {
-        use std::hash::{Hash, Hasher};
-        let crate::object::Object::Stream { dict, data } = stream else {
-            return parse();
-        };
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        data.as_ref().hash(&mut hasher);
-        format!("{:?} {:?}", dict.get("Filter"), dict.get("DecodeParms")).hash(&mut hasher);
-        let key = (hasher.finish(), data.len(), n);
-        if let Some(slot) = self.direct_profiles.lock_or_recover().get(&key) {
-            return slot.clone();
-        }
-        let parsed = parse();
-        self.direct_profiles
-            .lock_or_recover()
-            .insert(key, parsed.clone());
-        parsed
-    }
-
-    /// Drop every entry. Called per page so the cache doesn't leak
-    /// transforms across renders when `PageRenderer` is reused.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // per page, by the renderer
-    pub(crate) fn clear(&self) {
-        self.entries.lock_or_recover().clear();
-        self.profiles.lock_or_recover().clear();
-        self.direct_profiles.lock_or_recover().clear();
-        self.srgb_to_cmyk_entries.lock_or_recover().clear();
-        self.cmyk_retarget_entries.lock_or_recover().clear();
-        #[cfg(any(test, feature = "test-support"))]
-        self.build_count.store(0, Ordering::Relaxed);
-        #[cfg(any(test, feature = "test-support"))]
-        self.lookup_count.store(0, Ordering::Relaxed);
-        #[cfg(any(test, feature = "test-support"))]
-        self.cmyk_retarget_build_count.store(0, Ordering::Relaxed);
-    }
-
-    /// Number of cache misses observed in the cache's lifetime since
-    /// the last `clear()`. Test-only — never exposed on production
-    /// builds.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn build_count(&self) -> usize {
-        self.build_count.load(Ordering::Relaxed)
-    }
-
-    /// How many CMYK colours the profiles of the transforms built here have
-    /// been evaluated at, summed; `None` when a backend does not tell.
-    /// Test-only.
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
-    pub(crate) fn cmyk_profile_evaluations(&self) -> Option<usize> {
-        self.entries
-            .lock_or_recover()
-            .values()
-            .map(|t| t.cmyk_profile_evaluations())
-            .sum()
-    }
-
-    /// Total `get_or_build` calls (hits + misses) observed since the
-    /// last `clear()`. Test-only. Used by the hot-loop hoist probes:
-    /// a single paint may legitimately CALL `get_or_build` once
-    /// (cache hit on every pixel), but the `content_hash` cost we are
-    /// guarding against runs on every call regardless of hit/miss, so
-    /// the only correct steady-state is "one call per paint".
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn lookup_count(&self) -> usize {
-        self.lookup_count.load(Ordering::Relaxed)
-    }
-
-    /// Number of CMYK→CMYK retarget cache misses observed since the
-    /// last `clear()`. Test-only. M2 probe pins "exactly one build
-    /// per unique (src, dst, intent) tuple, even across many paints".
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))]
-    pub(crate) fn cmyk_retarget_build_count(&self) -> usize {
-        self.cmyk_retarget_build_count.load(Ordering::Relaxed)
     }
 }
 
@@ -420,14 +190,6 @@ impl TintProgramCache {
             prepared: Mutex::new(HashMap::new()),
             evaluated: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Drop every entry — once per page, beside the transform cache.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // per page, by the renderer
-    pub(crate) fn clear(&self) {
-        self.programs.lock_or_recover().clear();
-        self.prepared.lock_or_recover().clear();
-        self.evaluated.lock_or_recover().clear();
     }
 
     /// What the function `key` refers to gave for exactly these `tints`.
@@ -497,8 +259,6 @@ impl Default for TintProgramCache {
 /// Lifetime `'a` ties the context to the operator walker's owned state.
 pub(crate) struct ResolutionContext<'a> {
     pub(crate) doc: &'a PdfDocument,
-     // the page's named spaces, for stages that look one up
-    pub(crate) color_spaces: &'a HashMap<String, Object>,
     /// Document `/OutputIntents` CMYK profile, when present. Consumed by
     /// `ColorResolver` for `/DeviceCMYK` paint and for `/Separation` /
     /// `/DeviceN` resolved alternates that land in `/DeviceCMYK`.
@@ -508,10 +268,6 @@ pub(crate) struct ResolutionContext<'a> {
     /// parse that never reads its colours) does not decode and parse a
     /// profile of hundreds of kilobytes for nothing.
     pub(crate) output_intent_on_demand: Option<&'a std::sync::OnceLock<Option<Arc<IccProfile>>>>,
-    /// Active graphics-state rendering intent (§10.7.3). Defaults to
-    /// `/RelativeColorimetric` when the page graphics state hasn't set
-    /// `/RI` explicitly.
-    pub(crate) rendering_intent: RenderingIntent,
     /// Page-level `/DefaultGray` override (§8.6.5.6), when present.
     pub(crate) default_gray: Option<&'a Object>,
     /// Page-level `/DefaultRGB` override (§8.6.5.6), when present.
@@ -553,13 +309,11 @@ impl<'a> ResolutionContext<'a> {
     /// `with_defaults` to populate the colour-policy fields. The bare
     /// constructor leaves them unset so unit tests that only probe the
     /// `Device*` paths don't need to thread fixture profiles through.
-    pub(crate) fn new(doc: &'a PdfDocument, color_spaces: &'a HashMap<String, Object>) -> Self {
+    pub(crate) fn new(doc: &'a PdfDocument, _color_spaces: &'a HashMap<String, Object>) -> Self {
         Self {
             doc,
-            color_spaces,
             output_intent_cmyk: None,
             output_intent_on_demand: None,
-            rendering_intent: RenderingIntent::default(),
             default_gray: None,
             default_rgb: None,
             default_cmyk: None,
@@ -605,16 +359,6 @@ impl<'a> ResolutionContext<'a> {
         self
     }
 
-    /// Attach the document's `/OutputIntents` CMYK profile, when one is
-    /// available. `None` is a no-op and leaves the additive-clamp
-    /// fallback in place — the colour stage only consults the profile
-    /// when it's `Some`.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // the renderer attaches one
-    pub(crate) fn with_output_intent(mut self, profile: Option<&'a Arc<IccProfile>>) -> Self {
-        self.output_intent_cmyk = profile;
-        self
-    }
-
     /// Attach the document's CMYK output intent profile, read into `cell`
     /// from the document when a colour first needs it.
     pub(crate) fn with_output_intent_on_demand(
@@ -639,16 +383,6 @@ impl<'a> ResolutionContext<'a> {
             },
             None => false,
         }
-    }
-
-    /// Set the active rendering intent (§10.7.3) the colour stage
-    /// dispatches to qcms with. Defaults to `RelativeColorimetric` per
-    /// the spec's "unrecognised → RelativeColorimetric" rule when the
-    /// graphics state hasn't otherwise set it.
-    #[cfg_attr(not(feature = "rendering"), allow(dead_code))] // the graphics state's /RI
-    pub(crate) fn with_rendering_intent(mut self, intent: RenderingIntent) -> Self {
-        self.rendering_intent = intent;
-        self
     }
 
     /// Set the page-level `/DefaultGray` / `/DefaultRGB` / `/DefaultCMYK`

@@ -32,22 +32,13 @@ use super::{IccProfile, RenderingIntent};
 /// qcms backend reads only the bits it can honour and treats the rest
 /// as no-ops.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct TransformFlags {
-    /// Black Point Compensation. The spec doesn't formally require BPC
-    /// but the relative-colorimetric press default in real production
-    /// pipelines does; without BPC, shadow tones clip to the
-    /// destination's black point and the gray balance drifts. lcms2
-    /// honours this bit; qcms 0.3 ignores it.
-    pub black_point_compensation: bool,
-}
+pub struct TransformFlags {}
 
 impl TransformFlags {
     /// Convenience constructor for the press default — relative-
     /// colorimetric intent with BPC on.
     pub const fn press_default() -> Self {
-        Self {
-            black_point_compensation: true,
-        }
+        Self {}
     }
 }
 
@@ -96,65 +87,6 @@ pub trait IccBackend {
     /// that don't support CMYK source (none currently) should return
     /// `None`. The output is byte-quantised sRGB.
     fn convert_cmyk_pixel(transform: &Self::SrgbTransform, cmyk: [u8; 4]) -> Option<[u8; 3]>;
-
-    /// Apply a source-to-sRGB transform to a packed CMYK buffer.
-    /// Output buffer length is `(input.len() / 4) * 3`.
-    fn convert_cmyk_buffer(transform: &Self::SrgbTransform, cmyk: &[u8]) -> Option<Vec<u8>>;
-
-    /// Apply a source-to-sRGB transform to a packed RGB buffer.
-    /// Output buffer is the same length.
-    fn convert_rgb_buffer(transform: &Self::SrgbTransform, rgb: &[u8]) -> Option<Vec<u8>>;
-
-    /// Apply a source-to-sRGB transform to a packed grayscale buffer.
-    /// Output buffer is `input.len() * 3` bytes.
-    fn convert_gray_buffer(transform: &Self::SrgbTransform, gray: &[u8]) -> Option<Vec<u8>>;
-
-    /// Build a CMYK→CMYK retargeting transform from `src_profile`
-    /// (the embedded /ICCBased CMYK profile) to `dst_profile` (the
-    /// document `/OutputIntents` CMYK profile) honouring `intent` and
-    /// `flags`. Returns `None` when the backend can't do CMYK→CMYK
-    /// (the qcms 0.3 baseline) or when profile compilation fails.
-    fn build_cmyk_retarget(
-        src_profile: &IccProfile,
-        dst_profile: &IccProfile,
-        intent: RenderingIntent,
-        flags: TransformFlags,
-    ) -> Option<Self::CmykRetarget>;
-
-    /// Apply a CMYK retargeting transform to a single normalised
-    /// CMYK pixel. Inputs and outputs are unit-interval f32 in the
-    /// channel order C, M, Y, K. Round-tripping through 8-bit is the
-    /// caller's responsibility — the trait operates in f32 so
-    /// quantisation only happens at the storage boundary.
-    fn retarget_cmyk_pixel(transform: &Self::CmykRetarget, cmyk: [f32; 4]) -> [f32; 4];
-
-    /// Build an sRGB → destination-CMYK transform honouring `intent`
-    /// and `flags`. The destination is a printer-class CMYK profile
-    /// (typically the document `/OutputIntents` profile). Returns
-    /// `None` when the backend can't build the transform — qcms 0.3
-    /// has no CMYK output path so it always returns None. lcms2 builds
-    /// the transform through sRGB → Lab PCS → destination CMYK.
-    fn build_srgb_to_cmyk(
-        dst_profile: &IccProfile,
-        intent: RenderingIntent,
-        flags: TransformFlags,
-    ) -> Option<Self::SrgbToCmykTransform>;
-
-    /// Apply an sRGB→destination-CMYK transform to a single sRGB
-    /// pixel. Inputs are unit-interval f32 (R, G, B); outputs are
-    /// unit-interval f32 (C, M, Y, K). Round-trips through 8-bit at
-    /// the lcms2 boundary for the same reason as `retarget_cmyk_pixel`
-    /// — the press pipeline serialises plate values as 8-bit.
-    fn convert_srgb_to_cmyk_pixel(transform: &Self::SrgbToCmykTransform, rgb: [f32; 3])
-        -> [f32; 4];
-
-    /// How many CMYK colours the source profile has been evaluated at to
-    /// build `transform` and convert through it so far. `None` when the
-    /// backend does not tell.
-    #[cfg(any(test, feature = "test-support"))]
-    fn cmyk_profile_evaluations(_transform: &Self::SrgbTransform) -> Option<usize> {
-        None
-    }
 }
 
 // ============================================================================
@@ -201,46 +133,8 @@ mod noop_impl {
         fn convert_cmyk_pixel(transform: &Self::SrgbTransform, _cmyk: [u8; 4]) -> Option<[u8; 3]> {
             match transform.0 {}
         }
-        fn convert_cmyk_buffer(transform: &Self::SrgbTransform, _cmyk: &[u8]) -> Option<Vec<u8>> {
-            match transform.0 {}
-        }
-        fn convert_rgb_buffer(transform: &Self::SrgbTransform, _rgb: &[u8]) -> Option<Vec<u8>> {
-            match transform.0 {}
-        }
-        fn convert_gray_buffer(transform: &Self::SrgbTransform, _gray: &[u8]) -> Option<Vec<u8>> {
-            match transform.0 {}
-        }
-        fn build_cmyk_retarget(
-            _src_profile: &IccProfile,
-            _dst_profile: &IccProfile,
-            _intent: RenderingIntent,
-            _flags: TransformFlags,
-        ) -> Option<Self::CmykRetarget> {
-            None
-        }
-        fn retarget_cmyk_pixel(transform: &Self::CmykRetarget, _cmyk: [f32; 4]) -> [f32; 4] {
-            match transform.0 {}
-        }
-        fn build_srgb_to_cmyk(
-            _dst_profile: &IccProfile,
-            _intent: RenderingIntent,
-            _flags: TransformFlags,
-        ) -> Option<Self::SrgbToCmykTransform> {
-            None
-        }
-        fn convert_srgb_to_cmyk_pixel(
-            transform: &Self::SrgbToCmykTransform,
-            _rgb: [f32; 3],
-        ) -> [f32; 4] {
-            match transform.0 {}
-        }
     }
 }
-
-pub use noop_impl::{
-    CmykRetarget as NoOpCmykRetarget, SrgbToCmykTransform as NoOpSrgbToCmykTransform,
-    SrgbTransform as NoOpSrgbTransform,
-};
 
 // ============================================================================
 // ActiveIccBackend — compile-time selection. lcms2 wins when both are on.

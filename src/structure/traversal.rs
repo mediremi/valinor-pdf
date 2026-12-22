@@ -6,7 +6,6 @@ use super::types::{
     object_reference_mcid, ActualTextIndex, McidScope, StructChild, StructElem, StructObjectKind,
     StructTreeRoot, StructType,
 };
-use crate::error::Error;
 use crate::object::ObjectRef;
 use std::sync::Arc;
 
@@ -83,29 +82,6 @@ impl ListNumbering {
             _ => return Option::None,
         })
     }
-
-    /// Whether the items are numbered (an ordered list).
-    pub fn is_ordered(self) -> bool {
-        matches!(
-            self,
-            Self::Decimal
-                | Self::UpperRoman
-                | Self::LowerRoman
-                | Self::UpperAlpha
-                | Self::LowerAlpha
-        )
-    }
-
-    /// The HTML `<ol type>` of a numbering other than decimal.
-    pub fn html_type(self) -> Option<&'static str> {
-        match self {
-            Self::UpperRoman => Some("I"),
-            Self::LowerRoman => Some("i"),
-            Self::UpperAlpha => Some("A"),
-            Self::LowerAlpha => Some("a"),
-            _ => Option::None,
-        }
-    }
 }
 
 /// Represents an ordered content item extracted from structure tree.
@@ -118,35 +94,6 @@ pub struct OrderedContent {
     /// Marked Content ID (None for word break markers)
     pub mcid: Option<u32>,
 
-    /// Structure type (for semantic information)
-    pub struct_type: String,
-
-    /// Pre-parsed structure type for efficient access
-    pub parsed_type: StructType,
-
-    /// Is this a heading?
-    ///
-    /// True when the MCR is nested under any heading ancestor (H, H1..H6),
-    /// not just when the immediate parent is a heading. Word-generated
-    /// tagged PDFs commonly wrap heading text in `H1 → Span → MCR`, where
-    /// the heading semantic must still be recovered.
-    pub is_heading: bool,
-
-    /// If the MCR is nested under any heading ancestor, the level of that
-    /// ancestor (H1 → 1, …, H6 → 6, generic H → 1). None otherwise.
-    pub heading_level: Option<u8>,
-
-    /// Role inside a list, when nested under any L/LI ancestor. None if
-    /// this MCR has no list ancestor.
-    pub list_role: Option<ListRole>,
-
-    /// The `/ListNumbering` of the nearest list ancestor, when it declares
-    /// one; `None` when it declares none (the item's label text decides).
-    pub list_numbering: Option<ListNumbering>,
-
-    /// Is this a block-level element?
-    pub is_block: bool,
-
     /// Is this a word break marker (WB element)?
     ///
     /// When true, a space should be inserted at this position during
@@ -154,45 +101,11 @@ pub struct OrderedContent {
     /// to mark word boundaries.
     pub is_word_break: bool,
 
-    /// Identifier of the nearest block-level ancestor (P, H*, LI, Sect,
-    /// Div, Art, …) — increments each time the traversal enters a new
-    /// block element. Two MCRs that share a `block_id` belong to the
-    /// same logical paragraph; a change in `block_id` between adjacent
-    /// MCRs is the structure-tree-authoritative paragraph boundary
-    /// (PDF spec ISO 32000-1:2008 §14.8.4). The markdown / HTML
-    /// converters rely on this to split paragraphs when a tagged PDF's
-    /// inter-paragraph gap is too small for the geometric heuristic.
-    /// 0 means "no enclosing block element seen" (root-level Span).
-    pub block_id: u32,
-
     /// True when this MCR is nested under a table grouping element
     /// (Table / THead / TBody / TFoot / TR / TH / TD). The plain-text
     /// assembler separates consecutive table rows with a single newline
     /// rather than the geometric multi-line gap.
     pub in_table: bool,
-
-    /// Identifier of the nearest table row (`TR`) or list item (`LI`)
-    /// ancestor, or `None` outside any. Two MCRs that share a `row_id` are
-    /// parts of one row or item (§14.8.4.3.3, §14.8.4.3.4): a cell and its
-    /// neighbour, a label and its body.
-    pub row_id: Option<u32>,
-
-    /// True when this MCR is nested under a `Code` element. Preformatted —
-    /// its line breaks are significant and converters must not reflow them.
-    pub preformatted: bool,
-
-    /// Identifier of the nearest `Sect` / `Art` / `Part` grouping-element
-    /// ancestor (ISO 32000-1:2008 §14.8.4.2), or `None` at the document level.
-    /// Two MCRs that share a `section_id` belong to the same logical section —
-    /// the spec-authoritative, page-independent grouping that
-    /// `extract_structured` surfaces as a per-region section index, so chapters
-    /// stay grouped across pages without geometric guessing (§5/§6).
-    pub section_id: Option<u32>,
-
-    /// Actual text replacement from /ActualText (optional)
-    /// Per PDF spec Section 14.9.4, when present this replaces all
-    /// descendant content with the specified text.
-    pub actual_text: Option<String>,
 
     /// Content-stream scope of the MCID (ISO 32000-1:2008 §14.7.4.3).
     ///
@@ -204,32 +117,6 @@ pub struct OrderedContent {
     /// in other namespaces. None when this `OrderedContent` is a word-
     /// break marker (no MCID).
     pub mcid_scope: Option<McidScope>,
-
-    /// The annotation or XObject this item stands for when the element's
-    /// content is a whole object rather than marked content (an object
-    /// reference, ISO 32000-1:2008 §14.7.4.3). For an annotation `mcid` is
-    /// [`object_reference_mcid`], under which the annotation's text travels.
-    pub object: Option<(ObjectRef, StructObjectKind)>,
-
-    /// The block-level container (block quotation, caption, table of
-    /// contents) this content sits in, with the id of the outermost such
-    /// element; two items with the same container and id belong to one
-    /// container. None outside any.
-    pub container: Option<(StructContainer, u32)>,
-
-    /// Natural language of the content (`/Lang`, ISO 32000-1:2008 §14.9.2):
-    /// the nearest enclosing structure element's, None when none states one
-    /// (the catalog's then applies).
-    pub lang: Option<Arc<str>>,
-
-    /// True when the element's writing mode runs inline text right to left
-    /// (`/WritingMode /RlTb`, inheritable; §14.8.5.4, Table 343).
-    pub rtl: bool,
-
-    /// The state of the printed check box or radio button this content is
-    /// (`PrintField` attribute owner, `/Role` `cb` or `rb`, `/checked`;
-    /// §14.8.5.6, Table 348). None for any other content.
-    pub print_field: Option<super::layout_attributes::CheckedState>,
 
     /// The layout attributes the content takes from its element and its
     /// ancestors (§14.8.5.4): text decoration, baseline shift, alignment,
@@ -412,21 +299,6 @@ impl TableBorder {
             "Outset" => Self::Outset,
             _ => return None,
         })
-    }
-
-    /// The CSS `border-style` keyword.
-    pub fn css(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Solid => "solid",
-            Self::Dashed => "dashed",
-            Self::Dotted => "dotted",
-            Self::Double => "double",
-            Self::Groove => "groove",
-            Self::Ridge => "ridge",
-            Self::Inset => "inset",
-            Self::Outset => "outset",
-        }
     }
 }
 
@@ -907,38 +779,6 @@ impl InheritedContext {
     }
 }
 
-/// Traverse the structure tree and extract ordered content for a specific page.
-///
-/// This performs a pre-order traversal of the structure tree, extracting
-/// marked content references in document order.
-///
-/// # Arguments
-/// * `struct_tree` - The structure tree root
-/// * `page_num` - The page number to extract content for
-///
-/// # Returns
-/// * Vector of ordered content items for the specified page
-pub fn traverse_structure_tree(
-    struct_tree: &StructTreeRoot,
-    page_num: u32,
-) -> Result<Vec<OrderedContent>, Error> {
-    let mut result = Vec::new();
-    let mut block_counter = 0u32;
-
-    // Traverse each root element
-    for root_elem in &struct_tree.root_elements {
-        traverse_element(
-            root_elem,
-            page_num,
-            InheritedContext::default(),
-            &mut block_counter,
-            &mut result,
-        )?;
-    }
-
-    Ok(result)
-}
-
 /// Traverse the structure tree once and build content for ALL pages.
 ///
 /// This is much more efficient than calling `traverse_structure_tree` once per page,
@@ -979,8 +819,6 @@ fn traverse_element_all_pages(
     let struct_type_str = format!("{:?}", elem.struct_type);
     let parsed_type = elem.struct_type.clone();
     let descended = ctx.descend_into(elem, block_counter);
-    let is_heading_inherited = descended.heading_level.is_some();
-    let is_block = elem.struct_type.is_block();
     let is_word_break = elem.struct_type.is_word_break();
 
     // /ActualText is resolved separately via `build_actualtext_index`
@@ -1003,26 +841,9 @@ fn traverse_element_all_pages(
                 result.entry(*page).or_default().push(OrderedContent {
                     page: *page,
                     mcid: Some(*mcid),
-                    struct_type: struct_type_str.clone(),
-                    parsed_type: parsed_type.clone(),
-                    is_heading: is_heading_inherited,
-                    heading_level: descended.heading_level,
-                    list_role: descended.list_role,
-                    list_numbering: descended.list_numbering,
-                    is_block,
                     is_word_break: false,
-                    block_id: descended.block_id,
-                    section_id: descended.section_id,
                     in_table: descended.in_table,
-                    row_id: descended.row_id,
-                    preformatted: descended.preformatted,
-                    actual_text: None,
                     mcid_scope: Some(mcid_scope.clone()),
-                    object: None,
-                    container: descended.container,
-                    lang: elem.lang.clone(),
-                    rtl: descended.rtl == Some(true),
-                    print_field: descended.print_field,
                     layout: descended.layout,
                 });
             },
@@ -1035,26 +856,9 @@ fn traverse_element_all_pages(
                         result.entry(page).or_default().push(OrderedContent {
                             page,
                             mcid: None,
-                            struct_type: struct_type_str.clone(),
-                            parsed_type: parsed_type.clone(),
-                            is_heading: false,
-                            heading_level: None,
-                            list_role: descended.list_role,
-                            list_numbering: descended.list_numbering,
-                            is_block: false,
                             is_word_break: true,
-                            block_id: descended.block_id,
-                            section_id: descended.section_id,
                             in_table: descended.in_table,
-                            row_id: descended.row_id,
-                            preformatted: descended.preformatted,
-                            actual_text: None,
                             mcid_scope: None,
-                            object: None,
-                            container: descended.container,
-                            lang: elem.lang.clone(),
-                            rtl: descended.rtl == Some(true),
-                            print_field: descended.print_field,
                             layout: descended.layout,
                         });
                     }
@@ -1085,27 +889,15 @@ fn object_item(
     page: u32,
     obj: ObjectRef,
     kind: StructObjectKind,
-    struct_type_str: &str,
-    parsed_type: &StructType,
+    _struct_type_str: &str,
+    _parsed_type: &StructType,
     descended: &InheritedContext,
 ) -> OrderedContent {
     OrderedContent {
         page,
         mcid: (kind.is_annotation() || kind.is_form()).then(|| object_reference_mcid(obj)),
-        struct_type: struct_type_str.to_string(),
-        parsed_type: parsed_type.clone(),
-        is_heading: descended.heading_level.is_some(),
-        heading_level: descended.heading_level,
-        list_role: descended.list_role,
-        list_numbering: descended.list_numbering,
-        is_block: parsed_type.is_block(),
         is_word_break: false,
-        block_id: descended.block_id,
-        section_id: descended.section_id,
         in_table: descended.in_table,
-        row_id: descended.row_id,
-        preformatted: descended.preformatted,
-        actual_text: None,
         // A form's text spans carry the form's own scope: the text drawn by
         // the form XObject is read under the id the reference gives it.
         mcid_scope: if kind.is_annotation() {
@@ -1115,11 +907,6 @@ fn object_item(
         } else {
             None
         },
-        object: Some((obj, kind)),
-        container: descended.container,
-        lang: None,
-        rtl: descended.rtl == Some(true),
-        print_field: descended.print_field,
         layout: descended.layout,
     }
 }
@@ -1148,127 +935,6 @@ fn collect_pages_recursive(elem: &StructElem, pages: &mut Vec<u32>) {
             _ => {},
         }
     }
-}
-
-/// Recursively traverse a structure element.
-///
-/// Performs pre-order traversal:
-/// 1. Process current element's marked content (if on target page)
-/// 2. Recursively process children in order
-/// 3. Handle WB (word break) elements by emitting markers
-fn traverse_element(
-    elem: &StructElem,
-    target_page: u32,
-    ctx: InheritedContext,
-    block_counter: &mut u32,
-    result: &mut Vec<OrderedContent>,
-) -> Result<(), Error> {
-    let struct_type_str = format!("{:?}", elem.struct_type);
-    let parsed_type = elem.struct_type.clone();
-    let descended = ctx.descend_into(elem, block_counter);
-    let is_heading_inherited = descended.heading_level.is_some();
-    let is_block = elem.struct_type.is_block();
-    let is_word_break = elem.struct_type.is_word_break();
-
-    // /ActualText is resolved separately via `build_actualtext_index`;
-    // see `traverse_element_all_pages` for the rationale.
-
-    // If this is a WB (word break) element, emit a word break marker
-    if is_word_break {
-        result.push(OrderedContent {
-            page: target_page,
-            mcid: None,
-            struct_type: struct_type_str.clone(),
-            parsed_type: parsed_type.clone(),
-            is_heading: false,
-            heading_level: None,
-            list_role: descended.list_role,
-            list_numbering: descended.list_numbering,
-            is_block: false,
-            is_word_break: true,
-            block_id: descended.block_id,
-            section_id: descended.section_id,
-            in_table: descended.in_table,
-            row_id: descended.row_id,
-            preformatted: descended.preformatted,
-            actual_text: None,
-            mcid_scope: None,
-            object: None,
-            container: descended.container,
-            lang: elem.lang.clone(),
-            rtl: descended.rtl == Some(true),
-            print_field: descended.print_field,
-            layout: descended.layout,
-        });
-        // WB elements typically have no children, but process any just in case
-    }
-
-    // Process children in order
-    for child in &elem.children {
-        match child {
-            StructChild::MarkedContentRef {
-                mcid,
-                page,
-                scope: mcid_scope,
-            } => {
-                // If this marked content is on the target page, add it
-                if *page == target_page {
-                    result.push(OrderedContent {
-                        page: *page,
-                        mcid: Some(*mcid),
-                        struct_type: struct_type_str.clone(),
-                        parsed_type: parsed_type.clone(),
-                        is_heading: is_heading_inherited,
-                        heading_level: descended.heading_level,
-                        list_role: descended.list_role,
-                        list_numbering: descended.list_numbering,
-                        is_block,
-                        is_word_break: false,
-                        block_id: descended.block_id,
-                        section_id: descended.section_id,
-                        in_table: descended.in_table,
-                        row_id: descended.row_id,
-                        preformatted: descended.preformatted,
-                        actual_text: None,
-                        mcid_scope: Some(mcid_scope.clone()),
-                        object: None,
-                        container: descended.container,
-                        lang: elem.lang.clone(),
-                        rtl: descended.rtl == Some(true),
-                        print_field: descended.print_field,
-                        layout: descended.layout,
-                    });
-                }
-            },
-
-            StructChild::StructElem(child_elem) => {
-                // Recursively traverse child element
-                traverse_element(child_elem, target_page, descended, block_counter, result)?;
-            },
-
-            StructChild::ObjectRef(_obj_num, _gen) => {
-                // ObjectRef should be resolved at parse time (structure/parser.rs).
-                // If we encounter one here, it means the reference couldn't be resolved.
-                log::debug!("Skipping unresolved ObjectRef({}, {})", _obj_num, _gen);
-            },
-
-            StructChild::ObjectReference { obj, page, kind } => {
-                let page = page.or(elem.page).unwrap_or(0);
-                if page == target_page {
-                    result.push(object_item(
-                        page,
-                        *obj,
-                        *kind,
-                        &struct_type_str,
-                        &parsed_type,
-                        &descended,
-                    ));
-                }
-            },
-        }
-    }
-
-    Ok(())
 }
 
 /// Check if a structure element has any content on the target page.
@@ -1477,31 +1143,6 @@ fn has_any_mcr(elem: &StructElem) -> bool {
         }
     }
     false
-}
-
-/// Extract all marked content IDs in reading order for a page.
-///
-/// This is a simpler interface that just returns the MCIDs in order,
-/// which can be used to reorder extracted text blocks.
-///
-/// Note: Word break (WB) markers are filtered out since they don't have MCIDs.
-/// Use `traverse_structure_tree` directly if you need word break information.
-///
-/// # Arguments
-/// * `struct_tree` - The structure tree root
-/// * `page_num` - The page number
-///
-/// # Returns
-/// * Vector of MCIDs in reading order
-pub fn extract_reading_order(
-    struct_tree: &StructTreeRoot,
-    page_num: u32,
-) -> Result<Vec<u32>, Error> {
-    let ordered_content = traverse_structure_tree(struct_tree, page_num)?;
-    Ok(ordered_content
-        .into_iter()
-        .filter_map(|c| c.mcid) // Filter out word break markers (mcid=None)
-        .collect())
 }
 
 #[cfg(test)]

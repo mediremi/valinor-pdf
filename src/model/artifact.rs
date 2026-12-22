@@ -5,7 +5,7 @@
 ///
 /// Artifacts are content that is not part of the document's logical structure,
 /// such as headers, footers, page numbers, and decorative elements.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ArtifactType {
     /// Pagination artifacts (headers, footers, page numbers)
@@ -33,7 +33,7 @@ pub enum ArtifactType {
 }
 
 /// Pagination artifact subtypes per PDF Spec Section 14.8.2.2.1
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaginationSubtype {
     /// Page header content
     Header,

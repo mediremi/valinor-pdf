@@ -8,8 +8,6 @@ use crate::error::Error;
 use crate::object::{Object, ObjectRef};
 use std::collections::{HashMap, HashSet};
 
-use std::time::Duration;
-
 /// An optional bound on structure-tree parsing.
 ///
 /// A parsing library returns the *complete* tree by default, so the unbounded
@@ -21,8 +19,6 @@ use std::time::Duration;
 /// panics, so the time limit is a no-op there and only the element cap applies.
 #[derive(Clone, Copy, Default)]
 struct ParseBudget {
-    #[cfg(not(target_arch = "wasm32"))]
-    deadline: Option<std::time::Instant>,
     max_elements: Option<usize>,
 }
 
@@ -32,71 +28,31 @@ impl ParseBudget {
         Self::default()
     }
 
-    /// Bound parsing by `budget` wall-clock time, and cap the element count at
-    /// [`MAX_STRUCT_ELEMENTS`] as a companion guard against pathological trees.
-    fn from_option(budget: Option<Duration>) -> Self {
-        match budget {
-            None => Self::unbounded(),
-            Some(_budget) => Self {
-                #[cfg(not(target_arch = "wasm32"))]
-                deadline: Some(std::time::Instant::now() + _budget),
-                max_elements: Some(MAX_STRUCT_ELEMENTS),
-            },
-        }
-    }
-
     /// Whether either bound has been exceeded at the current element count.
     /// Always `false` for an unbounded guard.
     #[inline]
     fn exceeded(&self, element_count: usize) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(deadline) = self.deadline {
-            if std::time::Instant::now() > deadline {
-                return true;
-            }
-        }
         self.max_elements.is_some_and(|max| element_count > max)
     }
 }
 
 /// A timer for measuring elapsed time, WASM-safe.
 #[derive(Clone, Copy)]
-struct Timer {
-    #[cfg(not(target_arch = "wasm32"))]
-    start: std::time::Instant,
-}
+struct Timer {}
 
 impl Timer {
     fn now() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Self {
-                start: std::time::Instant::now(),
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
         {
             Self {}
         }
     }
 
     fn elapsed_debug(&self) -> String {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            format!("{:?}", self.start.elapsed())
-        }
-        #[cfg(target_arch = "wasm32")]
         {
             "(time unavailable on wasm)".to_string()
         }
     }
 }
-
-/// Maximum number of structure elements to parse.
-/// Trees larger than this cause expensive traversal (seconds for 50K+ elements).
-/// 10K elements is sufficient for any normal document; larger trees indicate
-/// deeply structured books where content-stream order works equally well.
-const MAX_STRUCT_ELEMENTS: usize = 10_000;
 
 /// Decode a text string (§7.9.2.2) with the crate's one decoder.
 fn decode_pdf_text_string(bytes: &[u8]) -> String {
@@ -142,23 +98,6 @@ fn build_page_map(document: &PdfDocument) -> HashMap<u32, u32> {
         .collect()
 }
 
-/// Parse the complete structure tree from a PDF document.
-///
-/// Reads the `/StructTreeRoot` from the catalog and recursively parses every
-/// structure element. This is the general-purpose entry point: it applies **no**
-/// time budget and **no** element cap, so it returns the whole tree however large
-/// it is. Callers that need to bound the work (e.g. to keep an interactive
-/// pipeline responsive and fall back to another strategy) should use
-/// [`parse_structure_tree_with_budget`].
-///
-/// # Returns
-/// * `Ok(Some(StructTreeRoot))` - the document's structure tree
-/// * `Ok(None)` - the document is not tagged (no `/StructTreeRoot`)
-/// * `Err(Error)` - parsing failed
-pub fn parse_structure_tree(document: &PdfDocument) -> Result<Option<StructTreeRoot>, Error> {
-    parse_structure_tree_inner(document, ParseBudget::unbounded(), false)
-}
-
 /// The structure tree as far as the document's own content reaches into it:
 /// the elements that own its content, found through the parent tree
 /// (§14.7.4.4), and their ancestors. A tree that describes no more than the
@@ -169,21 +108,6 @@ pub(crate) fn parse_structure_tree_of_document_content(
     document: &PdfDocument,
 ) -> Result<Option<StructTreeRoot>, Error> {
     parse_structure_tree_inner(document, ParseBudget::unbounded(), true)
-}
-
-/// Parse the structure tree with an optional bound on the work done.
-///
-/// `budget` is a wall-clock limit: `None` parses the complete tree (identical to
-/// [`parse_structure_tree`]); `Some(duration)` stops once the deadline is
-/// exceeded (or a companion element cap is hit) and returns `Ok(None)` so the
-/// caller can fall back to another strategy. Prefer `None` unless you have a
-/// concrete responsiveness requirement — a bound can drop the tree on a slow
-/// machine even when the document is perfectly valid.
-pub fn parse_structure_tree_with_budget(
-    document: &PdfDocument,
-    budget: Option<Duration>,
-) -> Result<Option<StructTreeRoot>, Error> {
-    parse_structure_tree_inner(document, ParseBudget::from_option(budget), false)
 }
 
 fn parse_structure_tree_inner(
@@ -228,7 +152,6 @@ fn parse_structure_tree_inner(
                      the document is read without its structure tree",
                     struct_tree_root_obj.type_name()
                 ),
-                spec_section: Some("14.7.2"),
             });
             return Ok(None);
         },
@@ -879,159 +802,6 @@ fn text_in_document_language(
     Ok(chosen.map(|(_, text)| text.clone()))
 }
 
-/// Name-tree nodes walked below the `/IDTree` root (§7.9.6).
-const ID_TREE_MAX_DEPTH: usize = 32;
-
-/// The structure element whose `/ID` is `id`, found through the structure
-/// tree root's `/IDTree` (ISO 32000-1 Table 322). A tree without an
-/// `/IDTree` is searched by the elements' own `/ID` entries instead.
-///
-/// `Ok(None)` when the document is not tagged or no element has that ID.
-pub fn structure_element_by_id(
-    document: &PdfDocument,
-    id: &[u8],
-) -> Result<Option<StructElem>, Error> {
-    let catalog = document.catalog()?;
-    let Some(root_ref) = catalog.as_dict().and_then(|c| c.get("StructTreeRoot")) else {
-        return Ok(None);
-    };
-    let root = resolve_object(document, root_ref)?;
-    let Some(root_dict) = root.as_dict() else {
-        return Ok(None);
-    };
-
-    let Some(id_tree) = root_dict.get("IDTree") else {
-        return Ok(parse_structure_tree(document)?
-            .and_then(|tree| find_by_id(&tree.root_elements, id).cloned()));
-    };
-    let mut visited = HashSet::new();
-    let Some(target) = lookup_id_tree(document, id_tree, id, 0, &mut visited)? else {
-        return Ok(None);
-    };
-
-    let mut role_map = HashMap::new();
-    if let Some(map) = root_dict
-        .get("RoleMap")
-        .map(|m| resolve_object(document, m))
-        .transpose()?
-    {
-        if let Some(map) = map.as_dict() {
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "each entry is inserted into a map; the order changes nothing"
-            )]
-            for (from, to) in map {
-                if let Some(to) = to.as_name() {
-                    role_map.insert(from.clone(), to.to_string());
-                }
-            }
-        }
-    }
-    let class_map = ClassMap::of(document, root_dict);
-    let page_map = build_page_map(document);
-    let mut element_count = 0;
-    let mut seen = HashSet::new();
-    let role_map = role_map_for_parsing(document, &role_map).into_owned();
-    parse_struct_elem(
-        document,
-        &target,
-        &role_map,
-        &class_map,
-        &page_map,
-        ParseBudget::unbounded(),
-        &mut element_count,
-        &mut seen,
-        &mut HashMap::new(),
-        &Inherited::default(),
-        0,
-    )
-}
-
-/// The value the `/IDTree` name tree holds for `key`: a `/Names` leaf, or the
-/// `/Kids` whose `/Limits` admit it. A node met twice is not walked again.
-fn lookup_id_tree(
-    document: &PdfDocument,
-    node: &Object,
-    key: &[u8],
-    depth: usize,
-    visited: &mut HashSet<u32>,
-) -> Result<Option<Object>, Error> {
-    if depth > ID_TREE_MAX_DEPTH {
-        return Ok(None);
-    }
-    if let Object::Reference(r) = node {
-        if !visited.insert(r.id) {
-            return Ok(None);
-        }
-    }
-    let node = resolve_object(document, node)?;
-    let Some(dict) = node.as_dict() else {
-        return Ok(None);
-    };
-    if let Some(names) = dict
-        .get("Names")
-        .map(|n| resolve_object(document, n))
-        .transpose()?
-    {
-        if let Some(pairs) = names.as_array() {
-            for pair in pairs.chunks(2) {
-                if let [name, value] = pair {
-                    if name.as_string() == Some(key) {
-                        return Ok(Some(value.clone()));
-                    }
-                }
-            }
-        }
-    }
-    if let Some(kids) = dict
-        .get("Kids")
-        .map(|k| resolve_object(document, k))
-        .transpose()?
-    {
-        for kid in kids.as_array().into_iter().flatten() {
-            let resolved = resolve_object(document, kid)?;
-            let in_range = match resolved
-                .as_dict()
-                .and_then(|d| d.get("Limits"))
-                .and_then(|l| l.as_array())
-                .map(Vec::as_slice)
-            {
-                Some([lo, hi]) => match (lo.as_string(), hi.as_string()) {
-                    (Some(lo), Some(hi)) => lo <= key && key <= hi,
-                    _ => true,
-                },
-                _ => true,
-            };
-            if in_range {
-                if let Some(found) = lookup_id_tree(document, kid, key, depth + 1, visited)? {
-                    return Ok(Some(found));
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// The element with `/ID` `id` among `elements` and their descendants.
-fn find_by_id<'a>(elements: &'a [StructElem], id: &[u8]) -> Option<&'a StructElem> {
-    elements.iter().find_map(|e| {
-        if e.id.as_deref() == Some(id) {
-            return Some(e);
-        }
-        let children: Vec<&StructElem> = e
-            .children
-            .iter()
-            .filter_map(|c| match c {
-                StructChild::StructElem(child) => Some(child.as_ref()),
-                _ => None,
-            })
-            .collect();
-        children
-            .into_iter()
-            .find_map(|c| find_by_id(std::slice::from_ref(c), id))
-    })
-}
-
 /// Structure elements read below the root. Real trees are tens of levels deep;
 /// PDF/UA validation walks to the same bound.
 const MAX_STRUCT_DEPTH: usize = 256;
@@ -1090,7 +860,6 @@ fn parse_struct_elem(
                 "structure tree is nested deeper than {MAX_STRUCT_DEPTH} levels; the elements \
                  below that depth are not read"
             ),
-            spec_section: Some("14.7.2"),
         });
         return Ok(None);
     }
@@ -1772,7 +1541,6 @@ fn page_target(document: &PdfDocument, pg: ObjectRef, page_map: &HashMap<u32, u3
         message: "a structure element's /Pg names an object that is not a page; its content \
                   is read on its parent's page"
             .to_string(),
-        spec_section: Some("14.7.2"),
     });
     PageTarget::Unknown
 }

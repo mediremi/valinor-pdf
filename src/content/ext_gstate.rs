@@ -8,8 +8,6 @@
 //! transparency and overprint entries only the renderer uses are read in
 //! `rendering::ext_gstate`.
 
-#[cfg(any(feature = "rendering", test))]
-use crate::content::graphics_state::GraphicsState;
 use crate::document::PdfDocument;
 use crate::object::{Object, ObjectRef};
 use std::collections::HashMap;
@@ -186,39 +184,6 @@ impl ExtGStateParams {
             }
         }
         params
-    }
-
-    /// Set the parameters this dictionary gives on `gs`, as their operators
-    /// would. The font is the caller's to select.
-    #[cfg(any(feature = "rendering", test))]
-    pub(crate) fn apply(&self, gs: &mut GraphicsState) {
-        if let Some(w) = self.line_width {
-            gs.line_width = w;
-        }
-        if let Some(c) = self.line_cap {
-            gs.line_cap = c;
-        }
-        if let Some(j) = self.line_join {
-            gs.line_join = j;
-        }
-        if let Some(m) = self.miter_limit {
-            gs.miter_limit = m;
-        }
-        if let Some((array, phase)) = &self.dash {
-            gs.set_dash_pattern(array, *phase);
-        }
-        if let Some(ri) = &self.rendering_intent {
-            gs.rendering_intent = ri.clone();
-        }
-        if let Some(fl) = self.flatness {
-            gs.flatness = fl;
-        }
-        if let Some(sm) = self.smoothness {
-            gs.smoothness = sm;
-        }
-        if let Some(sa) = self.stroke_adjust {
-            gs.stroke_adjust = sa;
-        }
     }
 }
 

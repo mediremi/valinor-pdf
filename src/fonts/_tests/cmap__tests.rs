@@ -421,44 +421,6 @@ fn test_pdf_white_space_inside_a_hex_string_is_ignored_and_other_space_is_not() 
     assert_eq!(hex_digits(""), Some(String::new()));
 }
 
-/// §9.7.6.2–3: a four-byte codespace is four bytes long, and notdef
-/// mappings give the CID of a code no character mapping covers.
-#[test]
-fn test_cid_cmap_four_byte_codespace_and_notdef() {
-    let map = parse_cid_cmap(
-        b"1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange \
-              1 begincidrange <00000041> <0000005A> 34 endcidrange \
-              1 beginnotdefrange <00000000> <0000001F> 1 endnotdefrange \
-              1 beginnotdefchar <00000060> 2 endnotdefchar",
-    );
-    assert!(!map.all_codes_two_byte, "four bytes is not two");
-    assert_eq!(map.code_len_at(&[0, 0, 0, 0x41]), 4);
-    assert_eq!(map.cid(0x41), Some(34));
-    assert_eq!(map.cid(0x05), None);
-    assert_eq!(map.notdef_cid(0x05), Some(1));
-    assert_eq!(map.notdef_cid(0x60), Some(2));
-    assert_eq!(map.notdef_cid(0x61), None);
-}
-
-/// A CMap of many wide ranges is expanded only as far as its budget:
-/// the mappings stop at the budget, and no range is built past it.
-#[test]
-fn test_tounicode_expansion_stops_at_its_budget() {
-    let mut data = String::from("1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
-    data.push_str("100 beginbfrange\n");
-    for _ in 0..100 {
-        data.push_str("<0000> <FFFF> <0041>\n");
-    }
-    data.push_str("endbfrange\n");
-    let started = crate::test_clock::thread_cpu();
-    let cmap = parse_tounicode_cmap(data.as_bytes()).unwrap();
-    assert!(cmap.len() <= 0x10000, "one code space's worth: {}", cmap.len());
-    assert!(
-        crate::test_clock::thread_cpu().saturating_sub(started)
-            < std::time::Duration::from_secs(20)
-    );
-}
-
 /// Overlapping notdef ranges: the lookup finds a covering range however
 /// they are ordered and nested.
 #[test]
@@ -550,13 +512,6 @@ fn test_extract_sections_none() {
     let content = "no sections here";
     let sections = extract_sections(content, "beginbfchar", "endbfchar");
     assert_eq!(sections.len(), 0);
-}
-
-#[test]
-fn test_parse_cid_to_unicode() {
-    let data = b"beginbfchar\n<0041> <0041>\nendbfchar";
-    let cmap = parse_cid_to_unicode(data).unwrap();
-    assert_eq!(cmap.get(&0x41).as_deref(), Some("A"));
 }
 
 #[test]
@@ -951,26 +906,6 @@ fn test_the_cid_cmap_scanner_reads_what_the_regex_reader_read() {
     }
 }
 
-/// A section of hundreds of thousands of `<`, with and without a `>`
-/// after them, is read in time linear in its length.
-#[test]
-fn test_a_section_of_open_brackets_is_read_in_linear_time() {
-    let opens = "<".repeat(400_000);
-    for tail in ["", ">", "> x", "> <", "<41"] {
-        for section in ["codespacerange", "cidrange", "cidchar"] {
-            let program = format!("begin{section} {opens}{tail} end{section}");
-            let started = crate::test_clock::thread_cpu();
-            let _ = parse_cid_cmap(program.as_bytes());
-            assert!(
-                crate::test_clock::thread_cpu().saturating_sub(started)
-                    < std::time::Duration::from_secs(5),
-                "{section} {tail:?}: {:?}",
-                crate::test_clock::thread_cpu().saturating_sub(started)
-            );
-        }
-    }
-}
-
 /// The fields of a ToUnicode CMap in a fixed order, for comparing two
 /// maps.
 fn tounicode_fields(m: &CMap) -> String {
@@ -1123,33 +1058,6 @@ fn test_the_usecmap_scanner_finds_what_the_regex_found() {
             usecmap_operand_regex(case.as_bytes()),
             "{case:?}"
         );
-    }
-}
-
-/// A `bfrange` or `bfchar` section of hundreds of thousands of `<`, or
-/// of entries whose arrays are never closed, is read in time linear in
-/// its length.
-#[test]
-fn test_a_tounicode_section_of_open_brackets_is_read_in_linear_time() {
-    let opens = "<".repeat(400_000);
-    let unclosed = "<00> <01> [".repeat(100_000);
-    for body in [
-        opens.clone(),
-        format!("{opens}>"),
-        format!("{opens}> <"),
-        unclosed,
-    ] {
-        for section in ["bfrange", "bfchar", "notdefrange", "codespacerange"] {
-            let program = format!("begin{section} {body} end{section}");
-            let started = crate::test_clock::thread_cpu();
-            let _ = parse_tounicode_cmap(program.as_bytes());
-            assert!(
-                crate::test_clock::thread_cpu().saturating_sub(started)
-                    < std::time::Duration::from_secs(5),
-                "{section}: {:?}",
-                crate::test_clock::thread_cpu().saturating_sub(started)
-            );
-        }
     }
 }
 

@@ -15,9 +15,3 @@ fn test_dct_decode_empty() {
     let output = decoder.decode(input).unwrap();
     assert_eq!(output, b"");
 }
-
-#[test]
-fn test_dct_decoder_name() {
-    let decoder = DctDecoder;
-    assert_eq!(decoder.name(), "DCTDecode");
-}

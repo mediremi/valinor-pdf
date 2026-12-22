@@ -5,6 +5,3 @@ thread_local! {
 pub(super) fn kept() {
     KEPT_PIECES.with(|c| c.set(c.get() + 1));
 }
-pub(super) fn take() -> usize {
-    KEPT_PIECES.with(|c| c.replace(0))
-}
