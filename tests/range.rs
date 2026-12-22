@@ -347,3 +347,93 @@ fn a_form_has_what_it_draws_with_wherever_that_is() {
     objects[5] = stream(form, b"/Im1 Do /Im2 Do");
     assert!(has(&range(pdf(&objects), 1, 1).unwrap(), "/Im2"));
 }
+
+/// Every kind of drawing that a reader may look for a name in the page's
+/// resources for: `/Im1` is used by each, and `/Im2` by nothing.
+#[test]
+fn a_page_keeps_only_what_is_drawn_from_its_resources() {
+    let form = "/Subtype /Form /BBox [0 0 9 9]";
+    let own = "/Resources << /XObject << /Fx2 7 0 R >> >>";
+    let glyphs = "/Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 9 9] \
+        /FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >> \
+        /CharProcs << /a 7 0 R >>";
+    let draws = || stream(form, b"/Im1 Do");
+    let nothing = || b"null".to_vec();
+    for (content, resources, annotations, sixth, seventh) in [
+        ("/Fx1 Do", "", "", draws(), nothing()),
+        ("/Fx1 Do", "", "", stream(&format!("{form} {own}"), b"/Fx2 Do"), draws()),
+        (
+            "",
+            "/Pattern << /P 6 0 R >>",
+            "",
+            stream("/PatternType 1", b"/Im1 Do"),
+            nothing(),
+        ),
+        ("", "/ExtGState << /G << /SMask << /G 6 0 R >> >> >>", "", draws(), nothing()),
+        (
+            "BT /F2 9 Tf (a) Tj ET",
+            "",
+            "",
+            format!("<< {glyphs} >>").into_bytes(),
+            stream("", b"9 0 d0 /Im1 Do"),
+        ),
+        ("", "", "/AP << /N 6 0 R >>", draws(), nothing()),
+        ("", "", "/AP << /N << /On 6 0 R /Off 7 0 R >> >> /AS /On", draws(), nothing()),
+    ] {
+        let mut objects = objects(&[content]);
+        objects[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+             /Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] {annotations} >>] \
+             /Resources << /Font << /F2 6 0 R >> \
+             /XObject << /Fx1 6 0 R /Im1 8 0 R /Im2 9 0 R >> {resources} >> >>"
+        )
+        .into_bytes();
+        let image = "/Subtype /Image /Width 1 /Height 6 /BitsPerComponent 8 \
+            /ColorSpace /DeviceGray";
+        objects.extend([
+            sixth,
+            seventh,
+            stream(image, b"photo1"),
+            stream(image, b"photo2"),
+        ]);
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        assert!(has(&made, "photo1"), "{content} {resources} {annotations}");
+        assert!(!has(&made, "photo2"), "{content} {resources} {annotations}");
+    }
+}
+
+/// Lists of resources that have each other, through what isn't an object of
+/// its own.
+#[test]
+fn loops_of_resources_end() {
+    let mut objects = objects(&[&text("uno")]);
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+        /Resources << /Font << /F1 3 0 R >> /Pattern << /P 6 0 R >> >> >>"
+        .to_vec();
+    objects.push(stream("/PatternType 1 /Resources 7 0 R", b""));
+    objects.push(b"<< /Font << /A << /Subtype /Type3 /Resources 7 0 R >> >> >>".to_vec());
+    assert_eq!(texts(range(pdf(&objects), 1, 1).unwrap()), ["uno"]);
+}
+
+/// 300 pages that can each draw all of 300 forms, each of which is large.
+#[test]
+fn what_pages_share_is_read_once() {
+    let count = 300;
+    let names: String = (0..count).map(|i| format!("/X{i} Do ")).collect();
+    let mut objects = objects(&vec![names.as_str(); count]);
+    let first = objects.len() + 1;
+    let forms: String = (0..count)
+        .map(|i| format!("/X{i} {} 0 R ", first + i))
+        .collect();
+    let tree = String::from_utf8(objects[1].clone()).unwrap();
+    let resources = format!("/Resources << /XObject << {forms} >> ");
+    objects[1] = tree.replace("/Resources << ", &resources).into_bytes();
+    let large = deflated(&b"0 0 1 1 re f ".repeat(20_000));
+    for _ in 0..count {
+        let form = "/Subtype /Form /BBox [0 0 9 9] /Resources << >> /Filter /FlateDecode";
+        objects.push(stream(form, &large));
+    }
+    let start = std::time::Instant::now();
+    range(pdf(&objects), 1, count).unwrap();
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

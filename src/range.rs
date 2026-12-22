@@ -8,6 +8,7 @@ use crate::object::{Object, ObjectRef};
 use crate::{Error, PdfDocument, Result};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
+use std::rc::Rc;
 
 type Dictionary = HashMap<String, Object>;
 
@@ -102,6 +103,10 @@ const TYPES_LEFT_OUT: [&str; 14] = [
     "XRef",
 ];
 
+/// The resources that a page keeps only if it uses them, which are what can be
+/// large.
+const NAMED: [&str; 2] = ["Font", "XObject"];
+
 /// More objects than any document's drawings have.
 const MAX_OBJECTS: usize = 1_000_000;
 
@@ -121,6 +126,8 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         queue: VecDeque::new(),
         fields: Vec::new(),
         unwritten_fields: Vec::new(),
+        borrowed: HashMap::new(),
+        names: HashMap::new(),
     };
     // Readers take four bytes that aren't ASCII as a sign that it isn't text
     writer
@@ -179,6 +186,20 @@ struct Writer<'a> {
     /// The numbers of the pages' form fields.
     fields: Vec<usize>,
     unwritten_fields: Vec<(usize, Object)>,
+    /// What each form, font, pattern or mask seen so far takes from a page's
+    /// resources, as the pages of a document can share many.
+    borrowed: HashMap<ObjectRef, Rc<Borrowed>>,
+    /// The names in the content of each form and glyph seen so far.
+    names: HashMap<ObjectRef, Rc<HashSet<String>>>,
+}
+
+/// What draws with resources that aren't its own needs from a page's.
+#[derive(Default)]
+struct Borrowed {
+    /// The fonts and images that it names and doesn't have.
+    names: HashSet<String>,
+    /// What it draws with, which can take others.
+    drawings: Vec<ObjectRef>,
 }
 
 impl Writer<'_> {
@@ -191,7 +212,7 @@ impl Writer<'_> {
     fn page(&mut self, index: usize, page: &Dictionary, tree: usize) -> Object {
         let mut kept = self.only(page, &PAGE_KEYS);
         if let Some(Object::Dictionary(mut resources)) = self.resolved(page.get("Resources")) {
-            self.keep_used(index, &mut resources);
+            self.keep_used(index, page, &mut resources);
             kept.insert("Resources".into(), Object::Dictionary(self.resources(resources)));
         }
         if let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) {
@@ -214,73 +235,131 @@ impl Writer<'_> {
         Object::Dictionary(kept)
     }
 
-    /// Leaves in a page's `resources` only the fonts and images that it uses.
-    /// The pages of a document can share a list of everything in it, and one
-    /// page would bring the images of all.
-    fn keep_used(&self, index: usize, resources: &mut Dictionary) {
+    /// Leaves in a page's `resources` only the fonts and images that it uses, or
+    /// that what it draws may take from it: a form or a font should have all
+    /// that it draws with, but readers look in the page's resources for what it
+    /// doesn't. The pages of a document can share a list of everything in it,
+    /// and one page would bring the images of all.
+    fn keep_used(&mut self, index: usize, page: &Dictionary, resources: &mut Dictionary) {
         let Ok(content) = self.document.cached_page_content(index) else {
             return;
         };
-        let used = names_in(&content);
-        let mut unused = HashSet::new();
-        let mut kept = Dictionary::new();
-        for kind in ["Font", "XObject"] {
-            if let Some(Object::Dictionary(mut entries)) = self.resolved(resources.get(kind)) {
-                entries.retain(|name, _| {
-                    let is_used = used.contains(name);
-                    if !is_used {
-                        unused.insert(name.clone());
-                    }
-                    is_used
-                });
-                kept.insert(kind.into(), Object::Dictionary(entries));
+        let mut lists: Vec<(&str, Dictionary)> = NAMED
+            .into_iter()
+            .filter_map(|kind| match self.resolved(resources.get(kind)) {
+                Some(Object::Dictionary(entries)) => Some((kind, entries)),
+                _ => None,
+            })
+            .collect();
+
+        // Whatever else the page has can draw with its fonts and images
+        let mut others = resources.clone();
+        others.retain(|kind, _| !NAMED.contains(&kind.as_str()));
+        let mut to_see = self.drawings(&others);
+        to_see.extend(self.appearances(page));
+
+        let mut used = names_in(&content);
+        let mut names: Vec<String> = used.iter().cloned().collect();
+        let mut seen = HashSet::new();
+        loop {
+            for name in names.drain(..) {
+                to_see.extend(
+                    lists
+                        .iter()
+                        .filter_map(|(_, list)| list.get(&name).cloned()),
+                );
+            }
+            let Some(drawing) = to_see.pop() else { break };
+            let borrowed = match drawing {
+                Object::Reference(of) if !seen.insert(of) => continue,
+                Object::Reference(of) => match self.borrowed.get(&of) {
+                    Some(borrowed) => borrowed.clone(),
+                    None => {
+                        let borrowed = Rc::new(self.borrowed_by(&drawing));
+                        self.borrowed.insert(of, borrowed.clone());
+                        borrowed
+                    },
+                },
+                drawing => Rc::new(self.borrowed_by(&drawing)),
+            };
+            to_see.extend(borrowed.drawings.iter().map(|of| Object::Reference(*of)));
+            for name in &borrowed.names {
+                if used.insert(name.clone()) {
+                    names.push(name.clone());
+                }
             }
         }
-        let mut fewer = resources.clone();
-        fewer.extend(kept);
-        if !self.borrows_resources(&fewer, &unused) {
-            *resources = fewer;
+        for (kind, mut list) in lists.drain(..) {
+            list.retain(|name, _| used.contains(name));
+            resources.insert(kind.into(), Object::Dictionary(list));
         }
     }
 
-    /// Whether anything in `resources` draws with the page's, as a form or font
-    /// without its own does, and some do with what's `unused` by the page itself
-    /// and isn't in their own.
-    fn borrows_resources(&self, resources: &Dictionary, unused: &HashSet<String>) -> bool {
-        let mut seen = HashSet::new();
-        let mut to_see = vec![resources.clone()];
-        while let Some(resources) = to_see.pop() {
-            for entry in self.drawings(&resources) {
-                let of = entry.as_reference();
-                if of.is_some_and(|of| !seen.insert(of)) {
-                    continue;
-                }
-                let Some(entry) = self.resolved(Some(&entry)) else {
-                    continue;
-                };
-                let Some(dict) = entry.as_dict() else {
-                    continue;
-                };
-                let subtype = dict.get("Subtype").and_then(Object::as_name);
-                let is_pattern = matches!(entry, Object::Stream { .. }) && subtype.is_none();
-                if !is_pattern && !matches!(subtype, Some("Form" | "Type3")) {
-                    continue;
-                }
-                let Some(Object::Dictionary(own)) = self.resolved(dict.get("Resources")) else {
-                    return true;
-                };
-                if let (Some(of), Object::Stream { .. }) = (of, &entry) {
-                    let content = self.document.decode_stream_with_encryption(&entry, of);
-                    let used = names_in(&content.unwrap_or_default());
-                    let mut theirs = used.intersection(unused);
-                    if theirs.any(|name| !self.has_resource(&own, name)) {
-                        return true;
+    /// What a form, font, pattern or mask may take from the page that draws it.
+    fn borrowed_by(&mut self, drawing: &Object) -> Borrowed {
+        let mut borrowed = Borrowed::default();
+        // Lists of resources that are objects of their own can have each other
+        let mut lists = HashSet::new();
+        let mut to_see = vec![drawing.clone()];
+        while let Some(drawing) = to_see.pop() {
+            let of = drawing.as_reference();
+            let Some(drawing) = self.resolved(Some(&drawing)) else {
+                continue;
+            };
+            let Some(dict) = drawing.as_dict() else {
+                continue;
+            };
+            let subtype = self.document.entry_name(dict, "Subtype");
+            let mut names = HashSet::new();
+            match (&drawing, subtype.as_deref(), of) {
+                (Object::Stream { .. }, None | Some("Form"), Some(of)) => {
+                    names = self.names_of(of).as_ref().clone();
+                },
+                (Object::Dictionary(_), Some("Type3"), _) => {
+                    if let Some(Object::Dictionary(glyphs)) = self.resolved(dict.get("CharProcs")) {
+                        for of in glyphs.values().filter_map(Object::as_reference) {
+                            names.extend(self.names_of(of).iter().cloned());
+                        }
+                    }
+                },
+                _ => continue,
+            }
+            let resources = dict.get("Resources");
+            let is_seen = resources
+                .and_then(Object::as_reference)
+                .is_some_and(|of| !lists.insert(of));
+            if let Some(Object::Dictionary(own)) = self.resolved(resources) {
+                for list in NAMED {
+                    if let Some(Object::Dictionary(list)) = self.resolved(own.get(list)) {
+                        names.retain(|name| !list.contains_key(name));
                     }
                 }
-                to_see.push(own);
+                if !is_seen {
+                    for drawing in self.drawings(&own) {
+                        match drawing {
+                            Object::Reference(of) => borrowed.drawings.push(of),
+                            drawing => to_see.push(drawing),
+                        }
+                    }
+                }
             }
+            borrowed.names.extend(names);
         }
-        false
+        borrowed
+    }
+
+    /// The names in a form's content, or a glyph's.
+    fn names_of(&mut self, of: ObjectRef) -> Rc<HashSet<String>> {
+        if let Some(names) = self.names.get(&of) {
+            return names.clone();
+        }
+        let content = self
+            .document
+            .load_object(of)
+            .and_then(|stream| self.document.decode_stream_with_encryption(&stream, of));
+        let names = Rc::new(names_in(&content.unwrap_or_default()));
+        self.names.insert(of, names.clone());
+        names
     }
 
     /// What `resources` has that can draw with resources: fonts, forms, patterns
@@ -302,12 +381,30 @@ impl Writer<'_> {
         drawings
     }
 
-    fn has_resource(&self, resources: &Dictionary, name: &str) -> bool {
-        ["Font", "XObject"].iter().any(|kind| {
-            let entries = self.resolved(resources.get(*kind));
-            let entries = entries.as_ref().and_then(Object::as_dict);
-            entries.is_some_and(|entries| entries.contains_key(name))
-        })
+    /// The drawings of a page's annotations.
+    fn appearances(&self, page: &Dictionary) -> Vec<Object> {
+        let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) else {
+            return Vec::new();
+        };
+        let mut drawings = Vec::new();
+        for annotation in &annotations {
+            let annotation = self.resolved(Some(annotation));
+            let looks = annotation
+                .as_ref()
+                .and_then(Object::as_dict)
+                .and_then(|annotation| self.resolved(annotation.get("AP")));
+            let Some(Object::Dictionary(looks)) = looks else {
+                continue;
+            };
+            for look in looks.into_values() {
+                match self.resolved(Some(&look)) {
+                    // One for each state that a button can be in
+                    Some(Object::Dictionary(states)) => drawings.extend(states.into_values()),
+                    _ => drawings.push(look),
+                }
+            }
+        }
+        drawings
     }
 
     /// `resources` without the properties that marked content has, unless
