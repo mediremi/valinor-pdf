@@ -431,10 +431,10 @@ fn a_greedy_font_costs_only_itself() {
              1 beginbfrange <0000> <FFFF> <{text}> endbfrange endcmap"
         )
     };
-    for (widths, map, read) in [
-        (format!("/W {}", widths("0 65535 500 ")), map("0000"), "AB"),
-        (format!("/W2 {}", widths("0 65535 500 1 1 ")), map("0000"), "AB"),
-        (String::new(), map(&"0061".repeat(20_000)), ""),
+    for (widths, map) in [
+        (format!("/W {}", widths("0 65535 500 ")), map("0000")),
+        (format!("/W2 {}", widths("0 65535 500 1 1 ")), map("0000")),
+        (String::new(), map(&"0061".repeat(20_000))),
     ] {
         let mut objects = objects(&["BT /F1 12 Tf 72 700 Td <00410042> Tj ET", &text("dos")]);
         objects[5] = b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R \
@@ -456,7 +456,7 @@ fn a_greedy_font_costs_only_itself() {
         let read_here = trimmed(pdf(&objects));
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
         assert_eq!(read_here[1], "dos");
-        assert!(read_here[0].contains(read), "{}", read_here[0]);
+        assert_eq!(read_here[0], "AB");
     }
 }
 

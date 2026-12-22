@@ -316,7 +316,7 @@ pub(crate) const GLYPH_OUTLINES_MAX_BYTES: usize = 256 << 10;
 /// A face's share is given back when the face is dropped.
 pub(crate) const GLYPH_OUTLINES_PROCESS_MAX_BYTES: usize = 32 << 20;
 
-static GLYPH_OUTLINES_IN_PROCESS: ByteBudget = ByteBudget(std::sync::atomic::AtomicUsize::new(0));
+static GLYPH_OUTLINES_IN_PROCESS: ByteBudget = ByteBudget::new();
 
 /// The outline bytes one face keeps: within [`GLYPH_OUTLINES_MAX_BYTES`] for
 /// the face and [`GLYPH_OUTLINES_PROCESS_MAX_BYTES`] for the process, whose
@@ -351,6 +351,10 @@ impl Drop for OutlineBytes {
 pub(crate) struct ByteBudget(std::sync::atomic::AtomicUsize);
 
 impl ByteBudget {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(0))
+    }
+
     /// Return `bytes` taken earlier.
     pub(crate) fn give_back(&self, bytes: usize) {
         self.0

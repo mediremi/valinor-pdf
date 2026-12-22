@@ -25,6 +25,7 @@
 use super::int_hash::IntMap;
 use crate::cache::MutexExt;
 use crate::error::Result;
+use crate::fonts::font_dict::ByteBudget;
 use regex::Regex;
 use std::sync::{Arc, Mutex};
 
@@ -93,6 +94,33 @@ pub struct CMap {
     /// budget, leaving the rest unmapped. Kept on the map, which caches share
     /// between documents, so each extraction using it can report it.
     cut: bool,
+    /// What it takes of [`CMAPS_MAX_BYTES`].
+    _kept: Arc<KeptBytes>,
+}
+
+/// The most bytes that all the CMaps in use take (ours): each can be of every
+/// character, and a document can have hundreds. Real ones that are take less
+/// than 3 MB.
+const CMAPS_MAX_BYTES: usize = 256 << 20;
+
+static CMAPS_IN_USE: ByteBudget = ByteBudget::new();
+
+/// A CMap's share of [`CMAPS_MAX_BYTES`], given back with it.
+#[derive(Debug, Default)]
+struct KeptBytes(usize);
+
+impl KeptBytes {
+    fn take(bytes: usize) -> Option<Self> {
+        CMAPS_IN_USE
+            .take(bytes, CMAPS_MAX_BYTES)
+            .then_some(Self(bytes))
+    }
+}
+
+impl Drop for KeptBytes {
+    fn drop(&mut self) {
+        CMAPS_IN_USE.give_back(self.0);
+    }
 }
 
 impl CMap {
@@ -337,6 +365,7 @@ impl CMap {
             wmode: 0,
             space_code: std::sync::OnceLock::new(),
             cut: false,
+            _kept: Arc::default(),
         }
     }
 
@@ -818,6 +847,7 @@ fn parse_tounicode_with<P: ToUnicodePatterns>(data: &[u8]) -> Result<CMap> {
     // expanded only as far as the budget reaches, and parsing stops when it
     // is spent, so neither memory nor time grows past it.
     let mut budget = MAX_TOUNICODE_CODES;
+    let mut text_budget = MAX_TOUNICODE_TEXT_BYTES;
     let mut cut = false;
     // The mappings are read first, in document order, and the map is sized
     // once from their number before it is filled: grown as it filled, a map
@@ -838,6 +868,11 @@ fn parse_tounicode_with<P: ToUnicodePatterns>(data: &[u8]) -> Result<CMap> {
                         break 'sections;
                     }
                     budget -= 1;
+                    let Some(left) = text_budget.checked_sub(dst.len()) else {
+                        cut = true;
+                        break 'sections;
+                    };
+                    text_budget = left;
                     log::trace!("ToUnicode bfchar: 0x{:02X} -> {:?}", src, dst);
                     mapped.push((src, dst));
                 }
@@ -859,7 +894,14 @@ fn parse_tounicode_with<P: ToUnicodePatterns>(data: &[u8]) -> Result<CMap> {
                     } else if let Some(mappings) = bfrange_mappings::<P>(entry, limit) {
                         log::trace!("ToUnicode bfrange: {} mappings parsed", mappings.len());
                         budget = budget.saturating_sub(mappings.len());
-                        mapped.extend(mappings);
+                        for (src, dst) in mappings {
+                            let Some(left) = text_budget.checked_sub(dst.len()) else {
+                                cut = true;
+                                break 'sections;
+                            };
+                            text_budget = left;
+                            mapped.push((src, dst));
+                        }
                     }
                 }
             },
@@ -911,6 +953,16 @@ fn parse_tounicode_with<P: ToUnicodePatterns>(data: &[u8]) -> Result<CMap> {
     cmap.cut = cut;
 
     cmap.compress_sequential_ranges();
+    // One that there's no room for maps nothing, as if the font didn't have it
+    match KeptBytes::take(cmap.retained_bytes()) {
+        Some(kept) => cmap._kept = Arc::new(kept),
+        None => {
+            cmap.chars = IntMap::default();
+            cmap.ranges = Vec::new();
+            cmap.notdef_ranges = Vec::new();
+            cmap.cut = true;
+        },
+    }
     Ok(cmap)
 }
 
@@ -1182,6 +1234,10 @@ const MIN_RANGE_RUN: usize = 256;
 /// takes, well inside the CMap cache's byte budget, and the time one takes to
 /// read. Real CMaps map fewer than 65 536.
 const MAX_TOUNICODE_CODES: usize = 1 << 17;
+
+/// How many bytes of text one ToUnicode CMap maps its codes to at most (ours).
+/// Every two-byte code to a character takes less than a fifth of it.
+const MAX_TOUNICODE_TEXT_BYTES: usize = 1 << 20;
 
 /// The last code `start ..= end` maps within `limit` codes (at least one).
 /// `None` for a reversed range, which maps nothing.
