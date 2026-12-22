@@ -892,6 +892,31 @@ fn catalog_dict(pages: ObjectRef) -> Object {
     Object::Dictionary(d)
 }
 
+/// Whether an object is part of a document's logical structure (§14.7.2,
+/// Table 323, in which `/Type` is optional).
+fn is_structure_element(obj: &Object) -> bool {
+    let Some(dict) = obj.as_dict() else {
+        return false;
+    };
+    match dict.get("Type").and_then(Object::as_name) {
+        Some(kind) => kind == "StructElem",
+        None => {
+            dict.get("S").is_some_and(|s| s.as_name().is_some())
+                && dict.get("P").is_some_and(|p| p.as_reference().is_some())
+        },
+    }
+}
+
+/// Whether an object is a list of nothing but `structure`'s elements, as the
+/// one that says which element each part of a page belongs to is (§14.7.4.4).
+fn lists_only(obj: &Object, structure: &std::collections::HashSet<u32>) -> bool {
+    let Object::Array(items) = obj else {
+        return false;
+    };
+    let mut elements = items.iter().filter_map(Object::as_reference).peekable();
+    elements.peek().is_some() && elements.all(|of| structure.contains(&of.id))
+}
+
 /// Recover pages packed inside object streams when no uncompressed page survived.
 ///
 /// Decompresses every surviving `/Type /ObjStm` and injects ALL objects it
@@ -910,6 +935,7 @@ fn recover_from_objstms<R: Read + Seek>(
     let mut pages_root: Option<u32> = None;
     let mut pages_any: Option<u32> = None;
     let mut page_objs: Vec<u32> = Vec::new();
+    let mut structure: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     // First pass: which object streams there are, and the stream each one
     // extends. Only the numbers are kept; each stream is read again, one at a
@@ -1005,7 +1031,14 @@ fn recover_from_objstms<R: Read + Seek>(
                 Some("Page") => page_objs.push(num),
                 _ => {},
             }
-            injected.push((ObjectRef::new(num, 0), obj));
+            // A document's logical structure can be a hundred thousand objects,
+            // which held all at once take a gigabyte. Its text reads without
+            // them, by where it is on the page.
+            if is_structure_element(&obj) {
+                structure.insert(num);
+            } else if !lists_only(&obj, &structure) {
+                injected.push((ObjectRef::new(num, 0), obj));
+            }
         }
     }
 
