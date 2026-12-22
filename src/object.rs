@@ -40,7 +40,7 @@ pub enum Object {
 }
 
 /// Reference to an indirect object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectRef {
     /// Object number
     pub id: u32,

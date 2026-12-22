@@ -96,37 +96,166 @@ fn wrong_counts_change_no_page() {
     }
 }
 
+/// The pages after it would have the wrong numbers. Object 8 is a font, and 9
+/// is a page that says that it's a list of them.
 #[test]
-fn a_page_that_is_missing_keeps_its_place() {
-    for missing in ["99 0 R", "3", "(a)", "2 0 R"] {
+fn what_is_not_a_page_keeps_its_place() {
+    for (kid, count, second) in [
+        ("99 0 R", 3, ""),
+        ("3", 7, ""),
+        ("(a)", 7, ""),
+        ("null", 7, ""),
+        ("3 0 R", 7, ""),
+        ("8 0 R", 7, ""),
+        ("9 0 R", 7, "dos"),
+        ("10 0 R", 7, ""),
+    ] {
         let mut objects = objects(&[&text("uno"), &text("tres")]);
         objects[1] = format!(
-            "<< /Type /Pages /Kids [4 0 R {missing} 6 0 R] /Count 7 /MediaBox [0 0 612 792] \
+            "<< /Type /Pages /Kids [4 0 R {kid} 6 0 R] /Count {count} /MediaBox [0 0 612 792] \
              /Resources << /Font << /F1 3 0 R >> >> >>"
         )
         .into_bytes();
+        objects.push(b"<< /Type /Foo >>".to_vec());
+        objects.push(b"<< /Type /Pages /Parent 2 0 R /Contents 11 0 R >>".to_vec());
+        objects.push(b"<< /Type /Pages /Parent 2 0 R >>".to_vec());
+        objects.push(stream("", text("dos").as_bytes()));
         let whole = pdf(&objects);
-        assert_eq!(trimmed(whole.clone()), ["uno", "", "tres"], "{missing}");
-        assert_eq!(range(whole, 2, 2), Err(Refusal::Unreadable));
+        assert_eq!(trimmed(whole.clone()), ["uno", second, "tres"], "{kid}");
+        assert_eq!(range(whole.clone(), 2, 2).is_ok(), !second.is_empty(), "{kid}");
+        assert_eq!(trimmed(range(whole, 3, 3).unwrap()), ["tres"], "{kid}");
     }
 }
 
-/// Nothing says in which order they are, but it's better than no page.
+/// It could have been a list of any number of pages.
 #[test]
-fn a_tree_that_leads_nowhere_leaves_the_pages_that_the_file_holds() {
-    let mut objects = objects(&[&text("uno"), &text("dos")]);
-    objects[1] = b"<< /Type /Pages /Kids [2 0 R] /Count 2 >>".to_vec();
-    for i in [3, 5] {
-        let own = b"/Resources << /Font << /F1 3 0 R >> >> /MediaBox [0 0 612 792] /Contents";
-        objects[i] = replaced(&objects[i], b"/Contents", own);
+fn a_page_that_may_be_many_leaves_none_with_a_number() {
+    for (kid, count) in [("99 0 R", 7), ("8 0 R", 3)] {
+        let mut objects = objects(&[&text("uno"), &text("tres")]);
+        objects[1] =
+            format!("<< /Type /Pages /Kids [4 0 R {kid} 6 0 R] /Count {count} >>").into_bytes();
+        objects.push(b"<< /Type /Pages /Parent 2 0 R /Count 5 >>".to_vec());
+        assert_eq!(pages(pdf(&objects)), Err(Refusal::Unreadable), "{kid}");
+        assert_eq!(range(pdf(&objects), 1, 1), Err(Refusal::Unreadable), "{kid}");
     }
-    let whole = pdf(&objects);
+}
+
+/// As every other reader does.
+#[test]
+fn a_list_of_pages_that_has_itself_takes_no_place() {
+    let mut objects = objects(&[&text("uno"), &text("dos")]);
+    let tree = replaced(&objects[1], b"[4 0 R", b"[4 0 R 2 0 R");
+    objects[1] = tree;
+    assert_eq!(trimmed(pdf(&objects)), ["uno", "dos"]);
+}
+
+/// The objects of a PDF whose catalog says that its pages are in an object
+/// that there isn't.
+fn without_its_root(root: &str) -> Vec<Vec<u8>> {
+    let mut objects = objects(&[&text("uno"), &text("dos")]);
+    objects[0] = b"<< /Type /Catalog /Pages 99 0 R >>".to_vec();
+    objects[1] = [root.as_bytes(), &objects[1][2..]].concat();
+    objects
+}
+
+#[test]
+fn pages_whose_order_nothing_says_are_refused() {
+    // What lists them is still there, if nothing leads to it
+    let whole = pdf(&without_its_root("<< "));
     assert_eq!(trimmed(whole.clone()), ["uno", "dos"]);
     assert_eq!(trimmed(range(whole, 2, 2).unwrap()), ["dos"]);
-    objects[1] = b"<< /Type /Pages /Count 2 >>".to_vec();
-    assert_eq!(trimmed(pdf(&objects)), ["uno", "dos"]);
+    // It's a part of another that isn't
+    let part = pdf(&without_its_root("<< /Parent 98 0 R "));
+    assert_eq!(pages(part.clone()), Err(Refusal::Unreadable));
+    assert_eq!(range(part, 1, 1), Err(Refusal::Unreadable));
+    // It lists fewer than it says
+    let whole = pdf(&without_its_root("<< "));
+    let fewer = replaced(&whole, b"/Count 2", b"/Count 3");
+    assert_eq!(pages(fewer), Err(Refusal::Unreadable));
+    for tree in [
+        &b"<< /Type /Pages /Kids [2 0 R] /Count 2 >>"[..],
+        b"<< /Type /Pages /Count 2 >>",
+    ] {
+        let mut objects = objects(&[&text("uno"), &text("dos")]);
+        objects[1] = tree.to_vec();
+        assert_eq!(pages(pdf(&objects)), Err(Refusal::Unreadable));
+    }
+    let mut objects = objects(&[&text("uno"), &text("dos")]);
     objects[1] = b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec();
     assert!(!pages(pdf(&objects)).is_ok_and(|pages| !pages.is_empty()));
+}
+
+/// A linearized file has its first page before the others and what lists them
+/// at its end, and says which is the first and how many there are.
+#[test]
+fn a_linearized_file_cut_short_has_its_pages_in_order_or_none() {
+    let whole = std::fs::read("tests/files/linearized.pdf").unwrap();
+    assert_eq!(trimmed(whole.clone()), ["uno", "dos", "tres"]);
+    let mut read = 0;
+    for cut in 1..whole.len() {
+        let cut = whole[..cut].to_vec();
+        if let Ok(pages) = pages(cut.clone()) {
+            assert_eq!(pages.len(), 3);
+            for (page, text) in pages.iter().zip(["uno", "dos", "tres"]) {
+                assert!([text, ""].contains(&page.trim()), "{page} for {text}");
+            }
+            read += 1;
+        }
+        if let Ok(range) = range(cut, 2, 2) {
+            assert_eq!(trimmed(range), ["dos"]);
+        }
+    }
+    assert!(read > 0);
+    // One that has been added to can have others
+    let list = whole.windows(9).position(|w| w == b"\n5 0 obj\n").unwrap();
+    let cut = &whole[..list];
+    assert_eq!(trimmed(cut.to_vec()), ["uno", "dos", "tres"]);
+    let longer = [cut, &vec![b' '; whole.len()]].concat();
+    assert_eq!(pages(longer), Err(Refusal::Unreadable));
+}
+
+/// The version before a change is whole, but it isn't the document.
+#[test]
+fn a_file_cut_short_in_a_change_to_it_is_refused() {
+    let whole = with_texts(&["uno", "dos"]);
+    let start = whole.windows(5).position(|w| w == b"xref\n").unwrap();
+    let change = "2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R 4 0 R] /Count 3 /MediaBox \
+        [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n";
+    let table = format!(
+        "xref\n2 1\n{:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size 8 /Prev {start} >>\n\
+         startxref\n{}\n%%EOF\n",
+        whole.len(),
+        whole.len() + change.len(),
+    );
+    let changed = [&whole, change.as_bytes(), table.as_bytes()].concat();
+    assert_eq!(trimmed(changed.clone()), ["uno", "dos", "uno"]);
+    let cut = |lost: usize| changed[..changed.len() - lost].to_vec();
+    assert_eq!(trimmed(cut(6)), ["uno", "dos", "uno"]);
+    for lost in [table.len(), table.len() + 9, table.len() + 100] {
+        let cut = cut(lost);
+        assert_eq!(pages(cut), Err(Refusal::Unreadable), "{lost}");
+    }
+    assert_eq!(trimmed([&whole, &b"\0\0\0"[..]].concat()), ["uno", "dos"]);
+}
+
+/// What a page inherits is looked for in what it says lists it.
+#[test]
+fn a_page_found_without_its_list_has_what_it_inherits() {
+    let with = |parent: &str| {
+        let mut objects = without_its_root("<< /Parent 98 0 R /Rotate 90 ");
+        objects[3] = replaced(&objects[3], b"/Parent 2 0 R", parent.as_bytes());
+        objects.push(b"<< /Type /Pages /Parent 8 0 R >>".to_vec());
+        let start = b"%PDF-1.7\n90 0 obj\n<< /Linearized 1 /L 99999 /N 2 /O 4 >>\nendobj\n";
+        replaced(&pdf(&objects), b"%PDF-1.7\n", start)
+    };
+    let made = range(with("/Parent 2 0 R"), 1, 2).unwrap();
+    assert_eq!(trimmed(made.clone()), ["uno", "dos"]);
+    assert_eq!(made.windows(10).filter(|w| w == b"/Rotate 90").count(), 2);
+    for lost in ["/Parent 97 0 R", "/Parent 8 0 R", "/A 1"] {
+        let lost = with(lost);
+        assert_eq!(range(lost.clone(), 1, 1), Err(Refusal::Unreadable));
+        assert_eq!(trimmed(range(lost, 2, 2).unwrap()), ["dos"]);
+    }
 }
 
 #[test]

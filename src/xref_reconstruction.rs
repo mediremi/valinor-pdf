@@ -663,22 +663,11 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     Ok((Object::Dictionary(trailer_dict), synthetic))
 }
 
-/// Rebuild a Catalog (and, if needed, a page-tree root) from the surviving page
-/// objects of a truncated file, returning the Root reference and the SYNTHETIC
-/// objects to inject.
+/// A catalog for a file that has lost its own, if it has any page, and the
+/// other objects to inject, which are in object streams.
 ///
-/// Two cases, in order of fidelity:
-///  1. A `/Type /Pages` node survived (the page-tree root, or any internal node).
-///     Prefer a root - a `/Pages` with no `/Parent` - and point a synthesized
-///     Catalog at it, preserving the file's own tree and its inherited attributes.
-///  2. No `/Pages` survived: collect every `/Type /Page` object and hang them off
-///     a synthesized flat `/Pages` node, then a Catalog. Page order follows object
-///     number (the conventional page order). The flat node carries a default
-///     `/MediaBox` so a page that relied on inheritance from its lost parent still
-///     has a media box to fall back to.
-///
-/// Returns `Error::InvalidPdf` only when NEITHER a `/Pages` nor any `/Type /Page`
-/// survived - there is genuinely nothing to show.
+/// The catalog leads to no pages: which they are, and in what order, is for
+/// [`crate::document::PdfDocument`] to say, or to refuse.
 fn synthesize_catalog_from_pages<R: Read + Seek>(
     reader: &mut R,
     xref: &CrossRefTable,
@@ -719,96 +708,30 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
     const MAX_SCAN: usize = 4096;
     let obj_nums = xref.smallest_object_numbers(MAX_SCAN);
 
-    // Look for a surviving /Type /Pages node - prefer a genuine ROOT (no /Parent).
-    let mut pages_root: Option<u32> = None;
-    let mut pages_any: Option<u32> = None;
-    let mut page_objs: Vec<u32> = Vec::new();
-    for obj_num in obj_nums {
-        let Some(entry) = xref.get(obj_num) else {
-            continue;
+    let is_left = |obj_num: u32| {
+        let Some(entry) = xref.get(obj_num).filter(|entry| entry.in_use) else {
+            return false;
         };
-        if !entry.in_use {
-            continue;
-        }
-        let Ok(obj) = load_object_at_offset(reader, entry.offset) else {
-            continue;
-        };
-        let Some(dict) = obj.as_dict() else { continue };
-        match dict.get("Type").and_then(|t| t.as_name()) {
-            Some("Pages") => {
-                pages_any.get_or_insert(obj_num);
-                if dict.get("Parent").is_none() {
-                    pages_root.get_or_insert(obj_num);
-                }
-            },
-            Some("Page") => page_objs.push(obj_num),
-            _ => {},
-        }
-    }
-
-    // Case 1: a /Pages node survived - point a Catalog at the best one.
-    if let Some(root) = pages_root.or(pages_any) {
-        log::info!("Recovery: synthesizing Catalog -> surviving /Pages object {root}");
-        let catalog = catalog_dict(ObjectRef::new(root, 0));
+        load_object_at_offset(reader, entry.offset).is_ok_and(|object| {
+            let kind = object.as_dict().and_then(|dict| dict.get("Type"));
+            matches!(kind.and_then(Object::as_name), Some("Page" | "Pages"))
+        })
+    };
+    if obj_nums.into_iter().any(is_left) {
         return Ok((
             ObjectRef::new(catalog_num, 0),
-            vec![(ObjectRef::new(catalog_num, 0), catalog)],
+            vec![(ObjectRef::new(catalog_num, 0), catalog_without_pages())],
         ));
     }
 
-    // Case 2: no uncompressed page survived. Before giving up, look inside any
-    // surviving object streams (/Type /ObjStm): PDF 1.5+ files routinely pack the
-    // Catalog, page-tree nodes and page dictionaries into ObjStms, which the
-    // offset scan above cannot see (it only finds `N G obj` markers). The objects
-    // parsed out carry their real numbers, so injecting them lets their refs -
-    // including /Contents streams, which live UNCOMPRESSED in the rebuilt xref -
-    // resolve normally.
-    if page_objs.is_empty() {
-        if let Some(result) = recover_from_objstms(reader, xref, catalog_num) {
-            return Ok(result);
-        }
-        return Err(Error::InvalidPdf(
-            "Could not find catalog or any page in reconstructed xref".to_string(),
-        ));
-    }
-    page_objs.sort_unstable();
-    log::info!("Recovery: synthesizing flat /Pages over {} orphan pages", page_objs.len());
-    let Some(pages_num) = next_free(catalog_num) else {
-        return Err(Error::InvalidPdf(
-            "Cannot reconstruct: the file's object numbering leaves no free number \
-             for a synthesized /Pages node"
-                .to_string(),
-        ));
-    };
-    let kids: Vec<Object> = page_objs
-        .iter()
-        .map(|&n| Object::Reference(ObjectRef::new(n, 0)))
-        .collect();
-    let mut pages = HashMap::new();
-    pages.insert("Type".to_string(), Object::Name("Pages".to_string()));
-    pages.insert(
-        "Count".to_string(),
-        Object::Integer(i64::try_from(page_objs.len()).unwrap_or(i64::MAX)),
-    );
-    pages.insert("Kids".to_string(), Object::Array(kids));
-    // Fallback media box for any page that inherited its size from the lost parent.
-    pages.insert(
-        "MediaBox".to_string(),
-        Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(612),
-            Object::Integer(792),
-        ]),
-    );
-    let catalog = catalog_dict(ObjectRef::new(pages_num, 0));
-    Ok((
-        ObjectRef::new(catalog_num, 0),
-        vec![
-            (ObjectRef::new(pages_num, 0), Object::Dictionary(pages)),
-            (ObjectRef::new(catalog_num, 0), catalog),
-        ],
-    ))
+    // PDF 1.5+ files routinely pack the Catalog, page-tree nodes and page
+    // dictionaries into object streams, which the offset scan above cannot see
+    // (it only finds `N G obj` markers). The objects parsed out carry their real
+    // numbers, so injecting them lets their refs - including /Contents streams,
+    // which live UNCOMPRESSED in the rebuilt xref - resolve normally.
+    recover_from_objstms(reader, xref, catalog_num).ok_or_else(|| {
+        Error::InvalidPdf("Could not find catalog or any page in reconstructed xref".to_string())
+    })
 }
 
 /// Every object number above `floor` that an `N G R` indirect reference in the
@@ -884,11 +807,12 @@ fn scan_references(buf: &[u8], mut found: impl FnMut(u32)) {
     }
 }
 
-/// A minimal `<< /Type /Catalog /Pages ref >>`.
-fn catalog_dict(pages: ObjectRef) -> Object {
+/// A `<< /Type /Catalog >>` whose `/Pages` is no object.
+fn catalog_without_pages() -> Object {
+    let nothing = Object::Reference(ObjectRef::new(crate::xref::MAX_OBJECT_NUMBER, 0));
     let mut d = HashMap::new();
     d.insert("Type".to_string(), Object::Name("Catalog".to_string()));
-    d.insert("Pages".to_string(), Object::Reference(pages));
+    d.insert("Pages".to_string(), nothing);
     Object::Dictionary(d)
 }
 
@@ -922,8 +846,7 @@ fn lists_only(obj: &Object, structure: &std::collections::HashSet<u32>) -> bool 
 /// Decompresses every surviving `/Type /ObjStm` and injects ALL objects it
 /// contains (at their real numbers) so their cross-references resolve, then
 /// anchors a Root: a real Catalog if one was packed in, otherwise a synthesized
-/// Catalog over the ObjStm's own `/Pages` root or a flat `/Pages` of the packed
-/// page dictionaries. `None` when no ObjStm yields a page.
+/// one. `None` when no ObjStm yields a page.
 fn recover_from_objstms<R: Read + Seek>(
     reader: &mut R,
     xref: &CrossRefTable,
@@ -932,9 +855,7 @@ fn recover_from_objstms<R: Read + Seek>(
     const MAX_SCAN: usize = 4096;
     let mut injected: Vec<(ObjectRef, Object)> = Vec::new();
     let mut catalog: Option<u32> = None;
-    let mut pages_root: Option<u32> = None;
-    let mut pages_any: Option<u32> = None;
-    let mut page_objs: Vec<u32> = Vec::new();
+    let mut has_pages = false;
     let mut structure: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     // First pass: which object streams there are, and the stream each one
@@ -1022,13 +943,7 @@ fn recover_from_objstms<R: Read + Seek>(
                 Some("Catalog") => {
                     catalog.get_or_insert(num);
                 },
-                Some("Pages") => {
-                    pages_any.get_or_insert(num);
-                    if obj.as_dict().and_then(|d| d.get("Parent")).is_none() {
-                        pages_root.get_or_insert(num);
-                    }
-                },
-                Some("Page") => page_objs.push(num),
+                Some("Pages" | "Page") => has_pages = true,
                 _ => {},
             }
             // A document's logical structure can be a hundred thousand objects,
@@ -1061,41 +976,11 @@ fn recover_from_objstms<R: Read + Seek>(
         .max()
         .map_or(catalog_num, |m| m.max(catalog_num.saturating_sub(1)).saturating_add(1));
 
-    // Else anchor a synthesized Catalog on the best page tree we found.
-    if let Some(root) = pages_root.or(pages_any) {
-        injected.push((ObjectRef::new(free_base, 0), catalog_dict(ObjectRef::new(root, 0))));
-        return Some((ObjectRef::new(free_base, 0), injected));
-    }
-    if page_objs.is_empty() {
+    if !has_pages {
         return None;
     }
-    page_objs.sort_unstable();
-    log::info!("Recovery: flat /Pages over {} ObjStm-packed pages", page_objs.len());
-    let synth_catalog = free_base;
-    let pages_num = free_base + 1;
-    let kids: Vec<Object> = page_objs
-        .iter()
-        .map(|&n| Object::Reference(ObjectRef::new(n, 0)))
-        .collect();
-    let mut pages = HashMap::new();
-    pages.insert("Type".to_string(), Object::Name("Pages".to_string()));
-    pages.insert(
-        "Count".to_string(),
-        Object::Integer(i64::try_from(page_objs.len()).unwrap_or(i64::MAX)),
-    );
-    pages.insert("Kids".to_string(), Object::Array(kids));
-    pages.insert(
-        "MediaBox".to_string(),
-        Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(612),
-            Object::Integer(792),
-        ]),
-    );
-    injected.push((ObjectRef::new(pages_num, 0), Object::Dictionary(pages)));
-    injected.push((ObjectRef::new(synth_catalog, 0), catalog_dict(ObjectRef::new(pages_num, 0))));
-    Some((ObjectRef::new(synth_catalog, 0), injected))
+    injected.push((ObjectRef::new(free_base, 0), catalog_without_pages()));
+    Some((ObjectRef::new(free_base, 0), injected))
 }
 
 /// Load an object at a specific byte offset.

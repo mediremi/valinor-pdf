@@ -74,15 +74,46 @@ pub(crate) enum CheckBoxSpans<'a> {
 /// whatever the nodes' `/Count`s say, and a slot for each kid that can't be
 /// one, since the page that it stands for can't be read. The count and every
 /// lookup are answered from it, so that they can't differ.
+#[derive(Default)]
 pub(crate) struct PageTable {
     slots: Vec<PageSlot>,
     /// The `/Pages` nodes that list pages, each with the one that lists it.
     nodes: Vec<(ObjectRef, Option<usize>)>,
 }
 
+impl PageTable {
+    /// How many pages there are below each node.
+    fn pages_below_nodes(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.nodes.len()];
+        for node in self.slots.iter().filter_map(|slot| slot.node) {
+            counts[node] += 1;
+        }
+        // A node comes after the one that lists it
+        for (i, (_, parent)) in self.nodes.iter().enumerate().rev() {
+            if let Some(parent) = *parent {
+                counts[parent] += counts[i];
+            }
+        }
+        counts
+    }
+}
+
+/// A linearized file says that it is in its first object, in this many bytes
+/// (ISO 32000-1 Annex F.3.3).
+const LINEARIZED_WITHIN_BYTES: usize = 1024;
+
+/// The linearization parameters in a file's first bytes.
+fn linearization(start: &[u8]) -> Option<HashMap<String, Object>> {
+    let object = memchr::memmem::find(start, b"obj")? + 3;
+    match parse_object(&start[object..]).ok()?.1 {
+        Object::Dictionary(dict) if dict.contains_key("Linearized") => Some(dict),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PageSlot {
-    /// `None` for a kid that isn't a reference, or that's above itself.
+    /// `None` for a kid that can't be a page.
     page: Option<ObjectRef>,
     /// The node that lists it; `None` for a page found without a tree.
     node: Option<usize>,
@@ -1579,8 +1610,6 @@ pub struct PdfDocument {
     /// reference, and a node without `/Type`.
     bare_kids_reported: std::sync::OnceLock<()>,
     untyped_node_reported: std::sync::OnceLock<()>,
-    /// Set once the first page-tree kid of another `/Type` has been reported.
-    foreign_kid_reported: std::sync::OnceLock<()>,
     /// Cached object offsets from full file scan (built on first xref miss).
     /// Maps object number to byte offset in file.
     scanned_object_offsets: Mutex<Option<HashMap<u32, u64>>>,
@@ -1879,6 +1908,8 @@ pub struct PdfDocument {
     /// state between their pages, so a flag let go when it drains would come
     /// back on in the middle of their reads.
     read_ahead_shared: std::sync::atomic::AtomicBool,
+    /// Where the last `endobj` of the file is.
+    last_end_of_object: std::sync::OnceLock<usize>,
     /// The document's pages, numbered once.
     page_table_cache: std::sync::OnceLock<std::sync::Arc<PageTable>>,
     /// Objects recovered from object streams that the cross-reference table
@@ -2888,7 +2919,6 @@ impl PdfDocument {
             page_index_by_ref_cache: Mutex::new(None),
             bare_kids_reported: std::sync::OnceLock::new(),
             untyped_node_reported: std::sync::OnceLock::new(),
-            foreign_kid_reported: std::sync::OnceLock::new(),
             scanned_object_offsets: Mutex::new(prepopulated_scan),
             scanned_definitions: Mutex::new(None),
             objstm_recovery_done: Mutex::new(false),
@@ -3057,6 +3087,7 @@ impl PdfDocument {
             batch_reads: std::sync::atomic::AtomicUsize::new(0),
             read_ahead_shared: std::sync::atomic::AtomicBool::new(false),
             cache_budget,
+            last_end_of_object: std::sync::OnceLock::new(),
             page_table_cache: std::sync::OnceLock::new(),
             recovered_ids: Mutex::new(std::collections::BTreeSet::new()),
             recovered_unpinned: Mutex::new(std::collections::BTreeSet::new()),
@@ -4732,14 +4763,15 @@ impl PdfDocument {
     /// a document whose page count was right with no page that could be
     /// opened. So does it when `/Type` is neither name but the node has what
     /// only one of them does: a page left out would give the pages after it
-    /// the wrong numbers. Any other node's `/Type` is returned as it is, for the
+    /// the wrong numbers, and one that says it's a node, and has no `/Kids`, isn't
+    /// one. Any other node's `/Type` is returned as it is, for the
     /// caller to report.
     pub(crate) fn page_tree_node_kind(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
         if let Some(name) = self.entry_name(dict, "Type") {
-            let shape = if name == "Page" || name == "Pages" {
+            let shape = if name == "Page" || (name == "Pages" && dict.contains_key("Kids")) {
                 None
             } else if dict.contains_key("Kids") {
                 Some("Pages")
@@ -4766,27 +4798,6 @@ impl PdfDocument {
             }
             .to_string(),
         )
-    }
-
-    /// Whether a page-tree kid is declared to be something other than a page
-    /// or a page tree node (a `/Type` of `/Catalog`, say, in a damaged `/Kids`
-    /// array). The walk that counts pages leaves such a node out; every other
-    /// path through the tree must leave it out too, or the page count and the
-    /// page list answer differently for the same file.
-    fn page_tree_kid_is_foreign(&self, dict: &std::collections::HashMap<String, Object>) -> bool {
-        let foreign = self
-            .page_tree_node_kind(dict)
-            .filter(|name| name != "Page" && name != "Pages");
-        if let Some(name) = &foreign {
-            self.report_page_tree_repair(
-                &self.foreign_kid_reported,
-                &format!(
-                    "a kid of the page tree has /Type /{name}, neither a page nor a page \
-                     tree node; it is not counted as a page"
-                ),
-            );
-        }
-        foreign.is_some()
     }
 
     /// Scan the file to find an object by its header.
@@ -7610,14 +7621,15 @@ impl PdfDocument {
     }
 
     /// The document's pages: those of its tree or, when it leads to nothing
-    /// that could be a page and doesn't say that it's empty, those that the
-    /// file holds, in the order of their numbers. A page that's in the file but
-    /// not in a tree that can be read was deleted, or replaced.
+    /// that could be a page and doesn't say that it's empty, those that what's
+    /// left of the file shows to be all of them, in order. An error if nothing
+    /// does: a page under another's number is worse than none. A page that's in
+    /// the file but not in a tree that can be read was deleted, or replaced.
     fn page_table(&self) -> Result<std::sync::Arc<PageTable>> {
         if let Some(table) = self.page_table_cache.get() {
             return Ok(std::sync::Arc::clone(table));
         }
-        let mut table = self.walk_page_tree().map_err(|e| {
+        let mut table = self.listed_pages().map_err(|e| {
             // An encrypted document's tree that can't be read is one that
             // can't be decrypted.
             if self.is_encrypted() && !matches!(e, Error::RecursionLimitExceeded(_)) {
@@ -7629,19 +7641,32 @@ impl PdfDocument {
         let leads_somewhere = table.slots.iter().any(|slot| slot.page.is_some());
         if !leads_somewhere && !self.is_encrypted() && !self.page_tree_is_declared_empty() {
             log::warn!("the page tree leads to no page, scanning the file for them");
-            table.slots = self
-                .pages_by_scanning()
-                .into_iter()
-                .map(|page| PageSlot {
-                    page: Some(page),
-                    node: None,
-                })
-                .collect();
+            table = self
+                .pages_without_the_root()
+                .ok_or_else(|| Error::InvalidPdf("its list of pages is lost".to_string()))?;
         }
         Ok(std::sync::Arc::clone(
             self.page_table_cache
                 .get_or_init(|| std::sync::Arc::new(table)),
         ))
+    }
+
+    /// The pages that the catalog leads to. None, if the file ends in the middle
+    /// of the first list and it isn't all there: what's left of it can look like
+    /// anything.
+    fn listed_pages(&self) -> Result<PageTable> {
+        let (root, _) = self.page_tree_root()?;
+        if self.has_lost_its_last_version() {
+            return Err(Error::InvalidPdf("its last version is cut off".to_string()));
+        }
+        if !self.can_be_short(root) {
+            return self.walk_page_tree(root);
+        }
+        let is_whole = |table: &PageTable| {
+            !table.nodes.is_empty() && self.page_tree_node_says(root, table.slots.len())
+        };
+        let table = self.walk_page_tree(root).ok().filter(is_whole);
+        Ok(table.unwrap_or_default())
     }
 
     /// The root node of the page tree, and its reference.
@@ -7663,7 +7688,11 @@ impl PdfDocument {
     /// Every page that the tree lists. The walk is over a list of what's left
     /// to visit rather than recursive, so that a deep tree can't exhaust the
     /// stack, and a page listed twice is two pages.
-    fn walk_page_tree(&self) -> Result<PageTable> {
+    ///
+    /// One that has lost a kid is refused, unless its parent's `/Count` says
+    /// that it was a page: it could be a node with any number of them, and the
+    /// pages after it would have the wrong numbers.
+    fn walk_page_tree(&self, root: ObjectRef) -> Result<PageTable> {
         use crate::extractors::warnings::WarningCategory;
 
         enum Step {
@@ -7678,7 +7707,9 @@ impl PdfDocument {
             slots: Vec::new(),
             nodes: Vec::new(),
         };
-        let (root, root_node) = self.page_tree_root()?;
+        // The nodes that have lost a kid
+        let mut lost = HashSet::new();
+        let root_node = self.load_object_shared(root)?;
         if self.page_dictionary_of(&root_node).is_none() {
             if self.is_encrypted() {
                 return Err(Error::EncryptedPdf);
@@ -7696,6 +7727,7 @@ impl PdfDocument {
                 },
             };
             let Some(kid) = page else {
+                // It isn't an object of its own, so it's no node
                 table.slots.push(PageSlot { page, node });
                 continue;
             };
@@ -7707,7 +7739,6 @@ impl PdfDocument {
                         kid,
                         "is listed below itself",
                     );
-                    table.slots.push(PageSlot { page: None, node });
                     continue;
                 },
                 // The pages past the budget can't be counted, and a part of
@@ -7726,6 +7757,16 @@ impl PdfDocument {
                             kid,
                             "is a /Pages node with no /Kids array",
                         );
+                        // It's one page, or none that are known of
+                        if self
+                            .entry_integer(dict, "Count")
+                            .is_some_and(|count| count > 1)
+                        {
+                            return Err(Error::InvalidPdf(
+                                "some of its pages are lost".to_string(),
+                            ));
+                        }
+                        table.slots.push(PageSlot { page: None, node });
                         walk.leave(kid);
                         continue;
                     };
@@ -7739,29 +7780,208 @@ impl PdfDocument {
                     );
                     continue;
                 },
-                (Some(_), Some("Pages")) => self.report_page_tree_loss(
-                    WarningCategory::OperatorCapExceeded,
-                    kid,
-                    &format!("is deeper than {MAX_PAGE_TREE_DEPTH} levels"),
-                ),
+                (Some(_), Some("Pages")) => {
+                    self.report_page_tree_loss(
+                        WarningCategory::OperatorCapExceeded,
+                        kid,
+                        &format!("is deeper than {MAX_PAGE_TREE_DEPTH} levels"),
+                    );
+                    lost.extend(node);
+                },
                 (Some(_), Some("Page")) => {},
                 // Something that says it's neither a page nor a node, such as
-                // a catalog, is no page.
-                (Some(dict), _) => {
-                    self.page_tree_kid_is_foreign(dict);
+                // a font, is in the place of a page.
+                (Some(_), _) => {
+                    self.report_page_tree_loss(WarningCategory::SpecViolation, kid, "isn't a page");
+                    table.slots.push(PageSlot { page: None, node });
                     walk.leave(kid);
                     continue;
                 },
-                (None, _) => self.report_page_tree_loss(
-                    WarningCategory::SpecViolation,
-                    kid,
-                    "isn't in the file, or isn't a dictionary",
-                ),
+                (None, _) => {
+                    self.report_page_tree_loss(
+                        WarningCategory::SpecViolation,
+                        kid,
+                        "isn't in the file, or isn't a dictionary",
+                    );
+                    lost.extend(node);
+                },
             }
             table.slots.push(PageSlot { page, node });
             walk.leave(kid);
         }
+        // A list that the end of the file has cut off is short too
+        let counts = table.pages_below_nodes();
+        let is_short = |node: usize| {
+            let (reference, _) = table.nodes[node];
+            !self.page_tree_node_says(reference, counts[node])
+                && (lost.contains(&node) || self.can_be_short(reference))
+        };
+        if (0..counts.len()).any(is_short) {
+            return Err(Error::InvalidPdf("some of its pages are lost".to_string()));
+        }
         Ok(table)
+    }
+
+    /// Whether the file ends in the middle of a change to it (ISO 32000-1
+    /// §7.5.6): it has objects after the end of a version of it, and nothing
+    /// says where their table is. The version before that is whole, but it isn't the document.
+    fn has_lost_its_last_version(&self) -> bool {
+        let mut is_lost = false;
+        let read = self.source.scan_windows(0, 0, |_, bytes, _, _| {
+            // The first end of a linearized file is of its first page
+            let is_linearized = || {
+                let start = &bytes[..bytes.len().min(LINEARIZED_WITHIN_BYTES)];
+                linearization(start)
+                    .and_then(|dict| dict.get("L")?.as_integer())
+                    .is_some_and(|size| size >= bytes.len() as i64)
+            };
+            is_lost = memchr::memmem::rfind(bytes, b"%%EOF").is_some_and(|end| {
+                let change = &bytes[end..];
+                let object = memchr::memmem::rfind(change, b" obj");
+                object > memchr::memmem::rfind(change, b"startxref") && !is_linearized()
+            });
+            false
+        });
+        read.is_ok() && is_lost
+    }
+
+    /// Whether an object may have been cut off: the file ends in it, or the
+    /// cross-reference table doesn't say where it was.
+    fn can_be_short(&self, object: ObjectRef) -> bool {
+        self.xref.get(object.id).is_none() || self.is_cut_off(object)
+    }
+
+    /// Whether the file ends before an object does, or before the stream that
+    /// has it.
+    fn is_cut_off(&self, object: ObjectRef) -> bool {
+        use crate::xref::XRefEntryType;
+
+        let entry = |number: u32| self.xref.get(number);
+        let start = entry(object.id).and_then(|found| match found.entry_type {
+            XRefEntryType::Compressed => entry(u32::try_from(found.offset).ok()?),
+            _ => Some(found),
+        });
+        let Some(start) = start.and_then(|found| usize::try_from(found.offset).ok()) else {
+            return false;
+        };
+        let last_end = *self.last_end_of_object.get_or_init(|| {
+            let mut last = None;
+            let read = self.source.scan_windows(0, 0, |_, bytes, _, _| {
+                last = memchr::memmem::rfind(bytes, b"endobj");
+                false
+            });
+            read.ok().and(last).unwrap_or(0)
+        });
+        last_end < start
+    }
+
+    /// Whether a node of the page tree says that there are `count` pages below
+    /// it.
+    fn page_tree_node_says(&self, node: ObjectRef, count: usize) -> bool {
+        self.load_object_shared(node).is_ok_and(|node| {
+            self.page_dictionary_of(&node)
+                .and_then(|dict| self.entry_integer(dict, "Count"))
+                .and_then(|said| usize::try_from(said).ok())
+                == Some(count)
+        })
+    }
+
+    /// The pages of a document whose catalog doesn't lead to them, if what's
+    /// left shows which they are and their order: the root of the tree, or what
+    /// a linearized file says of itself.
+    fn pages_without_the_root(&self) -> Option<PageTable> {
+        // Objects in streams that the cross-reference table doesn't list.
+        self.recover_from_object_streams();
+        let mut numbers: Vec<u32> = self.xref.all_object_numbers().collect();
+        numbers.extend(self.object_cache.lock_or_recover().keys().map(|r| r.id));
+        numbers.sort_unstable();
+        numbers.dedup();
+
+        let mut roots = Vec::new();
+        let mut pages = std::collections::BTreeSet::new();
+        for reference in numbers.into_iter().map(|number| ObjectRef::new(number, 0)) {
+            let Ok(object) = self.load_object_shared(reference) else {
+                continue;
+            };
+            let Some(dict) = self.page_dictionary_of(&object) else {
+                continue;
+            };
+            if self.is_cut_off(reference) {
+                continue;
+            }
+            match self.entry_name(dict, "Type").as_deref() {
+                // One whose parent is lost isn't the root
+                Some("Pages") if matches!(dict.get("Parent"), None | Some(Object::Null)) => {
+                    roots.push(reference)
+                },
+                Some("Page") => {
+                    pages.insert(reference);
+                },
+                _ => {},
+            }
+        }
+
+        // One that isn't whole, or another version of it, could have other
+        // pages
+        if let [root] = roots[..] {
+            let table = self.walk_page_tree(root).ok()?;
+            let is_whole = !table.slots.is_empty()
+                && self.page_tree_node_says(root, table.slots.len())
+                && table
+                    .slots
+                    .iter()
+                    .all(|slot| slot.page.is_some_and(|page| pages.contains(&page)));
+            return is_whole.then_some(table);
+        }
+        if roots.is_empty() {
+            let slots = self
+                .pages_of_linearized(pages.into_iter().collect())?
+                .into_iter()
+                .map(|page| PageSlot {
+                    page: Some(page),
+                    node: None,
+                });
+            return Some(PageTable {
+                slots: slots.collect(),
+                nodes: Vec::new(),
+            });
+        }
+        None
+    }
+
+    /// `pages`, which are in the order of their numbers, in the order of a
+    /// linearized file (ISO 32000-1 Annex F): its first object says which page
+    /// comes first and how many there are, and the others are written in order.
+    /// `None` if they aren't all there, or it has been added to.
+    fn pages_of_linearized(&self, pages: Vec<ObjectRef>) -> Option<Vec<ObjectRef>> {
+        let mut parameters = None;
+        self.source
+            .scan_windows(LINEARIZED_WITHIN_BYTES, 0, |_, bytes, _, _| {
+                let start = &bytes[..bytes.len().min(LINEARIZED_WITHIN_BYTES)];
+                parameters = linearization(start).map(|found| (found, bytes.len()));
+                false
+            })
+            .ok()?;
+        let (dict, size) = parameters?;
+        let number = |key: &str| usize::try_from(dict.get(key)?.as_integer()?).ok();
+        if number("L")? < size || number("N")? != pages.len() {
+            return None;
+        }
+        let first = number("O")?;
+        let (firsts, others): (Vec<_>, Vec<_>) = pages
+            .into_iter()
+            .partition(|page| page.id as usize == first);
+        // One in an object stream has no place of its own in the file
+        let offsets: Option<Vec<u64>> = others
+            .iter()
+            .map(|page| {
+                self.xref
+                    .get(page.id)
+                    .filter(|entry| entry.entry_type == crate::xref::XRefEntryType::Uncompressed)
+                    .map(|entry| entry.offset)
+            })
+            .collect();
+        (firsts.len() == 1 && offsets?.is_sorted()).then(|| [firsts, others].concat())
     }
 
     /// Whether the document's page tree root is read and says it has no
@@ -8083,30 +8303,54 @@ impl PdfDocument {
             .into_iter()
             .filter(|key| !page.contains_key(*key))
             .collect();
+        let mut inherit = |page: &mut HashMap<String, Object>, node: ObjectRef| {
+            crate::work::add(crate::work::Work::PageTreeNodeLoads, 1);
+            let node = self.load_object_shared(node).ok()?;
+            let node = node.as_dict()?;
+            missing.retain(|key| match node.get(*key) {
+                Some(value) => {
+                    page.insert((*key).to_string(), value.clone());
+                    false
+                },
+                None => true,
+            });
+            let above = node.get("Parent").and_then(Object::as_reference);
+            (!missing.is_empty()).then_some(above)
+        };
         let mut above = slot.node;
         while let Some((node, parent)) = above.map(|i| table.nodes[i]) {
-            if missing.is_empty() {
-                break;
-            }
-            crate::work::add(crate::work::Work::PageTreeNodeLoads, 1);
-            if let Ok(node) = self.load_object_shared(node) {
-                if let Some(node) = node.as_dict() {
-                    missing.retain(|key| match node.get(*key) {
-                        Some(value) => {
-                            page.insert((*key).to_string(), value.clone());
-                            false
-                        },
-                        None => true,
-                    });
-                }
-            }
+            inherit(&mut page, node);
             above = parent;
+        }
+        // One that's found without a list of pages says itself what lists it
+        if slot.node.is_none() {
+            let mut above = page.get("Parent").and_then(Object::as_reference);
+            let mut seen = HashSet::new();
+            while let Some(node) = above.filter(|node| seen.insert(*node)) {
+                above = inherit(&mut page, node).flatten();
+            }
         }
         let page = std::sync::Arc::new(Object::Dictionary(page));
         self.page_cache
             .lock_or_recover()
             .insert(page_index, std::sync::Arc::clone(&page));
         Ok(page)
+    }
+
+    /// Whether a page that was found without a list of pages lacks what every
+    /// page has, or inherits from a node that's lost.
+    pub(crate) fn has_lost_its_ancestors(
+        &self,
+        page_index: usize,
+        page: &HashMap<String, Object>,
+    ) -> bool {
+        let is_listed = self.page_table().is_ok_and(|table| {
+            table
+                .slots
+                .get(page_index)
+                .is_some_and(|s| s.node.is_some())
+        });
+        !is_listed && !(page.contains_key("MediaBox") && page.contains_key("Resources"))
     }
 
     /// How the codes the page's spans were extracted from mapped to Unicode
@@ -8189,42 +8433,6 @@ impl PdfDocument {
         cache.insert(xobject_ref, std::sync::Arc::clone(data));
         self.xobject_stream_cache_bytes
             .fetch_add(data.len(), Ordering::Relaxed);
-    }
-
-    /// The pages that the file holds, by the numbers of their objects: those
-    /// that say `/Type /Page`, then dictionaries like a page's that don't have a
-    /// `/Type`.
-    fn pages_by_scanning(&self) -> Vec<ObjectRef> {
-        // Objects in streams that the cross-reference table doesn't list.
-        self.recover_from_object_streams();
-        let mut numbers: Vec<u32> = self.xref.all_object_numbers().collect();
-        numbers.extend(self.object_cache.lock_or_recover().keys().map(|r| r.id));
-        numbers.sort_unstable();
-        numbers.dedup();
-
-        let mut typed = Vec::new();
-        let mut untyped = Vec::new();
-        for reference in numbers.into_iter().map(|number| ObjectRef::new(number, 0)) {
-            let Ok(object) = self.load_object(reference) else {
-                continue;
-            };
-            let Some(dict) = self.page_dictionary_of(&object) else {
-                continue;
-            };
-            match dict.get("Type") {
-                Some(kind) if kind.as_name() == Some("Page") => typed.push(reference),
-                None | Some(Object::Null)
-                    if dict.contains_key("MediaBox")
-                        || dict.contains_key("Contents")
-                        || (dict.contains_key("Resources") && dict.contains_key("Parent")) =>
-                {
-                    untyped.push(reference)
-                },
-                _ => {},
-            }
-        }
-        typed.append(&mut untyped);
-        typed
     }
 
     /// Extract text from a page with specific options (v0.3.16).
