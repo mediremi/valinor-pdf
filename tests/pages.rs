@@ -3,7 +3,7 @@
 mod made;
 
 use made::{objects, pdf, replaced, stream, text, with_texts};
-use valinor_pdf::{pages, Refusal};
+use valinor_pdf::{pages, range, Refusal};
 
 fn trimmed(pdf: Vec<u8>) -> Vec<String> {
     pages(pdf)
@@ -71,6 +71,62 @@ fn a_file_without_any_of_what_draws_its_pages_is_unreadable() {
     assert_eq!(pages(pdf(&whole)), Err(Refusal::Unreadable));
     whole[3] = b"<< /Type /Page /Parent 2 0 R >>".to_vec();
     assert_eq!(trimmed(pdf(&whole))[0], "");
+}
+
+/// The pages are those that the tree lists: a node that says it has more or
+/// fewer doesn't move, repeat or hide any, and a page that nothing lists was
+/// deleted.
+#[test]
+fn wrong_counts_change_no_page() {
+    let mut objects = objects(&[&text("uno"), &text("dos"), &text("tres"), &text("borrada")]);
+    objects.push(Vec::new());
+    for (of_all, of_node) in [(3, 2), (2, 1), (3, 3), (0, 0), (7, 1_000_000), (3, -1)] {
+        objects[1] = format!(
+            "<< /Type /Pages /Kids [12 0 R 8 0 R] /Count {of_all} /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> >> >>"
+        )
+        .into_bytes();
+        objects[11] =
+            format!("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 6 0 R] /Count {of_node} >>")
+                .into_bytes();
+        let whole = pdf(&objects);
+        assert_eq!(trimmed(whole.clone()), ["uno", "dos", "tres"], "{of_all} {of_node}");
+        assert_eq!(trimmed(range(whole.clone(), 3, 3).unwrap()), ["tres"]);
+        assert_eq!(range(whole, 4, 4), Err(Refusal::Unreadable));
+    }
+}
+
+#[test]
+fn a_page_that_is_missing_keeps_its_place() {
+    for missing in ["99 0 R", "3", "(a)", "2 0 R"] {
+        let mut objects = objects(&[&text("uno"), &text("tres")]);
+        objects[1] = format!(
+            "<< /Type /Pages /Kids [4 0 R {missing} 6 0 R] /Count 7 /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> >> >>"
+        )
+        .into_bytes();
+        let whole = pdf(&objects);
+        assert_eq!(trimmed(whole.clone()), ["uno", "", "tres"], "{missing}");
+        assert_eq!(range(whole, 2, 2), Err(Refusal::Unreadable));
+    }
+}
+
+/// Nothing says in which order they are, but it's better than no page.
+#[test]
+fn a_tree_that_leads_nowhere_leaves_the_pages_that_the_file_holds() {
+    let mut objects = objects(&[&text("uno"), &text("dos")]);
+    objects[1] = b"<< /Type /Pages /Kids [2 0 R] /Count 2 >>".to_vec();
+    for i in [3, 5] {
+        let own = b"/Resources << /Font << /F1 3 0 R >> >> /MediaBox [0 0 612 792] /Contents";
+        objects[i] = replaced(&objects[i], b"/Contents", own);
+    }
+    let whole = pdf(&objects);
+    assert_eq!(trimmed(whole.clone()), ["uno", "dos"]);
+    assert_eq!(trimmed(range(whole, 2, 2).unwrap()), ["dos"]);
+    objects[1] = b"<< /Type /Pages /Count 2 >>".to_vec();
+    assert_eq!(trimmed(pdf(&objects)), ["uno", "dos"]);
+    objects[1] = b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec();
+    assert!(!pages(pdf(&objects)).is_ok_and(|pages| !pages.is_empty()));
 }
 
 #[test]
