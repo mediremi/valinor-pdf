@@ -20,13 +20,14 @@ const PAGE_KEYS: [&str; 6] = [
 
 /// What an annotation has that draws it (Tables 164 and 168): what it shows
 /// is a drawing of its own, in `AP`.
-const ANNOTATION_KEYS: [&str; 6] = ["Subtype", "Rect", "F", "AP", "AS", "QuadPoints"];
+const ANNOTATION_KEYS: [&str; 7] = ["Subtype", "Rect", "F", "OC", "AP", "AS", "QuadPoints"];
 
 /// What a reader draws one with that has no drawing (Tables 164 to 182).
-const UNDRAWN_ANNOTATION_KEYS: [&str; 21] = [
+const UNDRAWN_ANNOTATION_KEYS: [&str; 22] = [
     "Subtype",
     "Rect",
     "F",
+    "OC",
     "BE",
     "BS",
     "Border",
@@ -50,6 +51,10 @@ const UNDRAWN_ANNOTATION_KEYS: [&str; 21] = [
 /// What a form's field has that draws its value, itself or through its parents
 /// (Tables 220, 222 and 228 to 231).
 const FIELD_KEYS: [&str; 9] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI", "DS"];
+
+/// The flags of an annotation that isn't shown (Table 165): `Hidden` and
+/// `NoView`.
+const NOT_SHOWN: i64 = 1 << 1 | 1 << 5;
 
 /// How many parents a field has at most.
 const MAX_FIELD_PARENTS: usize = 32;
@@ -430,6 +435,10 @@ impl Writer<'_> {
         let annotation = annotation.as_dict()?;
         let subtype = self.resolved(annotation.get("Subtype"))?;
         if ANNOTATIONS_LEFT_OUT.contains(&subtype.as_name()?) {
+            return None;
+        }
+        let flags = self.document.entry_integer(annotation, "F");
+        if flags.is_some_and(|flags| flags & NOT_SHOWN != 0) {
             return None;
         }
         let keys = if annotation.contains_key("AP") {

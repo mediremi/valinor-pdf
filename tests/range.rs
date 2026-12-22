@@ -184,6 +184,38 @@ fn hidden_layers_stay_hidden() {
     assert_eq!(texts(made), ["visible"]);
 }
 
+/// An annotation can be in a layer that's hidden, or say so itself.
+#[test]
+fn hidden_notes_stay_hidden() {
+    let with = |entries: &str, look: &str| {
+        let mut objects = objects(&[&text("uno")]);
+        objects[0] = b"<< /Type /Catalog /Pages 2 0 R \
+            /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"
+            .to_vec();
+        objects[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [ \
+             << /Type /Annot /Subtype /Square /Rect [0 0 9 9] /Contents (a-note) {entries} {look} \
+             >> ] >>"
+        )
+        .into_bytes();
+        objects.push(b"<< /Type /OCG /Name (Capa) >>".to_vec());
+        objects.push(stream("/Subtype /Form /BBox [0 0 9 9]", b"0 0 9 9 re f"));
+        objects.push(b"34".to_vec());
+        range(pdf(&objects), 1, 1).unwrap()
+    };
+    for look in ["", "/AP << /N 7 0 R >>"] {
+        for shown in ["", "/F 0", "/F 4", "/F 28"] {
+            let made = with(shown, look);
+            assert!(has(&made, "/Square") && !has(&made, "/OC "), "{shown} {look}");
+        }
+        for hidden in ["/F 2", "/F 6", "/F 32", "/F 8 0 R"] {
+            assert!(!has(&with(hidden, look), "/Square"), "{hidden} {look}");
+        }
+        let made = with("/OC 6 0 R", look);
+        assert!(has(&made, "/Square") && has(&made, "/OC ") && has(&made, "/OFF"), "{look}");
+    }
+}
+
 /// A form that draws itself, and an array that's in itself.
 #[test]
 fn loops_end() {
