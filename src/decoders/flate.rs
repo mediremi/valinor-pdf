@@ -91,6 +91,9 @@ impl Read for SliceInflate<'_, '_> {
                     ));
                 },
                 Ok(Status::Ok | Status::BufError | Status::StreamEnd) => return Ok(read),
+                // What came before the damage. The state fails again when it's
+                // asked for more.
+                Err(..) if read > 0 => return Ok(read),
                 Err(..) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,

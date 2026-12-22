@@ -1,11 +1,11 @@
 #[test]
-fn test_a_bad_digit_keeps_the_bytes_before_it() {
-    assert_eq!(AsciiHexDecoder.decode(b"41 4Z 42>").unwrap(), b"A");
+fn test_a_bad_digit_costs_no_more_than_itself() {
+    assert_eq!(AsciiHexDecoder.decode(b"41 4\xFF2 43>").unwrap(), b"ABC");
 }
 
 #[test]
-fn test_a_bad_first_digit_is_still_an_error() {
-    assert!(AsciiHexDecoder.decode(b"Z1>").is_err());
+fn test_no_digits_at_all_is_an_error() {
+    assert!(AsciiHexDecoder.decode(b"Zz>").is_err());
 }
 use super::*;
 
@@ -77,14 +77,6 @@ fn test_ascii_hex_decode_empty() {
     let input = b"";
     let output = decoder.decode(input).unwrap();
     assert_eq!(output, b"");
-}
-
-#[test]
-fn test_ascii_hex_decode_invalid_digit() {
-    let decoder = AsciiHexDecoder;
-    let input = b"4G"; // 'G' is not a valid hex digit
-    let result = decoder.decode(input);
-    assert!(result.is_err());
 }
 
 #[test]

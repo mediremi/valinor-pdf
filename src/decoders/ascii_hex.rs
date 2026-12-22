@@ -20,55 +20,22 @@ impl StreamDecoder for AsciiHexDecoder {
             .iter()
             .position(|&c| c == b'>')
             .map_or(input, |eod| &input[..eod]);
-        let mut chars = data
+        // What isn't a digit is skipped as white space is. A damaged character
+        // then costs one byte of what's encoded, where stopping at it would
+        // cost the rest.
+        let mut digits = data
             .iter()
-            .filter(|&&c| !crate::lexer::is_pdf_whitespace(c))
+            .filter_map(|&c| hex_digit_to_value(c))
             .peekable();
-
-        while let Some(&high) = chars.next() {
-            // If odd length, pad with '0'
-            let low = chars.next().copied().unwrap_or(b'0');
-
-            // Convert hex digits to byte
-            let (Some(high_nibble), Some(low_nibble)) =
-                (hex_digit_to_value(high), hex_digit_to_value(low))
-            else {
-                let bad = if hex_digit_to_value(high).is_none() {
-                    high
-                } else {
-                    low
-                };
-                return recovered_prefix(output, bad);
-            };
-
-            let byte = (high_nibble << 4) | low_nibble;
-            output.push(byte);
+        if digits.peek().is_none() && data.iter().any(|&c| !crate::lexer::is_pdf_whitespace(c)) {
+            return Err(Error::Decode("ASCIIHexDecode: no hex digits".to_string()));
         }
-
+        while let Some(high) = digits.next() {
+            // If odd length, pad with '0'
+            output.push((high << 4) | digits.next().unwrap_or(0));
+        }
         Ok(output)
     }
-}
-
-/// A bad digit (§7.4.2 says nothing of recovery): the bytes decoded before
-/// it are the stream, as LZWDecode keeps its prefix, and the loss is
-/// reported. Nothing decoded is still an error.
-fn recovered_prefix(output: Vec<u8>, bad: u8) -> Result<Vec<u8>> {
-    if output.is_empty() {
-        return Err(Error::Decode(format!("ASCIIHexDecode: invalid hex digit '{}'", bad as char)));
-    }
-    let message = format!(
-        "ASCIIHexDecode stream recovered only in part, the rest is lost: {} bytes decoded \
-         before the invalid digit '{}'",
-        output.len(),
-        bad.escape_ascii()
-    );
-    log::warn!("{message}");
-    crate::extractors::warnings::push_global_warning(crate::extractors::warnings::Warning {
-        category: crate::extractors::warnings::WarningCategory::ContentSkipped,
-        page: None,
-        message,
-    });
-    Ok(output)
 }
 
 /// Convert a hexadecimal ASCII character to its numeric value.
