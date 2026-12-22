@@ -1,7 +1,7 @@
 //! Writes some of a PDF's pages as a PDF of their own.
 //!
 //! It has what draws the pages and nothing else: no outline, attached files,
-//! scripts, links, forms or description. So it's made by copying what's
+//! scripts, links or description. So it's made by copying what's
 //! known to draw, not by leaving out what's known to do something else.
 
 use crate::object::{Object, ObjectRef};
