@@ -21,6 +21,12 @@ pub enum Refusal {
 /// scanned one, or that is damaged when others aren't.
 pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
     let document = open(pdf)?;
+    // Only its files, say, may need the password, so it's a page that tells
+    // whether the text does
+    match opens(&document) {
+        Ok(()) | Err(Error::EncryptedPdf) => {},
+        Err(error) => return Err(refusal(&error)),
+    }
     let count = count(&document)?;
     let options = ConversionOptions {
         extract_tables: true,
@@ -30,8 +36,6 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
     let mut lost = 0;
     for page in 0..count {
         let text = attempt(|| match document.extract_text_with_options(page, &options) {
-            // Only its files, say, may need the password, so it's a page that
-            // tells whether the text does
             Err(Error::EncryptedPdf) => Ok(Err(Refusal::Protected)),
             text => text.map(Ok),
         });
@@ -52,7 +56,7 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
 /// draws them and nothing else.
 pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal> {
     let document = open(pdf)?;
-    attempt(|| document.require_authenticated()).ok_or(Refusal::Protected)?;
+    opens(&document).map_err(|error| refusal(&error))?;
     let count = count(&document)?;
     if first < 1 || last < first || last > count {
         return Err(Refusal::Unreadable);
@@ -66,17 +70,32 @@ pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal
 fn open(pdf: Vec<u8>) -> Result<PdfDocument, Refusal> {
     match catch_unwind(|| PdfDocument::from_bytes(pdf)) {
         Ok(Ok(document)) => Ok(document),
-        Ok(Err(Error::EncryptedPdf)) => Err(Refusal::Protected),
-        Ok(Err(_)) | Err(_) => Err(Refusal::Unreadable),
+        Ok(Err(error)) => Err(refusal(&error)),
+        Err(_) => Err(Refusal::Unreadable),
+    }
+}
+
+/// Whether the document opens without a password.
+fn opens(document: &PdfDocument) -> crate::Result<()> {
+    catch_unwind(AssertUnwindSafe(|| document.require_authenticated()))
+        .unwrap_or_else(|_| Err(Error::InvalidPdf("its encryption can't be read".into())))
+}
+
+/// What an error from opening a document says of it. It's protected if it's
+/// encrypted for a certificate, or in a way that isn't known here.
+fn refusal(error: &Error) -> Refusal {
+    match error {
+        Error::EncryptedPdf | Error::Unsupported(_) => Refusal::Protected,
+        _ => Refusal::Unreadable,
     }
 }
 
 fn count(document: &PdfDocument) -> Result<usize, Refusal> {
     attempt(|| document.page_count()).ok_or_else(|| {
         // The list of pages can be encrypted with the rest
-        match attempt(|| document.require_authenticated()) {
-            Some(()) => Refusal::Unreadable,
-            None => Refusal::Protected,
+        match opens(document) {
+            Ok(()) => Refusal::Unreadable,
+            Err(error) => refusal(&error),
         }
     })
 }

@@ -259,6 +259,23 @@ fn what_needs_a_password_is_told_from_what_is_damaged() {
     }
 }
 
+/// Its pages would pass for scanned ones.
+#[test]
+fn what_is_encrypted_in_a_way_that_cannot_be_read_is_protected() {
+    let keys = "/O (................................) /U (................................)";
+    for encryption in [
+        "/Filter /Adobe.PubSec /SubFilter /adbe.pkcs7.s5 /V 4 /R 4 /Recipients [(a)]".to_string(),
+        "/Filter /Another /V 1".to_string(),
+        format!("/Filter /Standard /V 9 /R 9 /P -4 {keys}"),
+        format!("/Filter /Standard /V 4 /R 4 /P -4 {keys} /StmF /A /CF << /A << /CFM /B >> >>"),
+    ] {
+        let trailer = format!("/Root 1 0 R /ID [(a) (a)] /Encrypt << {encryption} >>");
+        let whole = replaced(&with_texts(&["uno"]), b"/Root 1 0 R", trailer.as_bytes());
+        assert_eq!(pages(whole.clone()), Err(Refusal::Protected), "{encryption}");
+        assert_eq!(range(whole, 1, 1), Err(Refusal::Protected), "{encryption}");
+    }
+}
+
 #[test]
 fn a_bomb_is_an_answer() {
     // Each filter expands what the one before it gives
