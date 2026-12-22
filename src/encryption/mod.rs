@@ -238,8 +238,9 @@ impl EncryptDict {
         // 40 to 128. A value outside that would derive a key of another
         // length — /Length 0 an empty one — that no password authenticates,
         // and the file would read as locked by a wrong password. Such a
-        // value is not used: the version's default of 40 bits is, and the
-        // substitution is reported.
+        // value is not used: 128 bits is, the only length that files with
+        // revision 3 have in practice, or 40 before it. The substitution is
+        // reported.
         let length = dict
             .get("Length")
             .and_then(|o| match o {
@@ -249,9 +250,10 @@ impl EncryptDict {
             .and_then(|declared| {
                 let in_range = (40..=128).contains(&declared) && declared % 8 == 0;
                 if (2..=3).contains(&version) && !in_range {
+                    let likely = if revision >= 3 { 128 } else { 40 };
                     let message = format!(
                         "Encrypt dictionary /Length {declared} is not a multiple of 8 from \
-                         40 to 128; the key is derived with the default length of 40 bits"
+                         40 to 128; the key is derived with a length of {likely} bits"
                     );
                     log::warn!("{message}");
                     crate::extractors::warnings::push_global_warning(
@@ -261,7 +263,7 @@ impl EncryptDict {
                             message,
                         },
                     );
-                    return None;
+                    return Some(likely);
                 }
                 u32::try_from(declared).ok()
             })

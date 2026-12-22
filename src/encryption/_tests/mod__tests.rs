@@ -144,9 +144,10 @@ fn test_encrypt_dict_from_object_aes256() {
 }
 
 /// A version 2 or 3 `/Length` outside the multiples of 8 from 40 to 128
-/// is not used: the key takes the default 40 bits, and that is reported.
+/// is not used: the key takes the 128 bits that such files have, and that is
+/// reported.
 #[test]
-fn test_an_out_of_range_key_length_takes_the_default_and_is_reported() {
+fn test_an_out_of_range_key_length_is_128_bits_and_is_reported() {
     let parse = |version: i64, length: i64| {
         let mut dict = HashMap::new();
         dict.insert("Filter".to_string(), Object::Name("Standard".to_string()));
@@ -170,8 +171,7 @@ fn test_an_out_of_range_key_length_takes_the_default_and_is_reported() {
     let _ = crate::extractors::warnings::drain_global_warnings();
     for bad in [0, 8, 41, 136, -40] {
         let ed = parse(2, bad);
-        assert_eq!(ed.length, None, "/Length {bad}");
-        assert_eq!(ed.key_length_bytes(), 5, "/Length {bad}");
+        assert_eq!(ed.key_length_bytes(), 16, "/Length {bad}");
         assert_eq!(reports(), 1, "/Length {bad}");
     }
     for good in [40, 64, 128] {
