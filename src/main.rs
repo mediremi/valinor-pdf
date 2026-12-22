@@ -1,6 +1,7 @@
 //! `valinor-pdf pages` reads a PDF from its input and writes the text of each
 //! page: how many there are, then for each its length in bytes and its text,
-//! the numbers in 32 bits, the highest first.
+//! the numbers in 32 bits, the highest first. `valinor-pdf range 3 5` writes
+//! a PDF of the pages from 3 to 5.
 //!
 //! It opens no files and says nothing but its result. Why it has none is its
 //! exit status.
@@ -25,9 +26,14 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if args != ["pages"] {
-        return ExitCode::from(WRONG_USAGE);
-    }
+    let work: Box<dyn FnOnce(Vec<u8>) -> Result<Vec<u8>, Refusal> + Send> = match args[..] {
+        ["pages"] => Box::new(|pdf| valinor_pdf::pages(pdf).map(|pages| framed(&pages))),
+        ["range", first, last] => match (first.parse(), last.parse()) {
+            (Ok(first), Ok(last)) => Box::new(move |pdf| valinor_pdf::range(pdf, first, last)),
+            _ => return ExitCode::from(WRONG_USAGE),
+        },
+        _ => return ExitCode::from(WRONG_USAGE),
+    };
 
     let mut pdf = Vec::new();
     if std::io::stdin().read_to_end(&mut pdf).is_err() {
@@ -35,7 +41,7 @@ fn main() -> ExitCode {
     }
     let result = std::thread::Builder::new()
         .stack_size(STACK_BYTES)
-        .spawn(move || valinor_pdf::pages(pdf).map(|pages| framed(&pages)))
+        .spawn(move || work(pdf))
         .map(|thread| thread.join());
     match result {
         Ok(Ok(Ok(output))) => match std::io::stdout().write_all(&output) {

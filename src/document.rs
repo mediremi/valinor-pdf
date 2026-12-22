@@ -3716,6 +3716,32 @@ impl PdfDocument {
         }
     }
 
+    /// A stream's dictionary and data as they'd be without encryption, still in
+    /// the filters that the dictionary names.
+    pub(crate) fn decrypted_stream(
+        &self,
+        dict: &HashMap<String, Object>,
+        data: &bytes::Bytes,
+        obj_ref: ObjectRef,
+    ) -> Result<(HashMap<String, Object>, Vec<u8>)> {
+        // Before the handler is locked, as loading what a reference is to
+        // may need it
+        let named = split_crypt_filter(dict, |o| self.resolve_object(o).ok());
+        let handler = self.encryption_handler.lock_or_recover();
+        if let Some((name, rest)) = named {
+            let data = match handler.as_ref() {
+                Some(handler) => handler.decrypt_with_crypt_filter(&name, data)?,
+                None => data.to_vec(),
+            };
+            return Ok((rest, data));
+        }
+        let data = match handler.as_ref() {
+            Some(handler) => handler.decrypt_stream(data, obj_ref.id, obj_ref.gen as u32)?,
+            None => data.to_vec(),
+        };
+        Ok((dict.clone(), data))
+    }
+
     /// The decoded data of a stream kept in an external file, when a
     /// resolver is set and supplies it; `None` otherwise.
     fn external_stream_data(&self, stream_obj: &Object) -> Result<Option<Vec<u8>>> {

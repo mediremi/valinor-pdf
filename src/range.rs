@@ -1,0 +1,610 @@
+//! Writes some of a PDF's pages as a PDF of their own.
+//!
+//! It has what draws the pages and nothing else: no outline, attached files,
+//! scripts, links, forms or description. So it's made by copying what's
+//! known to draw, not by leaving out what's known to do something else.
+
+use crate::object::{Object, ObjectRef};
+use crate::{Error, PdfDocument, Result};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::Write;
+
+type Dictionary = HashMap<String, Object>;
+
+/// What a page has that draws it (ISO 32000-1 Table 30), besides its resources
+/// and annotations.
+const PAGE_KEYS: [&str; 6] = [
+    "MediaBox", "CropBox", "Rotate", "UserUnit", "Contents", "Group",
+];
+
+/// What an annotation has that draws it (Tables 164 and 168): what it shows
+/// is a drawing of its own, in `AP`.
+const ANNOTATION_KEYS: [&str; 5] = ["Subtype", "Rect", "F", "AP", "AS"];
+
+/// What a reader draws one with that has no drawing (Tables 164 to 182).
+const UNDRAWN_ANNOTATION_KEYS: [&str; 21] = [
+    "Subtype",
+    "Rect",
+    "F",
+    "BE",
+    "BS",
+    "Border",
+    "C",
+    "CA",
+    "CL",
+    "Contents",
+    "DA",
+    "DS",
+    "IC",
+    "InkList",
+    "L",
+    "LE",
+    "Q",
+    "QuadPoints",
+    "RD",
+    "Rotate",
+    "Vertices",
+];
+
+/// What a form's field has that draws its value, itself or through its parents
+/// (Tables 220, 222 and 228 to 231).
+const FIELD_KEYS: [&str; 9] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI", "DS"];
+
+/// How many parents a field has at most.
+const MAX_FIELD_PARENTS: usize = 32;
+
+/// Annotations that only show where there's something else to open. A link
+/// isn't one of them, as it can have a border.
+const ANNOTATIONS_LEFT_OUT: [&str; 8] = [
+    "Popup",
+    "FileAttachment",
+    "Sound",
+    "Movie",
+    "Screen",
+    "3D",
+    "RichMedia",
+    "TrapNet",
+];
+
+/// What a stream's dictionary may have that isn't for drawing: its data in
+/// another file, another PDF's page, and descriptions of it.
+const STREAM_KEYS_LEFT_OUT: [&str; 13] = [
+    "Length",
+    "F",
+    "FFilter",
+    "FDecodeParms",
+    "Ref",
+    "OPI",
+    "AF",
+    "Metadata",
+    "PieceInfo",
+    "LastModified",
+    "StructParent",
+    "StructParents",
+    "Measure",
+];
+
+/// Things that a page's drawing never needs, wherever a file may have put them.
+const TYPES_LEFT_OUT: [&str; 14] = [
+    "Action",
+    "Annot",
+    "Catalog",
+    "EmbeddedFile",
+    "F",
+    "Filespec",
+    "Metadata",
+    "ObjStm",
+    "Outlines",
+    "Page",
+    "Pages",
+    "StructElem",
+    "StructTreeRoot",
+    "XRef",
+];
+
+/// More objects than any document's drawings have.
+const MAX_OBJECTS: usize = 1_000_000;
+
+/// How many bytes a stream has at least to be worth compressing.
+const LEAST_COMPRESSED: usize = 200;
+
+/// How deep arrays and dictionaries go inside each other.
+const MAX_DEPTH: usize = 64;
+
+/// The pages from `first` to `last`, counting from 0.
+pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result<Vec<u8>> {
+    let mut writer = Writer {
+        document,
+        out: Vec::new(),
+        offsets: Vec::new(),
+        numbers: HashMap::new(),
+        queue: VecDeque::new(),
+        fields: Vec::new(),
+        unwritten_fields: Vec::new(),
+    };
+    // Readers take four bytes that aren't ASCII as a sign that it isn't text
+    writer
+        .out
+        .extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+
+    let catalog = writer.reserve();
+    let tree = writer.reserve();
+    let mut kids = Vec::new();
+    for index in first..=last {
+        let page = document.page_object(index)?;
+        let page = page
+            .as_dict()
+            .ok_or_else(|| Error::InvalidPdf("a page isn't one".into()))?;
+        let number = writer.reserve();
+        let page = writer.page(index, page, tree);
+        writer.object(number, &page)?;
+        for (number, field) in std::mem::take(&mut writer.unwritten_fields) {
+            writer.object(number, &field)?;
+        }
+        kids.push(reference(number));
+        writer.write_queued()?;
+    }
+
+    let count = Object::Integer(kids.len() as i64);
+    writer.object(
+        tree,
+        &dictionary([
+            ("Type", name("Pages")),
+            ("Kids", Object::Array(kids)),
+            ("Count", count),
+        ]),
+    )?;
+    let mut entries = vec![("Type", name("Catalog")), ("Pages", reference(tree))];
+    if let Some(form) = writer.form() {
+        entries.push(("AcroForm", form));
+    }
+    if let Some(layers) = writer.layers() {
+        entries.push(("OCProperties", layers));
+    }
+    let root = dictionary(entries);
+    writer.object(catalog, &root)?;
+    writer.write_queued()?;
+    writer.finish(catalog)
+}
+
+struct Writer<'a> {
+    document: &'a PdfDocument,
+    out: Vec<u8>,
+    /// Where each object starts, from object 1.
+    offsets: Vec<Option<usize>>,
+    /// The number here of each object of the document that's needed.
+    numbers: HashMap<ObjectRef, usize>,
+    /// Those of them that aren't written yet.
+    queue: VecDeque<(ObjectRef, usize)>,
+    /// The numbers of the pages' form fields.
+    fields: Vec<usize>,
+    unwritten_fields: Vec<(usize, Object)>,
+}
+
+impl Writer<'_> {
+    fn reserve(&mut self) -> usize {
+        self.offsets.push(None);
+        self.offsets.len()
+    }
+
+    /// `page` with only what draws it.
+    fn page(&mut self, index: usize, page: &Dictionary, tree: usize) -> Object {
+        let mut kept = self.only(page, &PAGE_KEYS);
+        if let Some(Object::Dictionary(mut resources)) = self.resolved(page.get("Resources")) {
+            self.keep_used(index, &mut resources);
+            kept.insert("Resources".into(), Object::Dictionary(self.resources(resources)));
+        }
+        if let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) {
+            let drawn: Vec<Object> = annotations
+                .iter()
+                .filter_map(|a| self.annotation(a))
+                .collect();
+            if !drawn.is_empty() {
+                kept.insert("Annots".into(), Object::Array(drawn));
+            }
+        }
+        // Required, but a reader does without them, as the one that made
+        // the file may have
+        kept.entry("Resources".into())
+            .or_insert_with(|| dictionary([]));
+        kept.entry("MediaBox".into())
+            .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
+        kept.insert("Type".into(), name("Page"));
+        kept.insert("Parent".into(), reference(tree));
+        Object::Dictionary(kept)
+    }
+
+    /// Leaves in a page's `resources` only the fonts and images that it uses.
+    /// The pages of a document can share a list of everything in it, and one
+    /// page would bring the images of all.
+    fn keep_used(&self, index: usize, resources: &mut Dictionary) {
+        let Ok(content) = self.document.cached_page_content(index) else {
+            return;
+        };
+        let used = names_in(&content);
+        let mut kept = Dictionary::new();
+        for kind in ["Font", "XObject"] {
+            if let Some(Object::Dictionary(mut entries)) = self.resolved(resources.get(kind)) {
+                entries.retain(|name, _| used.contains(name));
+                kept.insert(kind.into(), Object::Dictionary(entries));
+            }
+        }
+        if !self.borrows_resources(&kept) {
+            resources.extend(kept);
+        }
+    }
+
+    /// Whether anything in `resources` draws with the page's resources, as a
+    /// form or font without its own does.
+    fn borrows_resources(&self, resources: &Dictionary) -> bool {
+        let mut seen = HashSet::new();
+        let mut to_see = vec![resources.clone()];
+        while let Some(resources) = to_see.pop() {
+            for kind in ["Font", "XObject"] {
+                let Some(Object::Dictionary(entries)) = self.resolved(resources.get(kind)) else {
+                    continue;
+                };
+                for entry in entries.values() {
+                    if entry.as_reference().is_some_and(|of| !seen.insert(of)) {
+                        continue;
+                    }
+                    let Some(entry) = self.resolved(Some(entry)) else {
+                        continue;
+                    };
+                    let Some(dict) = entry.as_dict() else {
+                        continue;
+                    };
+                    let subtype = dict.get("Subtype").and_then(Object::as_name);
+                    if !matches!(subtype, Some("Form" | "Type3")) {
+                        continue;
+                    }
+                    match self.resolved(dict.get("Resources")) {
+                        Some(Object::Dictionary(own)) => to_see.push(own),
+                        _ => return true,
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `resources` without the properties that marked content has, unless
+    /// they say which layer it's in.
+    fn resources(&mut self, mut resources: Dictionary) -> Dictionary {
+        if let Some(Object::Dictionary(properties)) = self.resolved(resources.get("Properties")) {
+            let layers = properties
+                .into_iter()
+                .filter(|(_, property)| {
+                    let property = self.resolved(Some(property));
+                    let kind = property.as_ref().and_then(Object::as_dict).and_then(kind);
+                    matches!(kind, Some("OCG" | "OCMD"))
+                })
+                .collect();
+            resources.insert("Properties".into(), Object::Dictionary(layers));
+        }
+        self.map(&resources)
+    }
+
+    fn annotation(&mut self, annotation: &Object) -> Option<Object> {
+        let annotation = self.resolved(Some(annotation))?;
+        let annotation = annotation.as_dict()?;
+        let subtype = self.resolved(annotation.get("Subtype"))?;
+        if ANNOTATIONS_LEFT_OUT.contains(&subtype.as_name()?) {
+            return None;
+        }
+        let keys = if annotation.contains_key("AP") {
+            &ANNOTATION_KEYS[..]
+        } else {
+            &UNDRAWN_ANNOTATION_KEYS[..]
+        };
+        let mut kept = self.only(annotation, keys);
+        kept.insert("Type".into(), name("Annot"));
+        if subtype.as_name() != Some("Widget") {
+            return Some(Object::Dictionary(kept));
+        }
+
+        // A form lists its fields, so each is an object of its own
+        let number = self.reserve();
+        kept.extend(self.field(annotation, number));
+        self.fields.push(number);
+        self.unwritten_fields
+            .push((number, Object::Dictionary(kept)));
+        Some(reference(number))
+    }
+
+    /// What draws a field's value, for when it has no drawing or a reader
+    /// makes its own.
+    fn field(&mut self, widget: &Dictionary, number: usize) -> Dictionary {
+        let mut kept = Dictionary::new();
+        let mut field = Some(widget.clone());
+        for _ in 0..MAX_FIELD_PARENTS {
+            let Some(this) = field else { break };
+            for key in FIELD_KEYS {
+                if kept.contains_key(key) {
+                    continue;
+                }
+                // A signature is a dictionary, and says who signed
+                let value = self.resolved(this.get(key));
+                if let Some(value) = value.filter(|value| value.as_dict().is_none()) {
+                    let value = self.copy(&value, 0);
+                    kept.insert(key.into(), value);
+                }
+            }
+            let parent = self.resolved(this.get("Parent"));
+            field = parent.as_ref().and_then(Object::as_dict).cloned();
+        }
+        // The look of a button, such as its caption and colours
+        if let Some(Object::Dictionary(look)) = self.resolved(widget.get("MK")) {
+            let look = self.only(&look, &["BC", "BG", "CA", "R"]);
+            kept.insert("MK".into(), Object::Dictionary(look));
+        }
+        // Fields with the same name are one, so none keeps its own
+        kept.insert("T".into(), Object::String(format!("{number}").into_bytes()));
+        kept
+    }
+
+    /// The form that the pages' fields are in, with the fonts they're drawn in.
+    fn form(&mut self) -> Option<Object> {
+        if self.fields.is_empty() {
+            return None;
+        }
+        let fields = self
+            .fields
+            .iter()
+            .map(|number| reference(*number))
+            .collect();
+        let mut form = Dictionary::from([("Fields".to_string(), Object::Array(fields))]);
+        let catalog = self.document.catalog().ok()?;
+        if let Some(whole) = self.resolved(catalog.as_dict()?.get("AcroForm")) {
+            form.extend(self.only(whole.as_dict()?, &["DR", "DA", "Q", "NeedAppearances"]));
+        }
+        Some(Object::Dictionary(form))
+    }
+
+    /// Which of the document's layers show.
+    fn layers(&mut self) -> Option<Object> {
+        let catalog = self.document.catalog().ok()?;
+        let properties = self.resolved(catalog.as_dict()?.get("OCProperties"))?;
+        let properties = properties.as_dict()?;
+        let default = self.resolved(properties.get("D"))?;
+        let default = self.only(default.as_dict()?, &["BaseState", "ON", "OFF"]);
+        let mut layers = self.only(properties, &["OCGs"]);
+        layers.insert("D".into(), Object::Dictionary(default));
+        Some(Object::Dictionary(layers))
+    }
+
+    fn only(&mut self, dict: &Dictionary, keys: &[&str]) -> Dictionary {
+        keys.iter()
+            .filter_map(|key| Some((key.to_string(), self.copy(dict.get(*key)?, 0))))
+            .collect()
+    }
+
+    fn map(&mut self, dict: &Dictionary) -> Dictionary {
+        in_order(dict)
+            .map(|(key, value)| (key.clone(), self.copy(value, 0)))
+            .collect()
+    }
+
+    fn resolved(&self, object: Option<&Object>) -> Option<Object> {
+        self.document.resolve_object(object?).ok()
+    }
+
+    /// `object` with its references to other objects as they're numbered here.
+    fn copy(&mut self, object: &Object, depth: usize) -> Object {
+        if depth > MAX_DEPTH {
+            return Object::Null;
+        }
+        match object {
+            Object::Reference(of) => {
+                if let Some(number) = self.numbers.get(of) {
+                    return reference(*number);
+                }
+                if self.numbers.len() >= MAX_OBJECTS {
+                    return Object::Null;
+                }
+                let number = self.reserve();
+                self.numbers.insert(*of, number);
+                self.queue.push_back((*of, number));
+                reference(number)
+            },
+            Object::Array(items) => Object::Array(
+                items
+                    .iter()
+                    .map(|item| self.copy(item, depth + 1))
+                    .collect(),
+            ),
+            Object::Dictionary(dict) if !draws(dict) => Object::Null,
+            Object::Dictionary(dict) => Object::Dictionary(
+                in_order(dict)
+                    .map(|(key, value)| (key.clone(), self.copy(value, depth + 1)))
+                    .collect(),
+            ),
+            // A stream is always an object of its own
+            Object::Stream { .. } => Object::Null,
+            plain => plain.clone(),
+        }
+    }
+
+    fn write_queued(&mut self) -> Result<()> {
+        while let Some((of, number)) = self.queue.pop_front() {
+            let object = self.document.load_object(of).unwrap_or(Object::Null);
+            let copied = match &object {
+                Object::Stream { dict, .. } if !draws(dict) => Object::Null,
+                Object::Stream { dict, data } => {
+                    match self.document.decrypted_stream(dict, data, of) {
+                        Ok((mut dict, mut data)) => {
+                            dict.retain(|key, _| !STREAM_KEYS_LEFT_OUT.contains(&key.as_str()));
+                            if !dict.contains_key("Filter") && data.len() >= LEAST_COMPRESSED {
+                                data = compressed(&data)?;
+                                dict.insert("Filter".into(), name("FlateDecode"));
+                            }
+                            // A form has resources, as a page does
+                            let dict = match self.resolved(dict.get("Resources")) {
+                                Some(Object::Dictionary(resources)) => {
+                                    let resources = Object::Dictionary(self.resources(resources));
+                                    dict.remove("Resources");
+                                    let mut dict = self.map(&dict);
+                                    dict.insert("Resources".into(), resources);
+                                    dict
+                                },
+                                _ => self.map(&dict),
+                            };
+                            Object::Stream {
+                                dict,
+                                data: data.into(),
+                            }
+                        },
+                        Err(_) => Object::Null,
+                    }
+                },
+                other => self.copy(other, 0),
+            };
+            self.object(number, &copied)?;
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, number: usize, object: &Object) -> Result<()> {
+        self.offsets[number - 1] = Some(self.out.len());
+        writeln!(self.out, "{number} 0 obj")?;
+        self.value(object)?;
+        self.out.extend_from_slice(b"\nendobj\n");
+        Ok(())
+    }
+
+    fn value(&mut self, object: &Object) -> Result<()> {
+        match object {
+            Object::Null => self.out.extend_from_slice(b"null"),
+            Object::Boolean(b) => write!(self.out, "{b}")?,
+            Object::Integer(i) => write!(self.out, "{i}")?,
+            // Never with an exponent, which PDF doesn't have
+            Object::Real(r) if r.is_finite() => write!(self.out, "{r}")?,
+            Object::Real(_) => self.out.push(b'0'),
+            Object::String(bytes) => {
+                self.out.push(b'<');
+                for byte in bytes {
+                    write!(self.out, "{byte:02X}")?;
+                }
+                self.out.push(b'>');
+            },
+            Object::Name(name) => self.name(name)?,
+            Object::Array(items) => {
+                self.out.push(b'[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push(b' ');
+                    }
+                    self.value(item)?;
+                }
+                self.out.push(b']');
+            },
+            Object::Dictionary(dict) => self.entries(dict)?,
+            Object::Stream { dict, data } => {
+                let mut dict = dict.clone();
+                dict.insert("Length".into(), Object::Integer(data.len() as i64));
+                self.entries(&dict)?;
+                self.out.extend_from_slice(b"\nstream\n");
+                self.out.extend_from_slice(data);
+                self.out.extend_from_slice(b"\nendstream");
+            },
+            Object::Reference(of) => write!(self.out, "{} 0 R", of.id)?,
+        }
+        Ok(())
+    }
+
+    fn entries(&mut self, dict: &Dictionary) -> Result<()> {
+        self.out.extend_from_slice(b"<<");
+        for (key, value) in in_order(dict) {
+            self.name(key)?;
+            self.out.push(b' ');
+            self.value(value)?;
+        }
+        self.out.extend_from_slice(b">>");
+        Ok(())
+    }
+
+    fn name(&mut self, name: &str) -> Result<()> {
+        self.out.push(b'/');
+        for byte in crate::lexer::name_to_bytes(name) {
+            if byte.is_ascii_graphic() && !b"#/%()<>[]{}".contains(&byte) {
+                self.out.push(byte);
+            } else {
+                write!(self.out, "#{byte:02X}")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, catalog: usize) -> Result<Vec<u8>> {
+        let start = self.out.len();
+        let size = self.offsets.len() + 1;
+        write!(self.out, "xref\n0 {size}\n0000000000 65535 f \n")?;
+        for offset in &self.offsets {
+            let offset =
+                offset.ok_or_else(|| Error::InvalidPdf("an object isn't written".into()))?;
+            writeln!(self.out, "{offset:010} 00000 n ")?;
+        }
+        write!(
+            self.out,
+            "trailer\n<</Root {catalog} 0 R/Size {size}>>\nstartxref\n{start}\n%%EOF\n"
+        )?;
+        Ok(self.out)
+    }
+}
+
+/// `dict`'s entries, always in the same order, so that the same pages always
+/// give the same file.
+fn in_order(dict: &Dictionary) -> impl Iterator<Item = (&String, &Object)> {
+    dict.iter().collect::<BTreeMap<_, _>>().into_iter()
+}
+
+fn compressed(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data)?;
+    Ok(encoder.finish()?)
+}
+
+/// The names in a page's content, which are what it uses, and others that
+/// look like one in its strings and images.
+fn names_in(content: &[u8]) -> HashSet<String> {
+    content
+        .split(|byte| *byte == b'/')
+        .skip(1)
+        .map(|after| {
+            let regular = |byte: &u8| !b" \t\r\n\x0C\0()<>[]{}%".contains(byte);
+            let end = after
+                .iter()
+                .position(|byte| !regular(byte))
+                .unwrap_or(after.len());
+            crate::lexer::decode_name_bytes(&after[..end])
+        })
+        .collect()
+}
+
+/// Whether a dictionary could be part of a drawing.
+fn draws(dict: &Dictionary) -> bool {
+    let left_out = kind(dict).is_some_and(|kind| TYPES_LEFT_OUT.contains(&kind));
+    let script = dict.get("S").and_then(Object::as_name) == Some("JavaScript");
+    !left_out && !script && !dict.contains_key("EF")
+}
+
+fn kind(dict: &Dictionary) -> Option<&str> {
+    dict.get("Type").and_then(Object::as_name)
+}
+
+fn name(name: &str) -> Object {
+    Object::Name(name.to_string())
+}
+
+fn reference(number: usize) -> Object {
+    Object::Reference(ObjectRef::new(number as u32, 0))
+}
+
+fn dictionary<'k>(entries: impl IntoIterator<Item = (&'k str, Object)>) -> Object {
+    Object::Dictionary(
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect(),
+    )
+}

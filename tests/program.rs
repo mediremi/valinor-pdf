@@ -44,12 +44,23 @@ fn pages_are_told_apart_by_their_lengths() {
 }
 
 #[test]
+fn it_writes_the_pages_asked_for() {
+    let output = run(&["range", "2", "3"], &with_texts(&["one", "two", "three"]));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(valinor_pdf::pages(output.stdout).unwrap().len(), 2);
+}
+
+#[test]
 fn it_only_says_why_not_by_its_status() {
     let protected = std::fs::read("tests/files/password-aes256.pdf").unwrap();
     let one = with_texts(&["one"]);
     for (args, pdf, status) in [
         (&["pages"][..], &protected[..], 3),
+        (&["range", "1", "1"], &protected, 3),
         (&["pages"], b"%PDF-1.4 a secret", 4),
+        (&["range", "1", "2"], &one, 4),
+        (&["range", "1"], &one, 2),
+        (&["range", "one", "1"], &one, 2),
         (&["pages", "file.pdf"], &one, 2),
         (&[], &one, 2),
     ] {

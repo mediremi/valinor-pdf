@@ -1,4 +1,5 @@
-//! What this crate is for: the text of a PDF's pages. The PDF comes from someone else, and may be damaged or made to do
+//! What this crate is for: the text of a PDF's pages, and PDFs of some of its
+//! pages. The PDF comes from someone else, and may be damaged or made to do
 //! harm, so everything here ends in an answer that says nothing of what the
 //! PDF has in it.
 
@@ -11,7 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub enum Refusal {
     /// It opens only with a password, or a certificate.
     Protected,
-    /// It's damaged, or isn't a PDF.
+    /// It's damaged, isn't a PDF, or doesn't have the pages asked for.
     Unreadable,
 }
 
@@ -38,6 +39,18 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
         return Err(Refusal::Unreadable);
     }
     Ok(pages.iter().map(|page| without_ligatures(page)).collect())
+}
+
+/// A PDF of the pages from `first` to `last`, counting from 1, with what
+/// draws them and nothing else.
+pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal> {
+    let document = open(pdf)?;
+    attempt(|| document.require_authenticated()).ok_or(Refusal::Protected)?;
+    let count = count(&document)?;
+    if first < 1 || last < first || last > count {
+        return Err(Refusal::Unreadable);
+    }
+    attempt(|| crate::range::write(&document, first - 1, last - 1)).ok_or(Refusal::Unreadable)
 }
 
 fn open(pdf: Vec<u8>) -> Result<PdfDocument, Refusal> {

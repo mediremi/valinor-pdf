@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The text of each page of a PDF that someone else made. It's a fork of PDFOxide with only what that needs (see the
+//! The text of each page of a PDF that someone else made, and PDFs of some of
+//! its pages. It's a fork of PDFOxide with only what that needs (see the
 //! README).
 
 #![forbid(unsafe_code)]
@@ -102,8 +103,9 @@ pub(crate) use document::PdfDocument;
 pub(crate) use error::{Error, Result};
 
 mod letter_spacing;
+mod range;
 mod read;
-pub use read::{pages, Refusal};
+pub use read::{pages, range, Refusal};
 
 // Internal utilities
 mod utils;

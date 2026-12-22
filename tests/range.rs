@@ -1,0 +1,175 @@
+//! PDFs of some of a PDF's pages.
+
+mod made;
+
+use made::{has, objects, pdf, stream, text, with_texts};
+use valinor_pdf::{pages, range, Refusal};
+
+fn texts(pdf: Vec<u8>) -> Vec<String> {
+    pages(pdf)
+        .unwrap()
+        .iter()
+        .map(|page| page.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn it_has_the_pages_asked_for_in_order() {
+    let whole = with_texts(&["uno", "dos", "tres", "cuatro"]);
+    for (first, last, expected) in [
+        (1, 1, &["uno"][..]),
+        (2, 3, &["dos", "tres"]),
+        (4, 4, &["cuatro"]),
+    ] {
+        assert_eq!(texts(range(whole.clone(), first, last).unwrap()), expected);
+    }
+}
+
+#[test]
+fn pages_that_there_are_not_are_refused() {
+    let whole = with_texts(&["uno", "dos"]);
+    for (first, last) in [(0, 1), (2, 1), (2, 3), (3, 3), (1, usize::MAX)] {
+        assert_eq!(range(whole.clone(), first, last), Err(Refusal::Unreadable));
+    }
+}
+
+#[test]
+fn an_encrypted_pdf_that_opens_is_written_without_encryption() {
+    for name in [
+        "empty-password-aes256",
+        "empty-password-aes128",
+        "empty-password-rc4",
+        "empty-password-rc4-40",
+        // Its streams' filters are in objects of their own
+        "empty-password-filter-reference",
+    ] {
+        let pdf = std::fs::read(format!("tests/files/{name}.pdf")).unwrap();
+        let made = range(pdf, 1, 1).unwrap();
+        assert!(!has(&made, "/Encrypt"));
+        assert_eq!(texts(made), ["uno"], "{name}");
+    }
+    let protected = std::fs::read("tests/files/password-aes256.pdf").unwrap();
+    assert_eq!(range(protected, 1, 1), Err(Refusal::Protected));
+}
+
+/// A PDF of two pages with everything that a range leaves out.
+fn with_everything() -> Vec<u8> {
+    let mut objects = objects(&[
+        &format!("q /Im1 Do Q {}", text("uno")),
+        &format!("q /Im2 Do Q {}", text("dos")),
+    ]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /OpenAction 9 0 R \
+        /Metadata 12 0 R /Names << /EmbeddedFiles << /Names [(a) 10 0 R] >> \
+        /JavaScript << /Names [(a) 9 0 R] >> >> >>"
+        .to_vec();
+    // Both pages share a list of what either draws
+    objects[1] = b"<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] \
+        /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 13 0 R /Im2 14 0 R >> >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /AA << /O 9 0 R >> /Annots [ \
+        << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A 9 0 R >> \
+        << /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /FS 10 0 R >> \
+        << /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 15 0 R >> /A 9 0 R >> ] >>"
+        .to_vec();
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 5 /BitsPerComponent 8 \
+        /ColorSpace /DeviceGray";
+    objects.extend([
+        b"<< /Type /Outlines /First 8 0 R /Title (an-outline) >>".to_vec(),
+        b"<< /Type /Action /S /JavaScript /JS (a-script) >>".to_vec(),
+        b"<< /Type /Filespec /F (a) /EF << /F 11 0 R >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", b"an-attached-file"),
+        stream("/Type /Metadata /Subtype /XML", b"a-description"),
+        stream(image, b"first"),
+        stream(image, b"other"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Metadata 12 0 R",
+            b"0 0 9 9 re f",
+        ),
+    ]);
+    pdf(&objects)
+}
+
+#[test]
+fn it_has_what_draws_the_pages_and_nothing_else() {
+    let made = range(with_everything(), 1, 1).unwrap();
+    for kept in ["first", "/Stamp", "0 0 9 9 re f", "/Helvetica"] {
+        assert!(has(&made, kept), "{kept}");
+    }
+    for left_out in [
+        "other",
+        "an-outline",
+        "a-script",
+        "an-attached-file",
+        "a-description",
+        "/JavaScript",
+        "/Filespec",
+        "/FileAttachment",
+        "/OpenAction",
+        "/AA",
+        "/Names",
+        "/Metadata",
+        "/Action",
+    ] {
+        assert!(!has(&made, left_out), "{left_out}");
+    }
+    assert_eq!(texts(made), ["uno"]);
+}
+
+#[test]
+fn hidden_layers_stay_hidden() {
+    let content = format!("/OC /L1 BDC {} EMC {}", text("oculto"), text("visible"));
+    let mut objects = objects(&[&content]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R \
+        /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+        /Resources << /Font << /F1 3 0 R >> \
+        /Properties << /L1 6 0 R /Other << /Private 6 0 R >> >> >> >>"
+        .to_vec();
+    objects.push(b"<< /Type /OCG /Name (Capa) >>".to_vec());
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    assert!(has(&made, "/OFF") && !has(&made, "/Private"));
+    assert_eq!(texts(made), ["visible"]);
+}
+
+/// A form that draws itself, and an array that's in itself.
+#[test]
+fn loops_end() {
+    let mut objects = objects(&[&format!("/X1 Do {}", text("uno"))]);
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Group 7 0 R \
+        /Resources << /Font << /F1 3 0 R >> /XObject << /X1 6 0 R >> >> >>"
+        .to_vec();
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] \
+        /Resources << /XObject << /X1 6 0 R >> >>";
+    objects.push(stream(form, b"/X1 Do"));
+    objects.push(b"[7 0 R [7 0 R]]".to_vec());
+    assert_eq!(texts(range(pdf(&objects), 1, 1).unwrap()), ["uno"]);
+}
+
+#[test]
+fn the_same_pages_always_give_the_same_file() {
+    assert_eq!(range(with_everything(), 1, 2), range(with_everything(), 1, 2));
+}
+
+#[test]
+fn a_form_keeps_what_was_filled_in() {
+    let mut objects = objects(&[&text("Nombre:")]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /NeedAppearances true \
+        /Fields [6 0 R 8 0 R] /DR << /Font << /Helv 3 0 R >> >> /DA (/Helv 10 Tf 0 g) \
+        /XFA (a-form) >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [7 0 R 8 0 R] >>".to_vec();
+    objects.extend([
+        b"<< /FT /Tx /T (name) /V (uno-dos) /Kids [7 0 R] /AA << /K 9 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [72 600 300 620] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (s) /Rect [0 0 9 9] \
+            /V << /Type /Sig /Name (who-signed) >> >>"
+            .to_vec(),
+        b"<< /S /JavaScript /JS (a-script) >>".to_vec(),
+    ]);
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    for left_out in ["a-form", "a-script", "(name)", "who-signed"] {
+        assert!(!has(&made, left_out), "{left_out}");
+    }
+    assert!(texts(made)[0].contains("uno-dos"));
+}

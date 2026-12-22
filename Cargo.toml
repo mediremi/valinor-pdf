@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
-description = "The text of each page of a PDF"
+description = "The text of each page of a PDF, and PDFs of some of its pages"
 repository = "https://github.com/mediremi/valinor-pdf"
 publish = false
 
