@@ -1,0 +1,56 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Jobs get no permissions unless they ask for them
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # rustup installs the version in rust-toolchain.toml
+    - run: cargo fmt --check
+    - run: cargo clippy --locked --all-targets -- -D warnings
+    - run: cargo test --locked
+
+    # Not used, but it costs little to be able to run it in a WebAssembly
+    # sandbox some day
+    - run: cargo check --locked --lib --target wasm32-wasip1
+
+  compare:
+    name: Comparison with Poppler and qpdf
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Install Poppler and qpdf
+      run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends poppler-utils qpdf
+
+    # As it's released, to run it on Linux too
+    - run: cargo build --locked --release --target x86_64-unknown-linux-musl
+    - run: python3 -I compare/compare.py --seconds 60 --program target/x86_64-unknown-linux-musl/release/valinor-pdf

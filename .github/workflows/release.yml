@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    # The only system that can build for macOS. It builds for Linux as well.
+    runs-on: macos-15
+
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # The program doesn't say where it was built
+      CARGO_ENCODED_RUSTFLAGS: "--remap-path-prefix=/Users/runner=/build"
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check that the tag is of the version in Cargo.toml
+      run: |
+        version="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
+        test "$GITHUB_REF_NAME" = "v$version"
+
+    - name: Build
+      run: |
+        mkdir programs
+        for target in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+          cargo build --locked --profile dist --target "$target"
+          cp "target/$target/dist/valinor-pdf" "programs/valinor-pdf-$target"
+        done
+        cd programs && shasum -a 256 valinor-pdf-* > SHA256SUMS
+
+    - name: Release
+      run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" programs/*
