@@ -62,6 +62,17 @@ fn a_file_cut_short_has_the_pages_that_are_left() {
     assert_eq!(trimmed(whole)[..2], ["uno", "dos"]);
 }
 
+/// Scanned pages have no text either, but they have something to look at.
+#[test]
+fn a_file_without_any_of_what_draws_its_pages_is_unreadable() {
+    let mut whole = objects(&["", ""]);
+    assert_eq!(trimmed(pdf(&whole)), ["", ""]);
+    whole.truncate(4);
+    assert_eq!(pages(pdf(&whole)), Err(Refusal::Unreadable));
+    whole[3] = b"<< /Type /Page /Parent 2 0 R >>".to_vec();
+    assert_eq!(trimmed(pdf(&whole))[0], "");
+}
+
 #[test]
 fn a_stream_without_its_end_is_read_by_its_length() {
     for end in [&b""[..], b"ends'ream\n", b"endstrea\xFF\n"] {

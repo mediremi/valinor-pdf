@@ -4,6 +4,7 @@
 //! PDF has in it.
 
 use crate::converters::ConversionOptions;
+use crate::object::Object;
 use crate::{Error, PdfDocument};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -26,6 +27,7 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
         ..Default::default()
     };
     let mut pages = Vec::new();
+    let mut lost = 0;
     for page in 0..count {
         let text = attempt(|| match document.extract_text_with_options(page, &options) {
             // Only its files, say, may need the password, so it's a page that
@@ -33,9 +35,14 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
             Err(Error::EncryptedPdf) => Ok(Err(Refusal::Protected)),
             text => text.map(Ok),
         });
-        pages.push(text.unwrap_or(Ok(String::new()))?);
+        let text = text.unwrap_or(Ok(String::new()))?;
+        if text.trim().is_empty() && is_lost(&document, page) {
+            lost += 1;
+        }
+        pages.push(text);
     }
-    if pages.is_empty() {
+    // Pages without a text would pass for scanned ones
+    if lost == pages.len() {
         return Err(Refusal::Unreadable);
     }
     Ok(pages.iter().map(|page| without_ligatures(page)).collect())
@@ -69,6 +76,26 @@ fn count(document: &PdfDocument) -> Result<usize, Refusal> {
             None => Refusal::Protected,
         }
     })
+}
+
+/// Whether nothing is left of what draws a page, as in a file that was cut
+/// short. A page that says it has nothing is a blank one.
+fn is_lost(document: &PdfDocument, page: usize) -> bool {
+    let Some(page) = attempt(|| document.page_object(page)) else {
+        return true;
+    };
+    let Some(contents) = page.as_dict().and_then(|page| page.get("Contents")) else {
+        return false;
+    };
+    let is_left = |object: &Object| {
+        attempt(|| document.resolve_object(object))
+            .is_some_and(|object| !matches!(object, Object::Null))
+    };
+    match attempt(|| document.resolve_object(contents)) {
+        None | Some(Object::Null) => true,
+        Some(Object::Array(parts)) => !parts.is_empty() && !parts.iter().any(is_left),
+        Some(_) => false,
+    }
 }
 
 /// What `read` gives, or `None` if it fails or has a bug that a strange PDF
