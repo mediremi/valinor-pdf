@@ -1,12 +1,12 @@
 //! Tells a page that has lost what draws it, as in a file that was cut short,
 //! from one that's blank because it was made so.
 
-use crate::content::operators::Operator;
+use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::for_each_wanted_operator;
 use crate::object::{Object, ObjectRef};
 use crate::{PdfDocument, Result};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read;
 
 /// The most bytes that a stream which holds nothing takes, as compressing
@@ -16,9 +16,13 @@ const MOST_FOR_NOTHING: usize = 16;
 /// How deep forms draw each other at most.
 const MAX_DEPTH: usize = 16;
 
-/// Whether a page has lost its content, or draws nothing but images and forms
-/// that are lost. One that still draws anything else isn't lost, whatever it
-/// misses: a letter without its logo or its font can be read.
+/// How many times `q` is followed without its `Q`. More than any page has.
+const MAX_SAVED: usize = 1024;
+
+/// Whether a page has lost its content, or shows nothing but images and forms
+/// that are lost. One that still shows anything else isn't lost, whatever it
+/// misses: a letter without its logo or its font can be read. The text behind a
+/// scanned page, which isn't shown, isn't anything else.
 pub(crate) fn is_lost(document: &PdfDocument, index: usize) -> Result<bool> {
     let page = document.page_object(index)?;
     let Some(page) = page.as_dict() else {
@@ -48,11 +52,16 @@ pub(crate) fn is_lost(document: &PdfDocument, index: usize) -> Result<bool> {
     let Ok(content) = document.cached_page_content(index) else {
         return Ok(false);
     };
+    if document.has_lost_its_ancestors(index, page) {
+        return Ok(true);
+    }
     let mut forms = Forms {
         document,
-        lost: HashMap::new(),
+        page: page.get("Resources"),
+        seen: HashMap::new(),
     };
-    Ok(forms.all_is_lost(&content, page.get("Resources"), 0))
+    let shows = forms.shows(&content, forms.page, Paint::default(), 0);
+    Ok(shows == Shows::OnlyLost && !crate::range::shows_a_note(document, page))
 }
 
 /// What a stream of instructions says, unless it's lost: a part is enough.
@@ -69,7 +78,7 @@ fn content(document: &PdfDocument, stream: &Object, of: ObjectRef) -> Option<Vec
         Ok(content) if !content.is_empty() => Some(content),
         _ => {
             let (dict, data) = decrypted(document, stream, of)?;
-            let is_unread = read.is_err() && inflates(&dict, &data) == Some(true);
+            let is_unread = read.is_err() && inflates(document, &dict, &data) == Some(true);
             (is_unread || data.len() <= MOST_FOR_NOTHING).then(Vec::new)
         },
     }
@@ -87,112 +96,315 @@ fn decrypted(
     document.decrypted_stream(dict, data, of).ok()
 }
 
+/// What someone sees of a drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shows {
+    /// Nothing, and it never did.
+    Nothing,
+    /// Nothing, but it did.
+    OnlyLost,
+    Something,
+}
+
+/// What decides whether something that's drawn can be seen.
+#[derive(Clone, Copy)]
+struct Paint {
+    fills: bool,
+    strokes: bool,
+    /// How text is drawn (ISO 32000-1 Table 106).
+    text: u8,
+    /// Whether 1 is white in the colour space, rather than all of an ink.
+    one_is_white: bool,
+}
+
+impl Default for Paint {
+    fn default() -> Self {
+        Paint {
+            fills: true,
+            strokes: true,
+            text: 0,
+            one_is_white: true,
+        }
+    }
+}
+
+impl Paint {
+    /// Fills with a colour of a printer's or a screen's.
+    fn fill(&mut self, components: &[f32]) {
+        self.one_is_white = true;
+        self.fills = is_seen(components, true);
+    }
+
+    fn shows(&self, text: &[u8]) -> bool {
+        let is_shown = match self.text {
+            0 | 4 => self.fills,
+            1 | 5 => self.strokes,
+            2 | 6 => self.fills || self.strokes,
+            _ => false,
+        };
+        is_shown && text.iter().any(|byte| *byte != b' ')
+    }
+}
+
+/// Whether a colour isn't white, as paper is.
+fn is_seen(components: &[f32], one_is_white: bool) -> bool {
+    match components {
+        [_, _, _, _] => components.iter().any(|ink| *ink > 0.0),
+        _ if one_is_white => components.iter().any(|light| *light < 1.0),
+        _ => components.iter().any(|ink| *ink > 0.0),
+    }
+}
+
 struct Forms<'a> {
     document: &'a PdfDocument,
-    /// Whether each image and form seen so far is lost.
-    lost: HashMap<ObjectRef, bool>,
+    /// The page's resources, where readers look for what a form's don't have.
+    page: Option<&'a Object>,
+    /// What each image and form seen so far shows.
+    seen: HashMap<ObjectRef, Shows>,
 }
 
 impl Forms<'_> {
-    /// Whether `content` draws images or forms, all of them lost, and nothing
-    /// else but boxes, such as a white one behind a scanned page.
-    fn all_is_lost(&mut self, content: &[u8], resources: Option<&Object>, depth: usize) -> bool {
-        let draws_more = Cell::new(false);
-        let mut names = HashSet::new();
+    fn shows(
+        &mut self,
+        content: &[u8],
+        resources: Option<&Object>,
+        mut paint: Paint,
+        depth: usize,
+    ) -> Shows {
+        let shows_more = Cell::new(false);
+        let mut names: Vec<(String, Paint)> = Vec::new();
+        let mut saved = Vec::new();
+        let mut has_path = false;
+        let mut inks = HashMap::new();
         for_each_wanted_operator(
             content,
-            |operator| {
-                !draws_more.get()
-                    && matches!(
-                        operator,
-                        b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"l" | b"c" | b"v" | b"y"
-                    )
-            },
+            |_| !shows_more.get(),
             |operator| match operator {
-                Operator::Do { name } => {
-                    names.insert(name);
+                Operator::SaveState => {
+                    if saved.len() < MAX_SAVED {
+                        saved.push(paint);
+                    }
                 },
-                Operator::Tj { .. }
-                | Operator::TJ { .. }
-                | Operator::Quote { .. }
-                | Operator::DoubleQuote { .. }
-                | Operator::PaintShading { .. }
-                | Operator::InlineImage { .. }
+                Operator::RestoreState => paint = saved.pop().unwrap_or(paint),
+                Operator::Tr { render } => paint.text = render,
+                Operator::SetFillGray { gray } => paint.fill(&[gray]),
+                Operator::SetStrokeGray { gray } => paint.strokes = gray < 1.0,
+                Operator::SetFillRgb { r, g, b } => paint.fill(&[r, g, b]),
+                Operator::SetStrokeRgb { r, g, b } => paint.strokes = is_seen(&[r, g, b], true),
+                Operator::SetFillCmyk { c, m, y, k } => paint.fill(&[c, m, y, k]),
+                Operator::SetStrokeCmyk { c, m, y, k } => {
+                    paint.strokes = is_seen(&[c, m, y, k], true);
+                },
+                Operator::SetFillColorSpace { name } => {
+                    paint.fills = true;
+                    paint.one_is_white = !*inks
+                        .entry(name)
+                        .or_insert_with_key(|name| self.is_ink(name, resources));
+                },
+                Operator::SetStrokeColorSpace { .. } => paint.strokes = true,
+                Operator::SetFillColor { components } => {
+                    paint.fills = is_seen(&components, paint.one_is_white);
+                },
+                Operator::SetFillColorN { components, name } => {
+                    paint.fills = name.is_some() || is_seen(&components, paint.one_is_white);
+                },
+                Operator::SetStrokeColor { .. } | Operator::SetStrokeColorN { .. } => {
+                    paint.strokes = true;
+                },
+                Operator::Rectangle { .. }
                 | Operator::LineTo { .. }
                 | Operator::CurveTo { .. }
                 | Operator::CurveToV { .. }
-                | Operator::CurveToY { .. } => draws_more.set(true),
+                | Operator::CurveToY { .. } => has_path = true,
+                Operator::EndPath => has_path = false,
+                Operator::Fill | Operator::FillEvenOdd => {
+                    shows_more.set(shows_more.get() || has_path && paint.fills);
+                    has_path = false;
+                },
+                Operator::Stroke | Operator::CloseAndStroke => {
+                    shows_more.set(shows_more.get() || has_path && paint.strokes);
+                    has_path = false;
+                },
+                Operator::FillStroke
+                | Operator::FillStrokeEvenOdd
+                | Operator::CloseFillStroke
+                | Operator::CloseFillStrokeEvenOdd => {
+                    shows_more.set(shows_more.get() || has_path && (paint.fills || paint.strokes));
+                    has_path = false;
+                },
+                Operator::Tj { text }
+                | Operator::Quote { text }
+                | Operator::DoubleQuote { text, .. } => {
+                    shows_more.set(shows_more.get() || paint.shows(&text));
+                },
+                Operator::TJ { array } => {
+                    let is_shown = array.iter().any(|element| match element {
+                        TextElement::String(text) => paint.shows(text),
+                        TextElement::Offset(_) => false,
+                    });
+                    shows_more.set(shows_more.get() || is_shown);
+                },
+                Operator::PaintShading { .. } | Operator::InlineImage { .. } => {
+                    shows_more.set(true);
+                },
+                Operator::Do { name } => {
+                    if !names.iter().any(|(drawn, _)| *drawn == name) {
+                        names.push((name, paint));
+                    }
+                },
                 _ => {},
             },
         );
-        if draws_more.get() || names.is_empty() {
-            return false;
+        if shows_more.get() {
+            return Shows::Something;
         }
-        let resolved = |object: Option<&Object>| self.document.resolve_object(object?).ok();
-        let drawings = match resolved(resources) {
-            Some(Object::Dictionary(resources)) => match resources.get("XObject") {
-                Some(drawings) => resolved(Some(drawings)),
-                None => return false,
-            },
-            _ => return resources.is_some(),
-        };
-        let Some(Object::Dictionary(drawings)) = drawings else {
-            return true;
-        };
+        let mut shows = Shows::Nothing;
+        for (name, paint) in names {
+            shows = shows.max(match self.named(&name, resources) {
+                Named::Nothing => Shows::Nothing,
+                Named::Lost => Shows::OnlyLost,
+                Named::Drawing(drawing) => self.drawing(drawing, resources, paint, depth),
+            });
+            if shows == Shows::Something {
+                break;
+            }
+        }
+        shows
+    }
+
+    /// Whether a colour space is of inks, so that 0 is white in it.
+    fn is_ink(&self, name: &str, resources: Option<&Object>) -> bool {
+        let space = self.entry(resources, "ColorSpace").and_then(|spaces| {
+            let space = spaces.as_dict()?.get(name)?;
+            self.document.resolve_object(space).ok()
+        });
+        let family = space
+            .as_ref()
+            .and_then(Object::as_array)
+            .and_then(|space| space.first())
+            .and_then(Object::as_name);
+        matches!(family.unwrap_or(name), "Separation" | "DeviceN" | "Indexed" | "Pattern")
+    }
+
+    fn entry(&self, resources: Option<&Object>, key: &str) -> Option<Object> {
+        let resources = self.document.resolve_object(resources?).ok()?;
+        self.document
+            .resolve_object(resources.as_dict()?.get(key)?)
+            .ok()
+    }
+
+    /// The image or form that has a `name`, in a form's resources or its page's.
+    fn named(&self, name: &str, resources: Option<&Object>) -> Named {
+        let mut has_lists = true;
+        for resources in [resources, self.page] {
+            let is_list = |object: Option<&Object>| {
+                object.is_some_and(|object| {
+                    let object = self.document.resolve_object(object);
+                    object.is_ok_and(|object| object.as_dict().is_some())
+                })
+            };
+            if !is_list(resources) {
+                has_lists = false;
+                continue;
+            }
+            match self.entry(resources, "XObject") {
+                Some(Object::Dictionary(drawings)) => {
+                    if let Some(Object::Reference(of)) = drawings.get(name) {
+                        return Named::Drawing(*of);
+                    }
+                    // A stream is always an object of its own
+                    if drawings.contains_key(name) {
+                        return Named::Lost;
+                    }
+                },
+                Some(_) => has_lists = false,
+                None => {},
+            }
+        }
         // A name that nothing has was always blank
-        let mut drawn = names
-            .iter()
-            .filter_map(|name| drawings.get(name))
-            .peekable();
-        drawn.peek().is_some() && drawn.all(|drawing| self.is_lost(drawing, resources, depth))
-    }
-
-    /// Whether an image or form is lost, or a form has lost all that it draws.
-    fn is_lost(&mut self, drawing: &Object, resources: Option<&Object>, depth: usize) -> bool {
-        let Object::Reference(of) = drawing else {
-            return true;
-        };
-        if let Some(lost) = self.lost.get(of) {
-            return *lost;
+        if has_lists {
+            Named::Nothing
+        } else {
+            Named::Lost
         }
-        // One that draws itself draws nothing by it
-        self.lost.insert(*of, false);
-        let lost = self.has_lost_all(*of, resources, depth);
-        self.lost.insert(*of, lost);
-        lost
     }
 
-    fn has_lost_all(&mut self, of: ObjectRef, resources: Option<&Object>, depth: usize) -> bool {
-        let Ok(drawing) = self.document.load_object(of) else {
-            return true;
+    fn drawing(
+        &mut self,
+        of: ObjectRef,
+        resources: Option<&Object>,
+        paint: Paint,
+        depth: usize,
+    ) -> Shows {
+        if let Some(shows) = self.seen.get(&of) {
+            return *shows;
+        }
+        // One that draws itself, or what draws it, shows nothing by it
+        self.seen.insert(of, Shows::Nothing);
+        let shows = self.drawing_unseen(of, resources, paint, depth);
+        self.seen.insert(of, shows);
+        shows
+    }
+
+    fn drawing_unseen(
+        &mut self,
+        of: ObjectRef,
+        resources: Option<&Object>,
+        paint: Paint,
+        depth: usize,
+    ) -> Shows {
+        let drawing = self.document.load_object(of);
+        let Some(dict) = drawing.as_ref().ok().and_then(Object::as_dict) else {
+            return Shows::OnlyLost;
         };
-        let Some(dict) = drawing.as_dict() else {
-            return true;
-        };
+        let drawing = drawing.as_ref().unwrap();
         let subtype = self.document.entry_name(dict, "Subtype");
         if subtype.as_deref() != Some("Form") {
-            return decrypted(self.document, &drawing, of).is_none_or(|(dict, data)| {
-                data.is_empty() || inflates(&dict, &data) == Some(false)
+            let is_left = decrypted(self.document, drawing, of).is_some_and(|(dict, data)| {
+                !data.is_empty() && inflates(self.document, &dict, &data) != Some(false)
             });
+            return if is_left {
+                Shows::Something
+            } else {
+                Shows::OnlyLost
+            };
         }
-        let Some(content) = content(self.document, &drawing, of) else {
-            return true;
+        let Some(content) = content(self.document, drawing, of) else {
+            return Shows::OnlyLost;
         };
+        if depth >= MAX_DEPTH {
+            return Shows::Something;
+        }
         let resources = dict.get("Resources").or(resources);
-        depth < MAX_DEPTH && self.all_is_lost(&content, resources, depth + 1)
+        self.shows(&content, resources, paint, depth + 1)
     }
 }
 
+/// What a name draws.
+enum Named {
+    Nothing,
+    Lost,
+    Drawing(ObjectRef),
+}
+
 /// Whether compressed data gives anything, or `None` if it's not compressed, or
-/// not in the way that's the most common. What it gives isn't read further, as
-/// an image is large and can be damaged anywhere without being lost.
-fn inflates(dict: &HashMap<String, Object>, data: &[u8]) -> Option<bool> {
-    let first = match dict.get("Filter") {
-        Some(Object::Array(filters)) => filters.first(),
+/// in a way that isn't known here. What it gives isn't read further, as an image
+/// is large and can be damaged anywhere without being lost.
+fn inflates(document: &PdfDocument, dict: &HashMap<String, Object>, data: &[u8]) -> Option<bool> {
+    let first = match document.resolve_object(dict.get("Filter")?).ok()? {
+        Object::Array(filters) => document.resolve_object(filters.first()?).ok()?,
         filter => filter,
     };
-    if !matches!(first.and_then(Object::as_name), Some("FlateDecode" | "Fl")) {
-        return None;
+    match first.as_name()? {
+        "FlateDecode" | "Fl" => {},
+        // A JPEG has marks at its start and before what it shows
+        "DCTDecode" | "DCT" => {
+            let start = &data[..data.len().min(1024)];
+            let scan = memchr::memmem::find(start, b"\xFF\xD8")
+                .and_then(|at| memchr::memmem::find(&data[at..], b"\xFF\xDA"));
+            return Some(scan.is_some());
+        },
+        _ => return None,
     }
     // Noise can start as compressed data does without its header, but it doesn't
     // go on to give more than it takes

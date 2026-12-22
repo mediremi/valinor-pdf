@@ -454,6 +454,122 @@ fn a_page_that_only_draws_what_is_lost_is_refused() {
     assert!(!page("/Gone Do", image(), "3 0 R"));
 }
 
+/// What someone would miss is what they could see: not the words behind a
+/// scanned page, nor what's drawn in white. Object 6 is an image that's lost,
+/// 7 a form that draws it, 8 and 9 forms that draw each other, and 10 a stamp's
+/// drawing.
+#[test]
+fn a_page_is_lost_with_all_that_can_be_seen_on_it() {
+    let with = |content: &str, page: &str| {
+        let mut objects = objects(&[content]);
+        objects[3] = format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {page} >>").into_bytes();
+        let form = "/Subtype /Form /BBox [0 0 9 9]";
+        objects.extend([
+            b"null".to_vec(),
+            stream(&format!("{form} /Resources << >>"), b"q /Im1 Do Q"),
+            stream(form, b"/Im1 Do /Fx3 Do"),
+            stream(form, b"/Fx2 Do"),
+            stream(form, b"0 0 9 9 re f"),
+        ]);
+        objects
+    };
+    let page = |content: &str, page: &str| {
+        let own = "/Resources << /Font << /F1 3 0 R >> /Pattern << /P 10 0 R >> \
+            /ColorSpace << /Ink [/Separation /Red /DeviceRGB 10 0 R] /Light [/ICCBased 10 0 R] >> \
+            /XObject << /Im1 6 0 R /Fx1 7 0 R /Fx2 8 0 R /Fx3 9 0 R >> >>";
+        range(pdf(&with(content, &format!("{own} {page}"))), 1, 1).is_ok()
+    };
+    for lost in [
+        "BT 3 Tr /F1 9 Tf (uno) Tj [(dos)] TJ ET",
+        "BT 7 Tr /F1 9 Tf (uno) ' ET",
+        "BT /F1 9 Tf () Tj [() 5 ( )] TJ ET",
+        "1 g BT /F1 9 Tf (uno) Tj ET",
+        "0 0 m 9 9 l 9 0 l h W n",
+        "0 0 m 9 9 l n",
+        "1 1 1 rg 0 0 m 9 9 l 9 0 l f",
+        "0 0 0 0 k 0 0 9 9 re f*",
+        "/Light cs 1 sc 0 0 9 9 re f",
+        "/Ink cs 0 scn 0 0 9 9 re f",
+        "1 G 0 0 9 9 re S",
+        "/Fx1 Do",
+        "/Fx2 Do",
+        "/Fx3 Do",
+    ] {
+        assert!(!page(&format!("q {lost} Q /Im1 Do"), ""), "{lost}");
+        assert!(!page(&format!("/Im1 Do q {lost} Q"), ""), "{lost}");
+    }
+    for seen in [
+        "BT 3 Tr /F1 9 Tf (uno) Tj 0 Tr (dos) Tj ET",
+        "q 3 Tr Q BT /F1 9 Tf (uno) Tj ET",
+        "q 1 g Q 0 0 9 9 re f",
+        "0.5 g 0 0 9 9 re f",
+        "0 0 m 9 9 l 9 0 l f",
+        "1 g 0 0 9 9 re B",
+        "0 0 9 9 re S",
+        "0 0 0 1 k 0 0 9 9 re f",
+        "1 g /Pattern cs /P scn 0 0 9 9 re f",
+        "/Ink cs 1 scn 0 0 9 9 re f",
+        "BI /W 1 /H 1 /BPC 8 /CS /G ID a EI",
+    ] {
+        assert!(page(&format!("{seen} /Im1 Do"), ""), "{seen}");
+        assert!(page(&format!("/Im1 Do {seen}"), ""), "{seen}");
+    }
+
+    let note = |entries: &str| {
+        format!("/Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] {entries} >>]")
+    };
+    assert!(page("/Im1 Do", &note("/AP << /N 10 0 R >>")));
+    assert!(!page("/Im1 Do", &note("/AP << /N 10 0 R >> /F 2")));
+    assert!(!page("/Im1 Do", &note("")));
+
+    // A page's own resources, which it can't draw images without
+    for (content, resources, is_left) in [
+        ("/Im1 Do", "", false),
+        ("/Im1 Do", "/Resources 99 0 R", false),
+        ("/Im1 Do", "/Resources << >>", true),
+        ("", "", true),
+    ] {
+        let mut objects = with(content, resources);
+        objects[1] = b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec();
+        assert_eq!(range(pdf(&objects), 1, 1).is_ok(), is_left, "{content} {resources}");
+    }
+}
+
+/// An image is lost if nothing of it can be drawn.
+#[test]
+fn an_image_that_is_damaged_from_its_start_is_lost() {
+    let shape = "/Subtype /Image /Width 9 /Height 9 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let photo = [&b"\xFF\xD8\xFF\xE0"[..], &[0; 40], b"\xFF\xDA", &[9; 40]].concat();
+    let zlib = deflated(&(0..200).collect::<Vec<u8>>().repeat(20));
+    // Its header is wrong, but it isn't needed
+    let headless = [b"\0\0", &zlib[2..]].concat();
+    for (filter, data, is_left) in [
+        ("", &[0; 81][..], true),
+        ("", b"", false),
+        ("/Filter 7 0 R", &zlib, true),
+        ("/Filter 7 0 R", &[0xAA; 81], false),
+        ("/Filter [7 0 R]", &[0xAA; 81], false),
+        ("/Filter /FlateDecode", &headless, true),
+        ("/Filter /FlateDecode", &zlib[2..], true),
+        ("/Filter /DCTDecode", &photo, true),
+        ("/Filter /DCTDecode", &photo[..60], true),
+        ("/Filter /DCTDecode", &photo[..40], false),
+        ("/Filter /DCTDecode", &photo[2..], false),
+        ("/Filter /DCTDecode", b"1234", false),
+        ("/Filter /JPXDecode", b"1234", true),
+        ("/Filter /JPXDecode", b"", false),
+    ] {
+        let mut objects = objects(&["/Im1 Do"]);
+        objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+            /Resources << /XObject << /Im1 6 0 R >> >> >>"
+            .to_vec();
+        objects.push(stream(&format!("{shape} {filter}"), data));
+        objects.push(b"/FlateDecode".to_vec());
+        let made = range(pdf(&objects), 1, 1);
+        assert_eq!(made.is_ok(), is_left, "{filter} {}", data.len());
+    }
+}
+
 /// A form should have all that it draws with, but readers look in the page's
 /// resources for what it doesn't.
 #[test]
