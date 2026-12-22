@@ -2,7 +2,7 @@
 //!
 //! Some documents set their headings as `R E S U L T A N D O`, by
 //! typing spaces or by moving each letter. Read as single letters, a heading
-//! can't be found by its word.
+//! can't be found by its word. So are some numbers: `1 2 3 / 2 0 0 0`.
 
 use crate::layout::TextSpan;
 use std::sync::Arc;
@@ -12,24 +12,71 @@ use std::sync::Arc;
 const LEAST_LETTERS: usize = 4;
 
 /// How much wider than the room between a word's letters the room between
-/// two words is.
-const WORD_GAP_RATIO: f32 = 2.0;
+/// two words is. The room after a word's last letter can be read as a part of
+/// the letter, so what's left of it isn't twice as wide.
+const WORD_GAP_RATIO: f32 = 1.5;
+
+/// How far apart, in ems, two spans of one spaced word are at most. A calendar's
+/// `L M M J V` are further.
+const MAX_SPAN_GAP_EM: f32 = 0.5;
 
 /// `spans` with their spaced words joined. They're only copied if one has any.
 pub(crate) fn join(spans: Arc<Vec<TextSpan>>) -> Arc<Vec<TextSpan>> {
-    let joined: Vec<(usize, TextSpan)> = spans
-        .iter()
-        .enumerate()
-        .filter_map(|(i, span)| Some((i, join_span(span)?)))
-        .collect();
+    let mut joined = Vec::new();
+    let mut first = 0;
+    for part in spans.chunk_by(goes_on) {
+        let end = first + part.len();
+        let span = match part {
+            [span] => join_span(span),
+            _ => join_span(&as_one(part)),
+        };
+        joined.extend(span.map(|span| (first..end, span)));
+        first = end;
+    }
     if joined.is_empty() {
         return spans;
     }
     let mut spans = Arc::unwrap_or_clone(spans);
-    for (i, span) in joined {
-        spans[i] = span;
+    for (part, span) in joined.into_iter().rev() {
+        spans.splice(part, [span]);
     }
     Arc::new(spans)
+}
+
+/// Whether `next` has more letters of the spaced words that `span` ends with.
+/// Letters that are only a little apart are read as spans of two or three.
+fn goes_on(span: &TextSpan, next: &TextSpan) -> bool {
+    let is_spaced = |span: &TextSpan| {
+        let is_per_char = span.char_widths.len() == span.text.chars().count();
+        let mut words = span.text.split_whitespace();
+        is_per_char && !span.text.trim().is_empty() && words.all(|word| word.chars().count() == 1)
+    };
+    let gap = next.bbox.x - (span.bbox.x + span.bbox.width);
+    (span.text.ends_with(' ') || next.text.starts_with(' '))
+        && gap.abs() <= MAX_SPAN_GAP_EM * span.font_size
+        && (next.bbox.y - span.bbox.y).abs() <= 0.1 * span.font_size
+        && next.font_size == span.font_size
+        && next.font_name == span.font_name
+        && next.mcid == span.mcid
+        && [span, next]
+            .iter()
+            .all(|span| span.rotation_degrees == 0.0 && span.wmode == 0)
+        && is_spaced(span)
+        && is_spaced(next)
+}
+
+/// Spans of one line as one, with each letter where it was.
+fn as_one(spans: &[TextSpan]) -> TextSpan {
+    let last = &spans[spans.len() - 1].bbox;
+    let mut one = spans[0].clone();
+    one.bbox.width = last.x + last.width - one.bbox.x;
+    one.text = spans.iter().map(|span| span.text.as_str()).collect();
+    (one.char_x_offsets, one.char_widths) = spans
+        .iter()
+        .filter_map(TextSpan::glyph_advances)
+        .flatten()
+        .unzip();
+    one
 }
 
 /// `span` without the white space inside its spaced words, or `None` if it
@@ -59,6 +106,9 @@ fn join_span(span: &TextSpan) -> Option<TextSpan> {
         }
         first = end.max(first + 1);
     }
+    for run in case_numbers(&chars, &words) {
+        join_run(span, run, &mut drop);
+    }
     if !drop.contains(&true) {
         return None;
     }
@@ -72,6 +122,35 @@ fn join_span(span: &TextSpan) -> Option<TextSpan> {
         }
     }
     Some(joined)
+}
+
+/// Runs of single digits that end in a slash and a year. Any others may be
+/// numbers of their own, as in a table's row, but no four numbers of a digit
+/// come after a slash.
+fn case_numbers<'a>(
+    chars: &'a [char],
+    words: &'a [(usize, usize)],
+) -> impl Iterator<Item = &'a [(usize, usize)]> {
+    let is_one =
+        |word: &(usize, usize), is: fn(char) -> bool| word.1 - word.0 == 1 && is(chars[word.0]);
+    let is_digit = |c: char| c.is_ascii_digit();
+    (1..words.len()).filter_map(move |slash| {
+        let year = words.get(slash + 1..slash + 5)?;
+        let ends = words
+            .get(slash + 5)
+            .is_none_or(|word| !is_one(word, is_digit));
+        let first = words[..slash]
+            .iter()
+            .rposition(|word| !is_one(word, is_digit))
+            .map_or(0, |before| before + 1);
+        let century = [chars[year[0].0], chars[year[1].0]];
+        (is_one(&words[slash], |c| c == '/')
+            && year.iter().all(|word| is_one(word, is_digit))
+            && matches!(century, ['1', '9'] | ['2', '0'])
+            && ends
+            && first < slash)
+            .then(|| &words[first..slash + 5])
+    })
 }
 
 /// Marks the white space between the letters of `run` that isn't between two

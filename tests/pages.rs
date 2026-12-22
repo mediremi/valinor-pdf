@@ -292,17 +292,36 @@ fn headings_set_with_room_between_their_letters_are_words() {
         ("(R E S U E L V E:) Tj", "RESUELVE:"),
         ("(P R I M E R O.- Se declara) Tj", "PRIMERO.- Se declara"),
         ("(V I S T O S   Y   C O N S I D E R A N D O) Tj", "VISTOS Y CONSIDERANDO"),
+        ("(E X P. 1 2 3 / 2 0 0 0) Tj", "E X P. 123/2000"),
+        ("(5  1 2 / 1 9 9 8) Tj", "5 12/1998"),
         ("8 Tc (SENTENCIA DEFINITIVA) Tj 0 Tc", "SENTENCIA DEFINITIVA"),
         ("[(A) -300 (C) -300 (U) -300 (E) -300 (R) -300 (D) -300 (O)] TJ", "ACUERDO"),
     ] {
         let read = page(&format!("BT /F1 12 Tf 72 700 Td {heading} {below}"));
         assert_eq!(read, format!("{word} El juzgado dicta lo siguiente."), "{heading}");
     }
+    let line = "PRUEBA DE SALTO 123/2000 DEL PRIMER EJEMPLO";
+    for (letters, words) in [(67, 67), (125, 125), (125, 163), (125, 369), (300, 300)] {
+        let moved = line.chars().map(|c| match c {
+            ' ' => format!("( ) -{words} "),
+            c => format!("({c}) -{letters} "),
+        });
+        let moved: String = moved.collect();
+        assert_eq!(page(&format!("BT /F1 12 Tf 72 700 Td [{moved}] TJ ET")), line, "{letters}");
+    }
 }
 
 #[test]
 fn initials_and_options_stay_apart() {
-    for kept in ["J A R", "A B C D E", "a e i o u", "1 2 3 4 5"] {
+    for kept in [
+        "J A R",
+        "A B C D E",
+        "a e i o u",
+        "1 2 3 4 5",
+        "1 2 / 3 4 5 6",
+        "2 0 1 7",
+        "1 / 2 0 1 7 8",
+    ] {
         assert_eq!(page(&text(kept)), kept);
     }
 }
