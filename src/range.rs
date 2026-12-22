@@ -56,6 +56,13 @@ const FIELD_KEYS: [&str; 9] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI"
 /// `NoView`.
 const NOT_SHOWN: i64 = 1 << 1 | 1 << 5;
 
+/// What a layer has besides its name (Table 98). How it's used says who made
+/// it, and only matters to what the pages aren't made for.
+const LAYER_KEYS: [&str; 3] = ["Type", "Name", "Intent"];
+
+/// What describes a thing with a type, such as a font, rather than drawing it.
+const DESCRIPTIONS: [&str; 4] = ["AF", "LastModified", "Metadata", "PieceInfo"];
+
 /// How many parents a field has at most.
 const MAX_FIELD_PARENTS: usize = 32;
 
@@ -91,10 +98,11 @@ const STREAM_KEYS_LEFT_OUT: [&str; 13] = [
 ];
 
 /// Things that a page's drawing never needs, wherever a file may have put them.
-const TYPES_LEFT_OUT: [&str; 14] = [
+const TYPES_LEFT_OUT: [&str; 16] = [
     "Action",
     "Annot",
     "Catalog",
+    "DocTimeStamp",
     "EmbeddedFile",
     "F",
     "Filespec",
@@ -103,6 +111,7 @@ const TYPES_LEFT_OUT: [&str; 14] = [
     "Outlines",
     "Page",
     "Pages",
+    "Sig",
     "StructElem",
     "StructTreeRoot",
     "XRef",
@@ -482,6 +491,9 @@ impl Writer<'_> {
             let parent = self.resolved(this.get("Parent"));
             field = parent.as_ref().and_then(Object::as_dict).cloned();
         }
+        if kept.get("FT").and_then(Object::as_name) == Some("Sig") {
+            kept.remove("V");
+        }
         // The look of a button, such as its caption and colours
         if let Some(Object::Dictionary(look)) = self.resolved(widget.get("MK")) {
             let look = self.only(&look, &["BC", "BG", "CA", "R"]);
@@ -563,11 +575,19 @@ impl Writer<'_> {
                     .collect(),
             ),
             Object::Dictionary(dict) if !draws(self.document, dict) => Object::Null,
-            Object::Dictionary(dict) => Object::Dictionary(
-                in_order(dict)
-                    .map(|(key, value)| (key.clone(), self.copy(value, depth + 1)))
-                    .collect(),
-            ),
+            Object::Dictionary(dict) => {
+                let kind = kind(self.document, dict);
+                let is_kept = |key: &str| match kind.as_deref() {
+                    Some("OCG") => LAYER_KEYS.contains(&key),
+                    Some(_) => !DESCRIPTIONS.contains(&key),
+                    None => true,
+                };
+                let kept = in_order(dict).filter(|(key, _)| is_kept(key));
+                Object::Dictionary(
+                    kept.map(|(key, value)| (key.clone(), self.copy(value, depth + 1)))
+                        .collect(),
+                )
+            },
             // A stream is always an object of its own
             Object::Stream { .. } => Object::Null,
             plain => plain.clone(),

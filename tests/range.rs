@@ -216,6 +216,42 @@ fn hidden_notes_stay_hidden() {
     }
 }
 
+/// Who made a layer, what describes a font and who signed.
+#[test]
+fn what_describes_is_left_out() {
+    let mut objects = objects(&["/OC /L BDC 0 0 9 9 re f EMC BT /F2 9 Tf (a) Tj ET"]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << >> >> \
+        /AcroForm << /Fields [9 0 R 10 0 R] >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [9 0 R 10 0 R] \
+        /Resources << /Properties << /L 6 0 R >> /Font << /F2 7 0 R >> >> >>"
+        .to_vec();
+    objects.extend([
+        b"<< /Type /OCG /Name (Capa) /Usage << /CreatorInfo << /Creator (who-made) >> >> >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 9 9] \
+            /FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >> \
+            /CharProcs << /a 5 0 R >> /Metadata 8 0 R /PieceInfo << /A (by-an-app) >> >>"
+            .to_vec(),
+        stream("", b"a-description"),
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /Rect [0 0 9 9] /V (who-signed) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Ch /Rect [0 0 9 9] \
+            /V [<< /Type /Sig /Name (who-else) >>] >>"
+            .to_vec(),
+    ]);
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    for left_out in [
+        "who-made",
+        "a-description",
+        "by-an-app",
+        "who-signed",
+        "who-else",
+    ] {
+        assert!(!has(&made, left_out), "{left_out}");
+    }
+    assert!(has(&made, "Capa") && has(&made, "/Type3"));
+}
+
 /// A form that draws itself, and an array that's in itself.
 #[test]
 fn loops_end() {
