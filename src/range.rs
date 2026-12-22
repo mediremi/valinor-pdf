@@ -18,25 +18,22 @@ const PAGE_KEYS: [&str; 6] = [
     "MediaBox", "CropBox", "Rotate", "UserUnit", "Contents", "Group",
 ];
 
-/// What an annotation has that draws it (Tables 164 and 168): what it shows
-/// is a drawing of its own, in `AP`.
-const ANNOTATION_KEYS: [&str; 7] = ["Subtype", "Rect", "F", "OC", "AP", "AS", "QuadPoints"];
-
-/// What a reader draws one with that has no drawing (Tables 164 to 182).
-const UNDRAWN_ANNOTATION_KEYS: [&str; 22] = [
+/// What an annotation has that draws it (Tables 164 to 182): a drawing of its
+/// own, in `AP`, or what a reader makes one of if it has none, or one that a
+/// reader doesn't use, as some don't for a highlight.
+const ANNOTATION_KEYS: [&str; 21] = [
     "Subtype",
     "Rect",
     "F",
     "OC",
+    "AP",
+    "AS",
     "BE",
     "BS",
     "Border",
     "C",
     "CA",
     "CL",
-    "Contents",
-    "DA",
-    "DS",
     "IC",
     "InkList",
     "L",
@@ -48,9 +45,12 @@ const UNDRAWN_ANNOTATION_KEYS: [&str; 22] = [
     "Vertices",
 ];
 
+/// What an annotation says, which only shows if it has no drawing.
+const ANNOTATION_TEXTS: [&str; 3] = ["Contents", "DA", "DS"];
+
 /// What a form's field has that draws its value, itself or through its parents
 /// (Tables 220, 222 and 228 to 231).
-const FIELD_KEYS: [&str; 9] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI", "DS"];
+const FIELD_KEYS: [&str; 10] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI", "I", "DS"];
 
 /// The flags of an annotation that isn't shown (Table 165): `Hidden` and
 /// `NoView`.
@@ -138,6 +138,7 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         offsets: Vec::new(),
         numbers: HashMap::new(),
         queue: VecDeque::new(),
+        layers: layers_of(document),
         fields: Vec::new(),
         unwritten_fields: Vec::new(),
         borrowed: HashMap::new(),
@@ -197,6 +198,8 @@ struct Writer<'a> {
     numbers: HashMap<ObjectRef, usize>,
     /// Those of them that aren't written yet.
     queue: VecDeque<(ObjectRef, usize)>,
+    /// The document's layers, which can be without a type of their own.
+    layers: HashSet<ObjectRef>,
     /// The numbers of the pages' form fields.
     fields: Vec<usize>,
     unwritten_fields: Vec<(usize, Object)>,
@@ -207,11 +210,22 @@ struct Writer<'a> {
     names: HashMap<ObjectRef, Rc<HashSet<String>>>,
 }
 
+/// A name in one of the lists in [`NAMED`]: each can have its own.
+type Named = (&'static str, String);
+
+/// `names`, each of which can be in any of the lists.
+fn in_any_list(names: HashSet<String>) -> HashSet<Named> {
+    names
+        .into_iter()
+        .flat_map(|name| NAMED.map(|kind| (kind, name.clone())))
+        .collect()
+}
+
 /// What draws with resources that aren't its own needs from a page's.
 #[derive(Default)]
 struct Borrowed {
     /// The fonts and images that it names and doesn't have.
-    names: HashSet<String>,
+    names: HashSet<Named>,
     /// What it draws with, which can take others.
     drawings: Vec<ObjectRef>,
 }
@@ -272,14 +286,15 @@ impl Writer<'_> {
         let mut to_see = self.drawings(&others);
         to_see.extend(self.appearances(page));
 
-        let mut used = names_in(&content);
-        let mut names: Vec<String> = used.iter().cloned().collect();
+        let mut used = in_any_list(names_in(&content));
+        let mut names: Vec<Named> = used.iter().cloned().collect();
         let mut seen = HashSet::new();
         loop {
-            for name in names.drain(..) {
+            for (kind, name) in names.drain(..) {
                 to_see.extend(
                     lists
                         .iter()
+                        .filter(|(list, _)| *list == kind)
                         .filter_map(|(_, list)| list.get(&name).cloned()),
                 );
             }
@@ -304,7 +319,7 @@ impl Writer<'_> {
             }
         }
         for (kind, mut list) in lists.drain(..) {
-            list.retain(|name, _| used.contains(name));
+            list.retain(|name, _| used.contains(&(kind, name.clone())));
             resources.insert(kind.into(), Object::Dictionary(list));
         }
     }
@@ -338,14 +353,15 @@ impl Writer<'_> {
                 },
                 _ => continue,
             }
+            let mut names = in_any_list(names);
             let resources = dict.get("Resources");
             let is_seen = resources
                 .and_then(Object::as_reference)
                 .is_some_and(|of| !lists.insert(of));
             if let Some(Object::Dictionary(own)) = self.resolved(resources) {
-                for list in NAMED {
-                    if let Some(Object::Dictionary(list)) = self.resolved(own.get(list)) {
-                        names.retain(|name| !list.contains_key(name));
+                for kind in NAMED {
+                    if let Some(Object::Dictionary(list)) = self.resolved(own.get(kind)) {
+                        names.retain(|(of, name)| *of != kind || !list.contains_key(name));
                     }
                 }
                 if !is_seen {
@@ -428,10 +444,13 @@ impl Writer<'_> {
             let layers = properties
                 .into_iter()
                 .filter(|(_, property)| {
+                    let is_listed = property
+                        .as_reference()
+                        .is_some_and(|of| self.layers.contains(&of));
                     let property = self.resolved(Some(property));
                     let property = property.as_ref().and_then(Object::as_dict);
                     let kind = property.and_then(|property| kind(self.document, property));
-                    matches!(kind.as_deref(), Some("OCG" | "OCMD"))
+                    is_listed || matches!(kind.as_deref(), Some("OCG" | "OCMD"))
                 })
                 .collect();
             resources.insert("Properties".into(), Object::Dictionary(layers));
@@ -442,22 +461,13 @@ impl Writer<'_> {
     fn annotation(&mut self, annotation: &Object) -> Option<Object> {
         let annotation = self.resolved(Some(annotation))?;
         let annotation = annotation.as_dict()?;
-        let subtype = self.resolved(annotation.get("Subtype"))?;
-        if ANNOTATIONS_LEFT_OUT.contains(&subtype.as_name()?) {
-            return None;
+        let subtype = shown(self.document, annotation)?;
+        let mut kept = self.only(annotation, &ANNOTATION_KEYS);
+        if !has_drawing(self.document, annotation) {
+            kept.extend(self.only(annotation, &ANNOTATION_TEXTS));
         }
-        let flags = self.document.entry_integer(annotation, "F");
-        if flags.is_some_and(|flags| flags & NOT_SHOWN != 0) {
-            return None;
-        }
-        let keys = if annotation.contains_key("AP") {
-            &ANNOTATION_KEYS[..]
-        } else {
-            &UNDRAWN_ANNOTATION_KEYS[..]
-        };
-        let mut kept = self.only(annotation, keys);
         kept.insert("Type".into(), name("Annot"));
-        if subtype.as_name() != Some("Widget") {
+        if subtype != "Widget" {
             return Some(Object::Dictionary(kept));
         }
 
@@ -626,6 +636,11 @@ impl Writer<'_> {
                         Err(_) => Object::Null,
                     }
                 },
+                Object::Dictionary(layer) if self.layers.contains(&of) => {
+                    let mut layer = layer.clone();
+                    layer.insert("Type".into(), name("OCG"));
+                    self.copy(&Object::Dictionary(layer), 0)
+                },
                 other => self.copy(other, 0),
             };
             self.object(number, &copied)?;
@@ -748,6 +763,65 @@ fn names_in(content: &[u8]) -> HashSet<String> {
             crate::lexer::decode_name_bytes(&after[..end])
         })
         .collect()
+}
+
+/// The layers that a document lists.
+fn layers_of(document: &PdfDocument) -> HashSet<ObjectRef> {
+    let resolved = |object: &Object| document.resolve_object(object).ok();
+    let listed = || {
+        let catalog = document.catalog().ok()?;
+        let properties = resolved(catalog.as_dict()?.get("OCProperties")?)?;
+        resolved(properties.as_dict()?.get("OCGs")?)
+    };
+    match listed() {
+        Some(Object::Array(layers)) => layers.iter().filter_map(Object::as_reference).collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// The kind of an annotation that's seen on its page.
+fn shown(document: &PdfDocument, annotation: &Dictionary) -> Option<String> {
+    let kind = document.entry_name(annotation, "Subtype")?;
+    let flags = document.entry_integer(annotation, "F").unwrap_or(0);
+    let is_shown = !ANNOTATIONS_LEFT_OUT.contains(&kind.as_str()) && flags & NOT_SHOWN == 0;
+    is_shown.then_some(kind)
+}
+
+/// Whether an annotation has a drawing that can be used.
+fn has_drawing(document: &PdfDocument, annotation: &Dictionary) -> bool {
+    let resolved = |object: Option<&Object>| document.resolve_object(object?).ok();
+    let is_drawing = |object: &Object| {
+        resolved(Some(object)).is_some_and(|look| match &look {
+            Object::Stream { data, .. } => !data.is_empty(),
+            _ => false,
+        })
+    };
+    let Some(Object::Dictionary(looks)) = resolved(annotation.get("AP")) else {
+        return false;
+    };
+    match resolved(looks.get("N")) {
+        // One for each state that a button can be in
+        Some(Object::Dictionary(states)) => match document.entry_name(annotation, "AS") {
+            Some(state) => states.get(&state).is_some_and(is_drawing),
+            None => false,
+        },
+        Some(look) => is_drawing(&look),
+        None => false,
+    }
+}
+
+/// Whether a page has an annotation with a drawing of its own, such as a stamp.
+pub(crate) fn shows_a_note(document: &PdfDocument, page: &Dictionary) -> bool {
+    let resolved = |object: &Object| document.resolve_object(object).ok();
+    let Some(Object::Array(annotations)) = page.get("Annots").and_then(resolved) else {
+        return false;
+    };
+    annotations.iter().filter_map(resolved).any(|annotation| {
+        annotation.as_dict().is_some_and(|annotation| {
+            shown(document, annotation).is_some_and(|kind| kind != "Link")
+                && has_drawing(document, annotation)
+        })
+    })
 }
 
 /// Whether a dictionary could be part of a drawing. It may be one of things by

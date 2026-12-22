@@ -216,6 +216,65 @@ fn hidden_notes_stay_hidden() {
     }
 }
 
+/// Readers don't use the drawing that some notes have, and make their own: a
+/// highlight without its colour would be black, over the words.
+#[test]
+fn notes_keep_their_colours() {
+    let entries = "/C [1 1 0] /IC [0 1 0] /CA 0.5 /BS << /W 3 >> /Border [0 0 7] /LE [/Diamond] \
+        /QuadPoints [1 2 3 4 5 6 7 8] /Vertices [21 22] /InkList [[23 24]] /L [31 32 33 34]";
+    for (look, has_drawing) in [
+        ("", false),
+        ("/AP << >>", false),
+        ("/AP << /N 99 0 R >>", false),
+        ("/AP << /N << /On 6 0 R >> /AS /Off >>", false),
+        ("/AP << /N 6 0 R >>", true),
+        ("/AP << /N << /On 6 0 R >> >> /AS /On", true),
+    ] {
+        let mut objects = objects(&[&text("uno")]);
+        objects[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [ \
+             << /Type /Annot /Subtype /Highlight /Rect [0 0 9 9] {entries} {look} \
+             /Contents (a-comment) /T (an-author) >> ] >>"
+        )
+        .into_bytes();
+        objects.push(stream("/Subtype /Form /BBox [0 0 9 9]", b"0 0 9 9 re f"));
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        for kept in [
+            "/C [1 1 0]",
+            "/IC [0 1 0]",
+            "/CA 0.5",
+            "/W 3",
+            "/Border [0 0 7]",
+            "/Diamond",
+            "[1 2 3 4 5 6 7 8]",
+            "[21 22]",
+            "[[23 24]]",
+            "[31 32 33 34]",
+        ] {
+            assert!(has(&made, kept), "{kept} {look}");
+        }
+        assert_eq!(has(&made, "a-comment"), !has_drawing, "{look}");
+        assert!(!has(&made, "an-author"));
+    }
+}
+
+/// A layer that the document lists is one, whatever it says it is.
+#[test]
+fn a_layer_without_a_type_stays_hidden() {
+    let content = format!("/OC /L1 BDC {} EMC {}", text("oculto"), text("visible"));
+    let mut objects = objects(&[&content]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R \
+        /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+        /Resources << /Font << /F1 3 0 R >> /Properties << /L1 6 0 R >> >> >>"
+        .to_vec();
+    objects.push(b"<< /Name (Capa) /Usage (who-made) >>".to_vec());
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    assert!(has(&made, "/L1") && has(&made, "/OCG") && !has(&made, "who-made"));
+    assert_eq!(texts(made), ["visible"]);
+}
+
 /// Who made a layer, what describes a font and who signed.
 #[test]
 fn what_describes_is_left_out() {
@@ -278,7 +337,8 @@ fn a_form_keeps_what_was_filled_in() {
         /Fields [6 0 R 8 0 R] /DR << /Font << /Helv 3 0 R >> >> /DA (/Helv 10 Tf 0 g) \
         /XFA (a-form) >> >>"
         .to_vec();
-    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [7 0 R 8 0 R] >>".to_vec();
+    objects[3] =
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [7 0 R 8 0 R 10 0 R] >>".to_vec();
     objects.extend([
         b"<< /FT /Tx /T (name) /V (uno-dos) /Kids [7 0 R] /AA << /K 9 0 R >> >>".to_vec(),
         b"<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [72 600 300 620] >>".to_vec(),
@@ -286,11 +346,15 @@ fn a_form_keeps_what_was_filled_in() {
             /V << /Type /Sig /Name (who-signed) >> >>"
             .to_vec(),
         b"<< /S /JavaScript /JS (a-script) >>".to_vec(),
+        // Of a list whose options are the same, which are chosen
+        b"<< /Type /Annot /Subtype /Widget /FT /Ch /Rect [0 0 9 9] /Opt [(a) (a)] /I [41] >>"
+            .to_vec(),
     ]);
     let made = range(pdf(&objects), 1, 1).unwrap();
     for left_out in ["a-form", "a-script", "(name)", "who-signed"] {
         assert!(!has(&made, left_out), "{left_out}");
     }
+    assert!(has(&made, "/I [41]"));
     assert!(texts(made)[0].contains("uno-dos"));
 }
 
@@ -385,7 +449,7 @@ fn a_page_that_only_draws_what_is_lost_is_refused() {
         assert!(page(content, image(), "3 0 R"), "{content}");
         assert_eq!(page(content, b"null".to_vec(), "3 0 R"), is_left, "{content}");
         assert_eq!(page(content, noise(), "3 0 R"), is_left, "{content}");
-        assert!(page(&format!("{content} {words}"), noise(), "9 0 R"), "{content}");
+        assert!(page(&format!("{content} 0 g {words}"), noise(), "9 0 R"), "{content}");
     }
     assert!(!page("/Gone Do", image(), "3 0 R"));
 }
@@ -414,6 +478,12 @@ fn a_form_has_what_it_draws_with_wherever_that_is() {
 
     objects[5] = stream(form, b"/Im1 Do /Im2 Do");
     assert!(has(&range(pdf(&objects), 1, 1).unwrap(), "/Im2"));
+
+    // Its font has the name of an image that it takes from the page
+    let form = "/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /Im2 3 0 R >> >>";
+    objects[5] = stream(form, b"/Im2 Do BT /Im2 9 Tf (a) Tj ET");
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    assert!(made.windows(10).any(|w| w == b"\nstream\n2\n"));
 }
 
 /// Every kind of drawing that a reader may look for a name in the page's
