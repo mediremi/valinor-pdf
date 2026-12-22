@@ -57,6 +57,9 @@ pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal
     if first < 1 || last < first || last > count {
         return Err(Refusal::Unreadable);
     }
+    if (first..=last).all(|page| is_lost(&document, page - 1)) {
+        return Err(Refusal::Unreadable);
+    }
     attempt(|| crate::range::write(&document, first - 1, last - 1)).ok_or(Refusal::Unreadable)
 }
 
@@ -87,14 +90,21 @@ fn is_lost(document: &PdfDocument, page: usize) -> bool {
     let Some(contents) = page.as_dict().and_then(|page| page.get("Contents")) else {
         return false;
     };
+    // Streams are never inside another object, but a list of them can be
     let is_left = |object: &Object| {
-        attempt(|| document.resolve_object(object))
-            .is_some_and(|object| !matches!(object, Object::Null))
+        let Object::Reference(of) = object else {
+            return false;
+        };
+        match attempt(|| document.load_object(*of)) {
+            Some(Object::Stream { dict, data }) if crate::range::draws(&dict) => {
+                attempt(|| document.decrypted_stream(&dict, &data, *of)).is_some()
+            },
+            _ => false,
+        }
     };
     match attempt(|| document.resolve_object(contents)) {
-        None | Some(Object::Null) => true,
         Some(Object::Array(parts)) => !parts.is_empty() && !parts.iter().any(is_left),
-        Some(_) => false,
+        _ => !is_left(contents),
     }
 }
 

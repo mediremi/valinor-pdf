@@ -582,7 +582,7 @@ fn names_in(content: &[u8]) -> HashSet<String> {
 }
 
 /// Whether a dictionary could be part of a drawing.
-fn draws(dict: &Dictionary) -> bool {
+pub(crate) fn draws(dict: &Dictionary) -> bool {
     let left_out = kind(dict).is_some_and(|kind| TYPES_LEFT_OUT.contains(&kind));
     let script = dict.get("S").and_then(Object::as_name) == Some("JavaScript");
     !left_out && !script && !dict.contains_key("EF")

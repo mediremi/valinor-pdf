@@ -173,3 +173,12 @@ fn a_form_keeps_what_was_filled_in() {
     }
     assert!(texts(made)[0].contains("uno-dos"));
 }
+
+#[test]
+fn pages_that_have_lost_what_draws_them_are_refused() {
+    let mut objects = objects(&[&text("uno"), &text("dos")]);
+    objects.truncate(6);
+    assert_eq!(range(pdf(&objects), 2, 2), Err(Refusal::Unreadable));
+    let both = range(pdf(&objects), 1, 2).unwrap();
+    assert_eq!(pages(both).unwrap().len(), 2);
+}
