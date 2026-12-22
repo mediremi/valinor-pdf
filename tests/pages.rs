@@ -95,6 +95,48 @@ fn ligatures_are_letters() {
     assert_eq!(trimmed(pdf(&objects)), ["oficio y conflicto"]);
 }
 
+/// Each hyphen that ends a line is an element of its own, with the same text
+/// as the others, and lines without one are between them.
+#[test]
+fn words_hyphenated_in_a_tagged_pdf_are_whole() {
+    let lines = [
+        ("Se dicta esta senten", true),
+        ("cia, que se noti", true),
+        ("fica hoy mismo en los estrados", false),
+        ("del juzgado al deman", true),
+        ("dado", false),
+    ];
+    let mut content = String::from("BT /F1 12 Tf 14 TL 72 700 Td ");
+    let mut elements = String::new();
+    let mut id = 0;
+    for (line, hyphen) in lines {
+        let element = "/Type /StructElem /S /Span /P 6 0 R /Pg 4 0 R";
+        content += &format!("/Span << /MCID {id} >> BDC ({line}) Tj EMC ");
+        elements += &format!("<< {element} /K {id} >> ");
+        id += 1;
+        if hyphen {
+            content += &format!("/Span << /MCID {id} >> BDC (-) Tj EMC ");
+            elements += &format!("<< {element} /ActualText <FEFF00AD> /K {id} >> ");
+            id += 1;
+        }
+        content += "T* ";
+    }
+    content += "ET";
+    let mut objects = objects(&[&content]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> \
+        /StructTreeRoot 7 0 R >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /StructParents 0 >>".to_vec();
+    objects.push(
+        format!("<< /Type /StructElem /S /P /P 7 0 R /Pg 4 0 R /K [{elements}] >>").into_bytes(),
+    );
+    objects.push(b"<< /Type /StructTreeRoot /K 6 0 R >>".to_vec());
+    let read = trimmed(pdf(&objects)).remove(0);
+    for word in ["sentencia,", "notifica", "demandado"] {
+        assert!(read.split_whitespace().any(|w| w == word), "{word}: {read}");
+    }
+}
+
 #[test]
 fn what_needs_a_password_is_told_from_what_is_damaged() {
     let read = |name: &str| pages(std::fs::read(format!("tests/files/{name}.pdf")).unwrap());

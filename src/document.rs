@@ -18799,7 +18799,8 @@ impl PdfDocument {
         // Replacement = None for `suppress_only` entries and for
         // covered keys with no text (defensive — shouldn't happen
         // given the builder invariants).
-        let mut entries: Vec<(crate::structure::McidScope, u32, Option<&str>)> = Vec::new();
+        let mut entries: Vec<(crate::structure::McidScope, u32, Option<&std::sync::Arc<str>>)> =
+            Vec::new();
         for (scope, m) in mcid_order {
             let key = (scope.clone(), *m);
             if !idx.covered_mcids.contains(&key) {
@@ -18809,12 +18810,18 @@ impl PdfDocument {
                 entries.push((scope.clone(), *m, None));
                 continue;
             }
-            let text = idx.mcid_to_actual_text.get(&key).map(|s| &**s);
+            let text = idx.mcid_to_actual_text.get(&key);
             entries.push((scope.clone(), *m, text));
         }
 
         // Walk entries and assign actions per consecutive same-
-        // replacement run.
+        // replacement run. A replacement is an element's: two elements with
+        // the same one, such as the soft hyphens that end two lines, each
+        // have it said, however many lines are between them.
+        let same = |a: Option<&std::sync::Arc<str>>, b: Option<&std::sync::Arc<str>>| match (a, b) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
         let mut i = 0usize;
         while i < entries.len() {
             let repl_opt = entries[i].2;
@@ -18822,7 +18829,7 @@ impl PdfDocument {
             // replacement (None matches None — i.e. suppress-only runs
             // also collapse).
             let mut j = i;
-            while j < entries.len() && entries[j].2 == repl_opt {
+            while j < entries.len() && same(entries[j].2, repl_opt) {
                 j += 1;
             }
 
@@ -18851,7 +18858,7 @@ impl PdfDocument {
                         break;
                     }
                 }
-                let repl_arc: std::sync::Arc<str> = std::sync::Arc::from(repl);
+                let repl_arc = std::sync::Arc::clone(repl);
                 for entry in &entries[i..j] {
                     if mc_wins.contains(&entry.1) {
                         // MC-scope wins: do not touch this MCID at all.
