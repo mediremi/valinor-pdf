@@ -318,8 +318,9 @@ impl Writer<'_> {
                 .into_iter()
                 .filter(|(_, property)| {
                     let property = self.resolved(Some(property));
-                    let kind = property.as_ref().and_then(Object::as_dict).and_then(kind);
-                    matches!(kind, Some("OCG" | "OCMD"))
+                    let property = property.as_ref().and_then(Object::as_dict);
+                    let kind = property.and_then(|property| kind(self.document, property));
+                    matches!(kind.as_deref(), Some("OCG" | "OCMD"))
                 })
                 .collect();
             resources.insert("Properties".into(), Object::Dictionary(layers));
@@ -455,7 +456,7 @@ impl Writer<'_> {
                     .map(|item| self.copy(item, depth + 1))
                     .collect(),
             ),
-            Object::Dictionary(dict) if !draws(dict) => Object::Null,
+            Object::Dictionary(dict) if !draws(self.document, dict) => Object::Null,
             Object::Dictionary(dict) => Object::Dictionary(
                 in_order(dict)
                     .map(|(key, value)| (key.clone(), self.copy(value, depth + 1)))
@@ -471,7 +472,7 @@ impl Writer<'_> {
         while let Some((of, number)) = self.queue.pop_front() {
             let object = self.document.load_object(of).unwrap_or(Object::Null);
             let copied = match &object {
-                Object::Stream { dict, .. } if !draws(dict) => Object::Null,
+                Object::Stream { dict, .. } if !draws(self.document, dict) => Object::Null,
                 Object::Stream { dict, data } => {
                     match self.document.decrypted_stream(dict, data, of) {
                         Ok((mut dict, mut data)) => {
@@ -623,15 +624,28 @@ fn names_in(content: &[u8]) -> HashSet<String> {
         .collect()
 }
 
-/// Whether a dictionary could be part of a drawing.
-pub(crate) fn draws(dict: &Dictionary) -> bool {
-    let left_out = kind(dict).is_some_and(|kind| TYPES_LEFT_OUT.contains(&kind));
-    let script = dict.get("S").and_then(Object::as_name) == Some("JavaScript");
-    !left_out && !script && !dict.contains_key("EF")
+/// Whether a dictionary could be part of a drawing. It may be one of things by
+/// the names that the document gave them, such as a font `/EF` or an image
+/// `/S`, so a key says what it is only with its value.
+pub(crate) fn draws(document: &PdfDocument, dict: &Dictionary) -> bool {
+    let is_script = document.entry_name(dict, "S").as_deref() == Some("JavaScript");
+    let is_left_out =
+        kind(document, dict).is_some_and(|kind| TYPES_LEFT_OUT.contains(&kind.as_str()));
+    !is_left_out && !is_script && !has_files(document, dict)
 }
 
-fn kind(dict: &Dictionary) -> Option<&str> {
-    dict.get("Type").and_then(Object::as_name)
+/// Whether a dictionary is of attached files (ISO 32000-1 Table 44): their
+/// streams are in its `EF`, by the systems they're for.
+fn has_files(document: &PdfDocument, dict: &Dictionary) -> bool {
+    let files = dict
+        .get("EF")
+        .and_then(|files| document.resolve_object(files).ok());
+    matches!(files, Some(Object::Dictionary(files))
+        if ["F", "UF", "DOS", "Mac", "Unix"].iter().any(|system| files.contains_key(*system)))
+}
+
+fn kind(document: &PdfDocument, dict: &Dictionary) -> Option<String> {
+    document.entry_name(dict, "Type")
 }
 
 fn name(name: &str) -> Object {

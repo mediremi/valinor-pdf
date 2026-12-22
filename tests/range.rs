@@ -115,6 +115,58 @@ fn it_has_what_draws_the_pages_and_nothing_else() {
     assert_eq!(texts(made), ["uno"]);
 }
 
+/// The document chose the names of its fonts and images, so none says what
+/// they are.
+#[test]
+fn any_name_can_be_a_font_or_an_image() {
+    let image = "/Subtype /Image /Width 1 /Height 7 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    for name in [
+        "EF", "JS", "AA", "S", "A", "F", "Type", "Metadata", "Length", "Filter", "Next",
+    ] {
+        let content = format!("/{name} Do BT /{name} 12 Tf 72 700 Td (a) Tj ET");
+        let mut objects = objects(&[&content]);
+        let by_name = "/Font << /X 3 0 R >> /XObject << /X 6 0 R >> \
+            /ColorSpace << /X [/ICCBased 6 0 R] >> /ExtGState << /X << /CA 0.25 >> >>";
+        objects[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << {} >> >>",
+            by_name.replace("/X ", &format!("/{name} "))
+        )
+        .into_bytes();
+        objects[2] = format!(
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 1 1] \
+             /FirstChar 97 /LastChar 97 /Widths [1] /CharProcs << /{name} 7 0 R >> \
+             /Encoding << /Differences [97 /{name}] >> >>"
+        )
+        .into_bytes();
+        objects.push(stream(image, b"a-photo"));
+        objects.push(stream("", b"1 0 d0 0 0 9 8 re f"));
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        for kept in ["a-photo", "0 0 9 8 re f", "/Type3", "/ICCBased", "0.25"] {
+            assert!(has(&made, kept), "{name}: {kept}");
+        }
+        assert!(!has(&made, "null"), "{name}");
+    }
+}
+
+/// What says that something isn't for drawing can be an object of its own.
+#[test]
+fn what_is_left_out_is_known_by_reference_too() {
+    let mut objects = objects(&[&text("uno")]);
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Group << /S /Transparency \
+        /A << /S 6 0 R /JS (a-script) >> /B << /Type 7 0 R /Desc (a-file) >> \
+        /C << /EF 8 0 R /Desc (another) >> >> >>"
+        .to_vec();
+    objects.push(b"/JavaScript".to_vec());
+    objects.push(b"/Filespec".to_vec());
+    objects.push(b"<< /UF 9 0 R >>".to_vec());
+    objects.push(stream("", b"attached"));
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    assert!(has(&made, "/Transparency"));
+    for left_out in ["a-script", "a-file", "another", "attached"] {
+        assert!(!has(&made, left_out), "{left_out}");
+    }
+}
+
 #[test]
 fn hidden_layers_stay_hidden() {
     let content = format!("/OC /L1 BDC {} EMC {}", text("oculto"), text("visible"));

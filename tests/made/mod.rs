@@ -78,8 +78,11 @@ pub fn replaced(pdf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     replaced
 }
 
-pub fn has(haystack: &[u8], needle: &str) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle.as_bytes())
+/// Whether a PDF has `needle`, in a string that's written in hexadecimal too.
+pub fn has(pdf: &[u8], needle: &str) -> bool {
+    let plain = needle.as_bytes();
+    let hexadecimal: String = plain.iter().map(|byte| format!("{byte:02X}")).collect();
+    [plain, hexadecimal.as_bytes()]
+        .iter()
+        .any(|needle| pdf.windows(needle.len()).any(|window| window == *needle))
 }

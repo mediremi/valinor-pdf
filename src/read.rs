@@ -96,7 +96,7 @@ fn is_lost(document: &PdfDocument, page: usize) -> bool {
             return false;
         };
         match attempt(|| document.load_object(*of)) {
-            Some(Object::Stream { dict, data }) if crate::range::draws(&dict) => {
+            Some(Object::Stream { dict, data }) if crate::range::draws(document, &dict) => {
                 attempt(|| document.decrypted_stream(&dict, &data, *of)).is_some()
             },
             _ => false,
