@@ -32,27 +32,51 @@ import zlib
 PROTECTED, UNREADABLE, OUT_OF_MEMORY = 3, 4, 5
 TIMEOUT = 20
 # What a range of pages must not have, some of it from the PDFs made up here
-MORE_THAN_PAGES = rb"app\.alert|an attached file|an outline|/Type /(Action|Catalog\s.*/OpenAction|EmbeddedFile|Filespec|Metadata|Outlines)\b|/S /(JavaScript|Launch|URI)\b"
+MORE_THAN_PAGES = rb"stream\nan attached file|app\.alert|an outline|/Type /(Action|Catalog\s.*/OpenAction|EmbeddedFile|Filespec|Metadata|Outlines)\b|/S /(JavaScript|Launch|URI)\b"
+# What a font, an image or a layer can be named, though it's a key that says what
+# something is, or where there's something to leave out
+NAMES = "A AA AF EF F JS JavaScript Length Metadata Names Next OC S Type".split()
+# Drawn by the notes that show, those that don't, and in a layer that doesn't
+SHOWN, HIDDEN, LAYERED = "0 0 11 11 re f", "0 0 13 13 re f", "0 0 17 17 re f"
 WORDS = "acuerdo actor audiencia artículo demanda expediente fracción juicio notifíquese oficio pagaré resolución sentencia término tribunal vista".split()
 
 
 # Made up PDFs
 
 
+class MadeUp:
+    """A PDF, and what's in it."""
+
+    def __init__(self):
+        self.pdf = b""
+        self.protected = False
+        # Whether qpdf would put its tree right
+        self.is_whole = True
+        # For each page, its words, or `None` if it's lost, and what else it has
+        self.pages = []
+        self.notes = []
+
+
 def made_up(random):
-    """A PDF, and the words of each of its pages."""
-    pages, objects = [], {}
+    made, objects = MadeUp(), {}
     count = random.choice([1, 1, 2, 3, 8, 40])
-    catalog, tree, font, info = 1, 2, 3, 4
-    number = itertools.count(5)
+    catalog, tree, font, info, layer = 1, 2, 3, 4, 5
+    number = itertools.count(6)
     kids = []
     shared = random.random() < 0.3
     images = {}
+    font_name = random.choice(["F1", "F1", *NAMES])
+    layer_name = random.choice(["L1", *NAMES])
+    # Any page can use the font's and the layer's names, and `/OC` to say that
+    # it's in one, and would keep an image with the same
+    names = [name for name in random.sample(NAMES, len(NAMES)) if name not in ("OC", font_name, layer_name)]
+    names = names if random.random() < 0.3 else []
+    damage = random.random() < 0.2
     for index in range(count):
         words = [random.choice(WORDS) for _ in range(random.choice([0, 5, 30, 150]))]
         lines = [words[i : i + 8] for i in range(0, len(words), 8)]
         text = " ".join(f"0 -14 Td ({' '.join(line)}) Tj" for line in lines)
-        name = f"/Im{index}"
+        name = f"/{names.pop()}" if names else f"/Im{index}"
         image = next(number)
         images[name] = image
         objects[image] = stream(
@@ -60,17 +84,58 @@ def made_up(random):
             random.randbytes(3000),
             b"/Type /XObject /Subtype /Image /Width 50 /Height 20 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
         )
-        draw = f"q 40 0 0 40 500 40 cm {name} Do Q BT /F1 11 Tf 60 750 Td {text} ET"
+        draw, form = f"{name} Do", None
+        # In a form that takes the image from the page, as it has none itself
+        if random.random() < 0.2:
+            form = next(number)
+            objects[form] = stream(random, draw.encode(), b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]")
+            images[f"/Fx{index}"], draw = form, f"/Fx{index} Do"
+        draw = f"q 40 0 0 40 500 40 cm {draw} Q"
+        if words:
+            draw += f" BT /{font_name} 11 Tf 60 750 Td {text} ET"
+        if words and random.random() < 0.2:
+            draw += f" /OC /{layer_name} BDC BT /{font_name} 9 Tf 60 30 Td (oculto) Tj ET {LAYERED} EMC"
         content = next(number)
         objects[content] = stream(random, draw.encode("cp1252"))
         page = next(number)
         kids.append(page)
-        resources = f"/Resources << /Font << /F1 {font} 0 R >> /XObject << {name} {image} 0 R >> >>"
+        own = f"{name} {image} 0 R" + (f" /Fx{index} {form} 0 R" if form else "")
+        resources = f"/Resources << {common(font_name, font, layer_name, layer)} /XObject << {own} >> >>"
         action = "/AA << /O << /S /JavaScript /JS (app.alert\\(1\\)) >> >>" if random.random() < 0.2 else ""
-        objects[page] = f"<< /Type /Page /Parent PARENT /Contents {content} 0 R {'' if shared else resources} {action} >>"
-        pages.append(words)
+        notes = [random.choice(["", "/F 4", "/F 2", "/F 32", f"/OC {layer} 0 R"]) for _ in range(random.choice([0, 0, 1, 3]))]
+        annotations = []
+        for note in notes:
+            look = next(number)
+            drawing = HIDDEN if note in ("/F 2", "/F 32") else SHOWN
+            objects[look] = stream(random, drawing.encode(), b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+            annotations.append(f"<< /Type /Annot /Subtype /Stamp /Rect [9 9 29 29] {note} /AP << /N {look} 0 R >> >>")
+        made.notes.append(sum(note not in ("/F 2", "/F 32") for note in notes))
+        objects[page] = (
+            f"<< /Type /Page /Parent PARENT /Contents {content} 0 R /Annots [{' '.join(annotations)}] "
+            f"{'' if shared else resources} {action} >>"
+        )
+        # What a page can lose, after which it's not a blank one
+        if damage and random.random() < 0.3:
+            lose = random.choice([page, content, "noise", *([] if words else [image])])
+            if lose == "noise":
+                objects[content] = b"<< /Filter /FlateDecode /Length 90 >>\nstream\n%s\nendstream" % (b"\xff" * 90)
+            else:
+                del objects[lose]
+            made.is_whole, words = False, None
+        made.pages.append(words)
     top = " ".join(f"{name} {image} 0 R" for name, image in images.items())
-    inherited = f"/MediaBox [0 0 612 792] /Resources << /Font << /F1 {font} 0 R >> /XObject << {top} >> >>"
+    inherited = (
+        f"/MediaBox [0 0 612 792] /Resources << {common(font_name, font, layer_name, layer)} /XObject << {top} >> >>"
+    )
+    wrong = random.random() < 0.2
+
+    def said(count):
+        """What a node says that it has, which can be wrong."""
+        if wrong and random.random() < 0.7:
+            made.is_whole = False
+            return random.choice([-1, 0, count - 1, count + 1, count + 7, 1_000_000])
+        return count
+
     # A tree of pages in groups, or a flat one
     if count > 3 and random.random() < 0.5:
         groups = []
@@ -78,24 +143,42 @@ def made_up(random):
             group = next(number)
             members = kids[start : start + 3]
             for page in members:
-                objects[page] = objects[page].replace("PARENT", f"{group} 0 R")
-            objects[group] = f"<< /Type /Pages /Parent {tree} 0 R /Count {len(members)} /Kids [{refs(members)}] >>"
+                if page in objects:
+                    objects[page] = objects[page].replace("PARENT", f"{group} 0 R")
+            objects[group] = f"<< /Type /Pages /Parent {tree} 0 R /Count {said(len(members))} /Kids [{refs(members)}] >>"
             groups.append(group)
         kids = groups
     objects = {n: o.replace("PARENT", f"{tree} 0 R") if isinstance(o, str) else o for n, o in objects.items()}
-    objects[tree] = f"<< /Type /Pages /Count {count} /Kids [{refs(kids)}] {inherited} >>"
+    objects[tree] = f"<< /Type /Pages /Count {said(count)} /Kids [{refs(kids)}] {inherited} >>"
+    if random.random() < 0.1:
+        deleted = next(number)
+        objects[deleted] = f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 9 9] >>"
     outline, file, spec = next(number), next(number), next(number)
     objects[file] = stream(random, b"an attached file " * 50, b"/Type /EmbeddedFile")
     objects[spec] = f"<< /Type /Filespec /F (a.txt) /EF << /F {file} 0 R >> >>"
     objects[outline] = "<< /Type /Outlines /Count 0 /Title (an outline) >>"
+    objects[layer] = "<< /Type /OCG /Name (a layer) /Usage << /CreatorInfo << /Creator (its author) >> >> >>"
     objects[catalog] = (
         f"<< /Type /Catalog /Pages {tree} 0 R /Outlines {outline} 0 R "
+        f"/OCProperties << /OCGs [{layer} 0 R] /D << /OFF [{layer} 0 R] >> >> "
         f"/Names << /EmbeddedFiles << /Names [(a.txt) {spec} 0 R] >> >> "
         "/OpenAction << /S /JavaScript /JS (app.alert\\(2\\)) >> >>"
     )
     objects[font] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
     objects[info] = "<< /Title (a title) >>"
-    return written(objects), pages
+    trailer = ""
+    # For a certificate, or in a way that nobody knows
+    if random.random() < 0.05:
+        made.protected = True
+        handler = random.choice(["/Adobe.PubSec /SubFilter /adbe.pkcs7.s5 /V 4 /R 4", "/Another /V 1", "/Standard /V 9 /R 9"])
+        trailer = f"/ID [(a) (a)] /Encrypt << /Filter {handler} /O ({'o' * 32}) /U ({'u' * 32}) /P -4 >>"
+    made.pdf = written(objects, trailer)
+    return made
+
+
+def common(font_name, font, layer_name, layer):
+    """The resources that every page has."""
+    return f"/Font << /{font_name} {font} 0 R >> /Properties << /{layer_name} {layer} 0 R >>"
 
 
 def refs(numbers):
@@ -112,7 +195,7 @@ def stream(random, data, entries=b""):
     return b"<< %s %s /Length %d >>\nstream\n%s\nendstream" % (entries, filters, len(data), data)
 
 
-def written(objects):
+def written(objects, trailer):
     out, offsets = b"%PDF-1.7\n", {}
     for number, content in sorted(objects.items()):
         offsets[number] = len(out)
@@ -122,7 +205,8 @@ def written(objects):
     out += b"xref\n0 %d\n0000000000 65535 f \n" % size
     for number in range(1, size):
         out += b"%010d 00000 n \n" % offsets[number] if number in offsets else b"0000000000 00000 f \n"
-    return out + b"trailer\n<< /Root 1 0 R /Info 4 0 R /Size %d >>\nstartxref\n%d\n%%%%EOF\n" % (size, start)
+    trailer = b"trailer\n<< /Root 1 0 R /Info 4 0 R /Size %d %s >>" % (size, trailer.encode())
+    return out + trailer + b"\nstartxref\n%d\n%%%%EOF\n" % start
 
 
 def rewritten(random, pdf, folder):
@@ -142,6 +226,39 @@ def rewritten(random, pdf, folder):
     before.write_bytes(pdf)
     run(["qpdf", "--static-id", *options, str(before), str(after)])
     return after.read_bytes(), "user" in options
+
+
+def misread(ours, made, pages, folder, random):
+    """What's wrong in how we read a PDF that was made up."""
+    if made.protected:
+        return [] if pages is None and ours.range(made.pdf, 1, 1)[0] == PROTECTED else ["it's protected"]
+    if all(page is None for page in made.pages):
+        return [] if pages is None else ["it has lost its pages"]
+    if (pages and [words(page) for page in pages]) != [words(" ".join(page or [])) for page in made.pages]:
+        return ["a made up PDF is misread"]
+    first = random.randrange(1, len(made.pages) + 1)
+    last = min(len(made.pages), first + random.choice([0, 0, 1, 4]))
+    status, out = ours.range(made.pdf, first, last)
+    if None in made.pages[first - 1 : last]:
+        return [] if status == UNREADABLE else ["a range has a page that's lost"]
+    if status != 0:
+        return [f"a range of a made up PDF: status {status}"]
+    path = folder / "range.pdf"
+    path.write_bytes(out)
+    _, plain, _ = run(["qpdf", "--qdf", "--object-streams=disable", str(path), "-"])
+    found = []
+    # Each page draws an image of its own
+    if len(re.findall(rb"/Subtype /Image\b", plain)) != last - first + 1:
+        found.append("a range has other images than its pages")
+    if any(made.pages[first - 1 : last]) and b"/Subtype /Type1" not in plain:
+        found.append("a range has lost its font")
+    if plain.count(SHOWN.encode()) != sum(made.notes[first - 1 : last]) or HIDDEN.encode() in plain:
+        found.append("a range has other notes than those that show")
+    if b"its author" in plain:
+        found.append("a range says who made a layer")
+    if LAYERED.encode() in plain and not re.search(rb"/OFF \[\s*\d+ 0 R", plain):
+        found.append("a range shows a hidden layer")
+    return found
 
 
 # Damage
@@ -238,7 +355,7 @@ def run(command, pdf=None, limit=TIMEOUT):
     # stops it if this script is
     command = ["/bin/sh", "-c", f'ulimit -t {limit}; exec "$0" "$@"', *command]
     try:
-        done = subprocess.run(command, input=pdf, stdin=None if pdf else subprocess.DEVNULL, capture_output=True, timeout=limit)
+        done = subprocess.run(command, input=pdf, stdin=None if pdf is not None else subprocess.DEVNULL, capture_output=True, timeout=limit)
     except subprocess.TimeoutExpired:
         return None, b"", b""
     return done.returncode, done.stdout, done.stderr
@@ -366,7 +483,8 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
     status, plain, _ = run(["qpdf", "--qdf", "--object-streams=disable", str(mine), "-"])
     if status != 0:
         differences.append("range: qpdf finds something wrong in ours")
-    if re.search(MORE_THAN_PAGES, plain):
+    # A damaged image can have any other part of the file in it
+    if re.search(MORE_THAN_PAGES, re.sub(rb"(\nstream\n.{,20}).*?\nendstream", rb"\1", plain, flags=re.S)):
         failures.append("range: it has more than pages")
 
     again_status, again = ours.pages(made)
@@ -385,6 +503,8 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
         of_theirs = poppler_pages(theirs)
         if not isinstance(in_theirs, str) and not isinstance(of_theirs, str):
             a, b = words(" ".join(in_theirs)), words(" ".join(of_theirs))
+            # qpdf's doesn't say that a layer is hidden
+            b = [word for word in b if word != "oculto"]
             if len(b) >= 10 and in_common(a, b)[0] < 0.98:
                 differences.append("range: Poppler reads less of ours than of qpdf's")
 
@@ -397,27 +517,25 @@ def one(seed, index, given, ours):
     chance = random.Random(f"{seed} {index}")
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
-        known = None
+        made = None
         if index < len(given):
             pdf, kind = given[index].read_bytes(), "given"
         else:
             if given and chance.random() < 0.6:
-                pdf, protected = chance.choice(given).read_bytes(), None
+                pdf = chance.choice(given).read_bytes()
             else:
-                pdf, known = made_up(chance)
-                protected = False
-                if chance.random() < 0.5:
-                    pdf, protected = rewritten(chance, pdf, folder)
+                made = made_up(chance)
+                if made.is_whole and not made.protected and chance.random() < 0.5:
+                    made.pdf, made.protected = rewritten(chance, made.pdf, folder)
+                pdf = made.pdf
             kind = "made up"
-            if known is None or chance.random() < 0.8:
-                other = chance.choice(given).read_bytes() if given else made_up(chance)[0]
+            if made is None or chance.random() < 0.6:
+                other = chance.choice(given).read_bytes() if given else made_up(chance).pdf
                 pdf, kind = damaged(chance, pdf, other)
-                known = None
+                made = None
         differences, failures, pages = compare(ours, pdf, folder, chance)
-        if known is not None:
-            expected = None if protected else [words(" ".join(page)) for page in known]
-            if (pages and [words(page) for page in pages]) != expected:
-                failures.append("pages: a made up PDF is misread")
+        if made is not None and not failures:
+            failures.extend(f"made up: {what}" for what in misread(ours, made, pages, folder, chance))
         return index, kind, pdf, differences, failures
 
 
