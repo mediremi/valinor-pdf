@@ -291,6 +291,46 @@ fn a_bomb_is_an_answer() {
     assert_eq!(trimmed(pdf(&objects)), ["", "dos"]);
 }
 
+/// Each range of a font can be of every character, and have a long text for
+/// each, so few bytes ask for a lot.
+#[test]
+fn a_greedy_font_costs_only_itself() {
+    let widths = |entry: &str| format!("[{}]", entry.repeat(50_000));
+    let map = |text: &str| {
+        format!(
+            "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+             1 beginbfrange <0000> <FFFF> <{text}> endbfrange endcmap"
+        )
+    };
+    for (widths, map, read) in [
+        (format!("/W {}", widths("0 65535 500 ")), map("0000"), "AB"),
+        (format!("/W2 {}", widths("0 65535 500 1 1 ")), map("0000"), "AB"),
+        (String::new(), map(&"0061".repeat(20_000)), ""),
+    ] {
+        let mut objects = objects(&["BT /F1 12 Tf 72 700 Td <00410042> Tj ET", &text("dos")]);
+        objects[5] = b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R \
+            /Resources << /Font << /F1 10 0 R >> >> >>"
+            .to_vec();
+        objects[2] = b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H \
+            /DescendantFonts [8 0 R] /ToUnicode 9 0 R >>"
+            .to_vec();
+        objects.push(
+            format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A {widths} /CIDSystemInfo \
+                 << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("", map.as_bytes()));
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        let start = std::time::Instant::now();
+        let read_here = trimmed(pdf(&objects));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert_eq!(read_here[1], "dos");
+        assert!(read_here[0].contains(read), "{}", read_here[0]);
+    }
+}
+
 #[test]
 fn deep_nesting_is_an_answer() {
     for nested in ["[", "<< /A "] {

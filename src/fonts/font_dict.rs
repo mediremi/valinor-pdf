@@ -993,6 +993,11 @@ impl<'a> PostNames<'a> {
     }
 }
 
+/// How many characters the ranges of a font's `/W` or `/W2` can be of in all:
+/// each range can be of every character, and those of a real font are of each
+/// once. What's past it is left out.
+const MAX_CIDS_IN_RANGES: usize = 1 << 20;
+
 impl FontInfo {
     /// Get the TrueType cmap, lazily extracting it on first access.
     /// Returns `None` if the font is not TrueType or has no embedded data.
@@ -3761,6 +3766,7 @@ impl FontInfo {
         }
 
         let mut metrics: HashMap<u16, VerticalMetrics> = HashMap::new();
+        let mut in_ranges = 0;
         let mut i = 0;
 
         while i < w2_array.len() {
@@ -3882,6 +3888,10 @@ impl FontInfo {
                     };
                     i += 3;
                     let metric = VerticalMetrics { w1y, v_x, v_y };
+                    in_ranges += usize::from(cid_end.saturating_sub(cid_start)) + 1;
+                    if in_ranges > MAX_CIDS_IN_RANGES {
+                        break;
+                    }
                     for cid in cid_start..=cid_end {
                         metrics.insert(cid, metric);
                     }
@@ -3942,6 +3952,7 @@ impl FontInfo {
 
         let mut widths: HashMap<u16, f32> =
             HashMap::with_capacity(Self::declared_cid_widths(w_array));
+        let mut in_ranges = 0;
         let mut i = 0;
 
         while i < w_array.len() {
@@ -4013,6 +4024,10 @@ impl FontInfo {
                     i += 1;
 
                     // Apply width to all CIDs in range
+                    in_ranges += usize::from(cid_end.saturating_sub(cid_start)) + 1;
+                    if in_ranges > MAX_CIDS_IN_RANGES {
+                        break;
+                    }
                     for cid in cid_start..=cid_end {
                         widths.insert(cid, width);
                     }

@@ -1169,6 +1169,10 @@ const MAX_NOTDEF_ENTRIES: usize = 4096;
 /// there and the cut reported.
 const MAX_RANGE_CODES: u32 = 1 << 16;
 
+/// How many hexadecimal digits the text that a range starts from has at most:
+/// 512 bytes (§9.10.3). Each of its codes maps to a copy.
+const MAX_DESTINATION_DIGITS: usize = 2 * 512;
+
 /// The fewest codes a run of one sequential mapping is kept as one range
 /// for, rather than a string per code.
 const MIN_RANGE_RUN: usize = 256;
@@ -1322,6 +1326,9 @@ fn bfrange_mappings<P: ToUnicodePatterns>(line: &str, limit: u32) -> Option<Vec<
         let multi_unit = dst_start_str.len() > 8
             || (dst_start_str.len() == 8 && !dst_start_str.starts_with("0000"));
         if multi_unit {
+            if dst_start_str.len() > MAX_DESTINATION_DIGITS {
+                return None;
+            }
             let text = decode_utf16_hex(&dst_start_str)?;
             let mut chars = text.chars();
             let last = chars.next_back()? as u32;
