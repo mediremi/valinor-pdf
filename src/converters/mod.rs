@@ -33,33 +33,18 @@
 //! # Ok(())
 //! # }
 //! ```
-
-#[cfg(feature = "office")]
-pub mod docx_layout;
 pub mod form_xobject_finder;
 pub mod formula_renderer;
 pub mod html;
-#[cfg(feature = "office")]
-pub(crate) mod layout_lines;
 // The deprecated converter reads deprecated helpers (kept until 0.4.0).
 #[allow(deprecated)]
 pub mod markdown;
-#[cfg(feature = "office")]
-pub mod music_region_finder;
-#[cfg(feature = "office")]
-pub mod office;
 pub mod options_json;
-#[cfg(feature = "office")]
-pub mod pdf_to_ir;
-#[cfg(feature = "office")]
-pub mod pptx_layout;
 // Defines a deprecated type (kept until 0.4.0); its own uses are allowed.
 #[allow(deprecated)]
 pub mod table_formatter;
 pub mod text_post_processor;
 pub mod whitespace;
-#[cfg(feature = "office")]
-pub mod xlsx_layout;
 
 // Re-export main types
 #[allow(deprecated)]
@@ -68,10 +53,6 @@ pub use formula_renderer::{FormulaRenderer, RenderedFormula};
 pub use html::HtmlConverter;
 #[allow(deprecated)]
 pub use markdown::MarkdownConverter;
-#[cfg(feature = "office")]
-pub use office::{Margins, OfficeConfig, OfficeConverter};
-#[cfg(feature = "office")]
-pub use pdf_to_ir::PdfToIrOptions;
 #[allow(deprecated)]
 pub use table_formatter::MarkdownTableFormatter;
 pub use text_post_processor::TextPostProcessor;
@@ -605,65 +586,6 @@ pub enum ReadingOrderMode {
         /// If empty, falls back to ColumnAware mode.
         mcid_order: Vec<u32>,
     },
-}
-
-/// Merge consecutive spans that are the two halves of a word hyphenated at a line
-/// end (`["captur-", "ing"]` becomes `"capturing"`), for the Office layout writers.
-///
-/// A span is joined to the next only when all of these hold, so a hyphen that is
-/// content (`1-`, `--`, `α-`) or two cells that merely sit side by side are left
-/// alone:
-/// - the span ends in a hyphen set after a letter, and the next begins with a
-///   character that continues a wrapped word, both of one script
-///   ([`crate::pipeline::converters::wraps_one_word`]);
-/// - the next sits on a different baseline (a wrap goes to the line below);
-/// - the two are set at about the same size (within 15 %).
-///
-/// The text is joined without the hyphen and the box is the union of the two. A
-/// merged span stays the accumulator, so a word wrapped across three lines is
-/// one span. Each span is visited once.
-#[cfg(feature = "office")]
-pub(crate) fn merge_hyphenated_spans(spans: &mut Vec<crate::layout::text_block::TextSpan>) {
-    use crate::layout::text_block::TextSpan;
-    if spans.len() < 2 {
-        return;
-    }
-    let mut out: Vec<TextSpan> = Vec::with_capacity(spans.len());
-    let mut iter = std::mem::take(spans).into_iter();
-    let mut cur = iter.next().expect("len >= 2 checked above");
-    for next in iter {
-        let merge = {
-            let head = cur.text.trim_end();
-            let before = head.strip_suffix('-').and_then(|h| h.chars().next_back());
-            let after = next.text.trim_start().chars().next();
-            let joins_a_word = matches!(
-                (before, after),
-                (Some(b), Some(a)) if crate::pipeline::converters::wraps_one_word(b, a)
-            );
-            let cur_cy = cur.bbox.y + cur.bbox.height * 0.5;
-            let next_cy = next.bbox.y + next.bbox.height * 0.5;
-            let line_h = cur.font_size.max(next.font_size).max(1.0);
-            let new_line = (cur_cy - next_cy).abs() > line_h * 0.5;
-            let similar_size = (cur.font_size - next.font_size).abs() <= 0.15 * line_h;
-            joins_a_word && new_line && similar_size
-        };
-        if merge {
-            let mut text = cur.text.trim_end().to_string();
-            text.pop(); // the hyphen
-            text.push_str(next.text.trim_start());
-            cur.text = text;
-            let min_x = cur.bbox.x.min(next.bbox.x);
-            let min_y = cur.bbox.y.min(next.bbox.y);
-            let max_x = (cur.bbox.x + cur.bbox.width).max(next.bbox.x + next.bbox.width);
-            let max_y = (cur.bbox.y + cur.bbox.height).max(next.bbox.y + next.bbox.height);
-            cur.bbox = crate::geometry::Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
-        } else {
-            out.push(cur);
-            cur = next;
-        }
-    }
-    out.push(cur);
-    *spans = out;
 }
 
 #[cfg(test)]

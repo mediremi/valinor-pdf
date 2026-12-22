@@ -417,7 +417,7 @@ fn push_box(tree: &mut BoxTree, mut node: BoxNode) -> BoxId {
 
 /// Resolve `display` (and the associated `position`/box-affecting
 /// keywords) into outer + inner display types.
-#[allow(dead_code)] // Convenience wrapper retained for future call sites
+ // Convenience wrapper retained for future call sites
 fn resolve_display(styles: &ComputedStyles<'_>) -> (DisplayOutside, DisplayInside) {
     resolve_display_for(styles, None)
 }

@@ -519,35 +519,6 @@ fn test_a_form_replayed_from_the_span_cache_keeps_the_form_s_own_fonts() {
     );
 }
 
-/// Reading a page's text does not classify the page: the check of a
-/// short page for a scan wrote only a debug line, and runs only when
-/// that line is written.
-#[cfg(feature = "ocr")]
-#[test]
-fn test_reading_a_short_page_s_text_does_not_classify_the_page() {
-    let pdf = build_pdf(&[
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-             /Resources << /Font << /F1 5 0 R >> >> >>"
-            .to_string(),
-        stream("BT /F1 12 Tf 72 700 Td (Hi) Tj ET"),
-        HELVETICA.to_string(),
-    ]);
-    let doc = PdfDocument::from_bytes(pdf).expect("parse");
-    let text = doc.extract_text(0).expect("text");
-    assert!(text.contains("Hi"), "{text:?}");
-    // The library's tests install no logger: debug lines are not
-    // written, and the check behind one must not run.
-    assert!(!log::log_enabled!(log::Level::Debug), "a debug logger is installed");
-    assert_eq!(
-        doc.page_classifications
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "the page was classified for a debug line no one reads"
-    );
-}
-
 /// A page with no glyphs is told apart without classifying it in full:
 /// whether it warns of a missing text layer is decided by its images and
 /// paths alone. A blank page warns of nothing; a page that is half an

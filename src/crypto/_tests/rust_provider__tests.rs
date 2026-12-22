@@ -8,17 +8,13 @@ fn provider() -> RustCryptoProvider {
 fn name_and_legacy_policy() {
     let p = provider();
     assert_eq!(p.name(), "rust-crypto");
-    #[cfg(legacy_crypto)]
     assert!(p.is_legacy_allowed());
-    #[cfg(not(legacy_crypto))]
-    assert!(!p.is_legacy_allowed());
 }
 
 // --- Hash vectors (RFCs / NIST FIPS 180-4) ---
 
 use hex_literal::hex;
 
-#[cfg(legacy_crypto)]
 #[test]
 fn md5_empty() {
     let p = provider();
@@ -27,7 +23,6 @@ fn md5_empty() {
     assert_eq!(h.finalize(), hex!("d41d8cd98f00b204e9800998ecf8427e"));
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn md5_abc() {
     let p = provider();
@@ -76,15 +71,6 @@ fn sha512_abc() {
             "454d4423643ce80e2a9ac94fa54ca49f"
         )
     );
-}
-
-#[cfg(feature = "signatures")]
-#[test]
-fn sha1_abc() {
-    let p = provider();
-    let mut h = p.hasher(HashAlgorithm::Sha1).unwrap();
-    h.update(b"abc");
-    assert_eq!(h.finalize(), hex!("a9993e364706816aba3e25717850c26c9cd0d89d"));
 }
 
 // --- AES round-trip (NIST CAVP would need fixed inputs — round-trip
@@ -156,7 +142,6 @@ fn aes_rejects_wrong_key_length() {
 
 // --- RC4 round-trip (PDF R≤4 path).
 
-#[cfg(legacy_crypto)]
 #[test]
 fn rc4_round_trip() {
     let p = provider();

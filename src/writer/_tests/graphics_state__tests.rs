@@ -287,40 +287,6 @@ fn test_soft_mask_naming_object_zero_is_not_written() {
     }
 }
 
-/// The written soft mask is one the renderer's ExtGState parser reads
-/// as a form soft mask naming the group.
-#[cfg(feature = "rendering")]
-#[test]
-fn test_written_soft_mask_reads_back_as_a_form_soft_mask() {
-    let gs = ExtGStateBuilder::new()
-        .soft_mask(SoftMask::Group {
-            group_ref: "12 0 R".to_string(),
-            subtype: SoftMaskSubtype::Luminosity,
-            backdrop: None,
-            transfer: Some("Identity".to_string()),
-        })
-        .build();
-    let mut pdf = b"%PDF-1.4\n".to_vec();
-    let catalog = pdf.len();
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    let pages = pdf.len();
-    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
-    let xref = pdf.len();
-    pdf.extend_from_slice(b"xref\n0 3\n0000000000 65535 f \n");
-    pdf.extend_from_slice(format!("{catalog:010} 00000 n \n{pages:010} 00000 n \n").as_bytes());
-    pdf.extend_from_slice(
-        format!("trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
-    );
-    let doc = crate::document::PdfDocument::from_bytes(pdf).unwrap();
-    let parsed = crate::rendering::ext_gstate::parse_ext_g_state_inner(&gs, &doc).unwrap();
-    match parsed.smask {
-        Some(crate::rendering::ext_gstate::SoftMaskValue::Form(form)) => {
-            assert_eq!(form.form_ref, crate::object::ObjectRef::new(12, 0));
-        },
-        other => panic!("expected a form soft mask, got {other:?}"),
-    }
-}
-
 // ---- Tests for predefined effects ----
 
 #[test]

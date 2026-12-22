@@ -10,7 +10,6 @@
 //! dates: the PDF dates of signatures and modification stamps, the ISO 8601
 //! dates of XMP metadata, the RFC 3339 time of the cryptographic inventory,
 //! and the local date and time a page template draws.
-#![cfg_attr(not(feature = "signatures"), allow(dead_code))]
 
 /// Parse a PDF date string into a Unix timestamp (seconds since epoch).
 ///

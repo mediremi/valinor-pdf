@@ -264,55 +264,6 @@ impl<'a> PageBuilder<'a> {
         self
     }
 
-    /// Add Unicode text on a page using the harfrust shaper. Required
-    /// for any complex script (Arabic, Hebrew, Devanagari) where
-    /// `add_embedded_text`'s naive char→glyph cmap lookup produces
-    /// the wrong glyphs (no contextual forms, no ligatures, no RTL
-    /// reordering).
-    ///
-    /// `direction` controls visual reordering — pass
-    /// [`crate::writer::font_shaping::Direction::Rtl`] for Arabic/
-    /// Hebrew runs after BiDi segmentation.
-    ///
-    /// Text that cannot be drawn (an unknown resource, a face the shaper
-    /// cannot read) is kept as an error that [`PdfWriter::finish`]
-    /// returns, as with `add_embedded_text`.
-    #[cfg(feature = "system-fonts")]
-    pub fn add_shaped_embedded_text(
-        &mut self,
-        text: &str,
-        x: f32,
-        y: f32,
-        font_resource_name: &str,
-        font_size: f32,
-        direction: super::font_shaping::Direction,
-    ) -> &mut Self {
-        let Some(font) = self.writer.embedded_fonts.get_mut(font_resource_name) else {
-            self.writer
-                .undrawn_text(text, font_resource_name, "is not a registered font");
-            return self;
-        };
-        // Shape against the font's shared bytes: the shaper takes a
-        // reference count, not a copy of the font program, and the owned
-        // ShapedRun releases `font` before `encode_shaped_run` (&mut self).
-        let face = std::sync::Arc::clone(font.font_data_shared());
-        let Some(shaped) = super::font_shaping::shape_shared(text, face, direction) else {
-            self.writer
-                .undrawn_text(text, font_resource_name, "could not be shaped");
-            return self;
-        };
-        // encode_shaped_run records (codepoint, glyph) pairs via the
-        // shaper's cluster field so the ToUnicode CMap round-trips.
-        let glyph_ids = font.encode_shaped_run(&shaped, text);
-
-        let page = &mut self.writer.pages[self.page_index];
-        page.content_builder
-            .begin_text()
-            .set_font(font_resource_name, font_size)
-            .embedded_text(font_resource_name, glyph_ids, x, y);
-        self
-    }
-
     /// Add a content element to the page.
     ///
     /// Text elements whose `FontSpec.name` matches a font registered

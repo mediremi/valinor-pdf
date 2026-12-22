@@ -47,7 +47,6 @@ fn map_err(e: crate::crypto::Error) -> &'static str {
 /// # Returns
 ///
 /// The encrypted data with PKCS#7 padding, or an error if encryption fails
-#[allow(dead_code)]
 pub fn aes128_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
     active()
         .symmetric()

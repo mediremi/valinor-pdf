@@ -4,7 +4,6 @@ use std::collections::HashMap;
 // Note: Full integration tests would require creating encrypted PDFs
 // or using real encrypted PDF samples. These are basic unit tests.
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_compute_object_key_rc4() {
     let base_key = &[0x01, 0x23, 0x45, 0x67, 0x89];
@@ -18,7 +17,6 @@ fn test_compute_object_key_rc4() {
     assert_eq!(obj_key.len(), 10);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_compute_object_key_aes() {
     let base_key = &[0x01; 16];
@@ -32,7 +30,6 @@ fn test_compute_object_key_aes() {
     assert_eq!(obj_key.len(), 16);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_decrypt_stream_aes128_with_short_key() {
     // RC4-40 produces a 10-byte key; AES needs 16. Should error, not panic.
@@ -82,7 +79,6 @@ fn test_decrypt_stream_aes256_uses_key_directly() {
 /// §7.6.5 Table 20: strings and streams name their own crypt filters.
 /// A document with RC4 strings (/StrF → V2) and AES streams (/StmF →
 /// AESV2) had its strings decrypted with AES, the streams' method.
-#[cfg(legacy_crypto)]
 #[test]
 fn test_strings_use_their_own_crypt_filter() {
     let mut handler = create_test_handler(Algorithm::Aes128);
@@ -101,7 +97,6 @@ fn test_strings_use_their_own_crypt_filter() {
 /// filter `/EFF` names. A document that encrypts only its attachments
 /// (`/StmF /Identity /EFF /StdCF`) had them returned as ciphertext,
 /// since every stream went through `/StmF`'s Identity filter.
-#[cfg(legacy_crypto)]
 #[test]
 fn test_embedded_files_use_the_eff_crypt_filter() {
     let mut encrypt = HashMap::new();

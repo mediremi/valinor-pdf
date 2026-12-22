@@ -250,7 +250,6 @@ fn quadrant_key(rot: f32) -> i32 {
 /// (font-relative line grouping), which subsumes the fixed-band comparator,
 /// so this has no production caller at present.
 #[inline]
-#[allow(dead_code)]
 pub fn row_aware_span_cmp_rtl(a_y: f32, a_x: f32, b_y: f32, b_x: f32) -> Ordering {
     if !a_y.is_finite() || !b_y.is_finite() {
         return safe_float_cmp(b_y, a_y).then_with(|| safe_float_cmp(b_x, a_x));

@@ -262,45 +262,9 @@ fn phase1_transform_preserves_srgb_white() {
     assert_eq!(t.convert_cmyk_pixel(255, 255, 255, 255), [0, 0, 0]);
 }
 
-/// Converting one colour through a CMYK profile's lookup table
-/// evaluates the profile at the eight grid colours around it at most,
-/// not at every colour of a table built in advance.
-#[cfg(all(feature = "icc-qcms", not(feature = "icc-lcms2")))]
-#[test]
-fn test_one_cmyk_colour_evaluates_the_profile_at_eight_colours_at_most() {
-    let bytes = crate::color::space::tests::constant_cmyk_profile();
-    let p = Arc::new(IccProfile::parse(bytes, 4).unwrap());
-    let t = Transform::new_srgb_target(p, RenderingIntent::RelativeColorimetric);
-    let _ = t.convert_cmyk_pixel(40, 90, 200, 70);
-    let evaluations = t.cmyk_profile_evaluations().expect("the CMM tells");
-    assert!((1..=8).contains(&evaluations), "{evaluations} profile evaluations");
-}
-
-/// An image's run of one CMYK colour is interpolated once, not once per
-/// pixel: a scan or a chart has long runs, and the run costs one copy
-/// per pixel instead of a conversion.
-#[cfg(all(feature = "icc-qcms", not(feature = "icc-lcms2")))]
-#[test]
-fn test_a_run_of_one_cmyk_colour_is_converted_once() {
-    let bytes = crate::color::space::tests::constant_cmyk_profile();
-    let p = Arc::new(IccProfile::parse(bytes, 4).unwrap());
-    let t = Transform::new_srgb_target(p, RenderingIntent::RelativeColorimetric);
-    let mut buffer = [40u8, 90, 200, 70].repeat(10_000);
-    buffer.extend_from_slice(&[0, 0, 0, 0]);
-    crate::color::cmyk_grid::CONVERSIONS.with(|n| n.set(0));
-    let out = t.convert_cmyk_buffer(&buffer);
-    assert_eq!(out.len(), 10_001 * 3);
-    assert_eq!(out[..3], out[3..6]);
-    assert_eq!(crate::color::cmyk_grid::CONVERSIONS.with(std::cell::Cell::get), 2);
-}
-
 #[test]
 fn active_backend_retarget_capability_matches_feature() {
     let cap = active_backend_supports_cmyk_retarget();
-    // Little CMS, or the library's own transform under qcms.
-    #[cfg(any(feature = "icc-lcms2", feature = "icc-qcms"))]
-    assert!(cap, "an ICC build must report retarget capable");
-    #[cfg(not(any(feature = "icc-lcms2", feature = "icc-qcms")))]
     assert!(!cap, "a build without ICC must report retarget uncapable");
     assert_eq!(cap, active_backend_supports_srgb_to_cmyk());
 }

@@ -146,19 +146,6 @@ fn test_include_images_default_false() {
     );
 }
 
-#[cfg(feature = "office")]
-#[test]
-fn test_include_images_opt_in() {
-    // When explicitly enabled, include_images should be true.
-    let opts = ConversionOptions {
-        include_images: true,
-        ..Default::default()
-    };
-    assert!(opts.include_images);
-    // embed_images should still default to true (base64 when images are included)
-    assert!(opts.embed_images);
-}
-
 fn span(text: &str, x: f32, y: f32, w: f32, size: f32) -> crate::layout::text_block::TextSpan {
     crate::layout::text_block::TextSpan {
         text: text.to_string(),
@@ -166,96 +153,4 @@ fn span(text: &str, x: f32, y: f32, w: f32, size: f32) -> crate::layout::text_bl
         font_size: size,
         ..Default::default()
     }
-}
-
-#[cfg(feature = "office")]
-fn merged(mut spans: Vec<crate::layout::text_block::TextSpan>) -> Vec<String> {
-    merge_hyphenated_spans(&mut spans);
-    spans.into_iter().map(|s| s.text).collect()
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_word_wrapped_over_two_lines_is_one_span_with_the_union_box() {
-    let mut spans = vec![
-        span("a word captur-", 72.0, 700.0, 100.0, 10.0),
-        span("ing the idea", 72.0, 688.0, 60.0, 10.0),
-    ];
-    merge_hyphenated_spans(&mut spans);
-    assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].text, "a word capturing the idea");
-    let b = spans[0].bbox;
-    assert_eq!((b.x, b.y, b.width, b.height), (72.0, 688.0, 100.0, 22.0));
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_word_wrapped_over_three_lines_is_one_span() {
-    let spans = vec![
-        span("inter-", 72.0, 700.0, 30.0, 10.0),
-        span("nation-", 72.0, 688.0, 36.0, 10.0),
-        span("alise", 72.0, 676.0, 28.0, 10.0),
-    ];
-    assert_eq!(merged(spans), vec!["internationalise".to_string()]);
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_two_spans_on_one_line_are_not_a_wrapped_word() {
-    // Two cells side by side: the second does not wrap from the first.
-    let spans = vec![
-        span("x-", 72.0, 700.0, 10.0, 10.0),
-        span("y", 90.0, 700.0, 6.0, 10.0),
-    ];
-    assert_eq!(merged(spans), vec!["x-".to_string(), "y".to_string()]);
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_hyphen_that_is_content_is_kept() {
-    // After a digit or a hyphen, and a lone hyphen: nothing was hyphenated.
-    for first in ["1-", "--", "-"] {
-        let spans = vec![
-            span(first, 72.0, 700.0, 20.0, 10.0),
-            span("ing", 72.0, 688.0, 20.0, 10.0),
-        ];
-        assert_eq!(merged(spans).len(), 2, "{first:?} is not a word division");
-    }
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_capital_after_the_hyphen_keeps_the_break() {
-    let spans = vec![
-        span("Jean-", 72.0, 700.0, 30.0, 10.0),
-        span("Pierre", 72.0, 688.0, 30.0, 10.0),
-    ];
-    assert_eq!(merged(spans), vec!["Jean-".to_string(), "Pierre".to_string()]);
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_different_size_keeps_the_break() {
-    let spans = vec![
-        span("Heading-", 72.0, 700.0, 60.0, 24.0),
-        span("body text follows", 72.0, 680.0, 90.0, 10.0),
-    ];
-    assert_eq!(merged(spans).len(), 2);
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_a_prefix_in_another_script_keeps_its_hyphen() {
-    let spans = vec![
-        span("\u{3b1}-", 72.0, 700.0, 12.0, 10.0),
-        span("synuclein", 72.0, 688.0, 40.0, 10.0),
-    ];
-    assert_eq!(merged(spans).len(), 2);
-}
-
-#[cfg(feature = "office")]
-#[test]
-fn test_one_or_no_span_is_returned_unchanged() {
-    assert_eq!(merged(vec![]).len(), 0);
-    assert_eq!(merged(vec![span("only-", 0.0, 0.0, 10.0, 10.0)]), vec!["only-".to_string()]);
 }

@@ -749,7 +749,6 @@ pub(crate) mod isolation {
     /// U+2068 FIRST STRONG ISOLATE — wraps an ambiguous run whose
     /// direction is inferred from its first strong character (UAX #9
     /// §2.4.2). Used when neither side is confidently RTL or LTR.
-    #[allow(dead_code)]
     pub(crate) const FSI: char = '\u{2068}';
     /// U+2069 POP DIRECTIONAL ISOLATE — closes the innermost open
     /// isolate (LRI / RLI / FSI).

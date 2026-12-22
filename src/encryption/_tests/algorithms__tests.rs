@@ -127,7 +127,6 @@ fn test_constant_time_compare_different_length() {
     assert!(!constant_time_compare(a, b));
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_compute_encryption_key() {
     let password = b"user";
@@ -151,7 +150,6 @@ fn test_compute_encryption_key() {
     assert_eq!(key.len(), key_length);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_owner_password_hash_r2() {
     let owner = b"owner";
@@ -168,7 +166,6 @@ fn test_owner_password_hash_r2() {
     // For R=2, decrypt with same RC4 key should give padded user password
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_owner_password_hash_r3() {
     let owner = b"owner";
@@ -182,7 +179,6 @@ fn test_owner_password_hash_r3() {
     assert_eq!(owner_hash.len(), 32);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_owner_password_hash_empty_owner() {
     // When owner password is empty, user password should be used
@@ -197,7 +193,6 @@ fn test_owner_password_hash_empty_owner() {
     assert_eq!(hash1, hash2);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_user_password_hash_r2() {
     let key = [0u8; 5]; // 40-bit key
@@ -210,7 +205,6 @@ fn test_user_password_hash_r2() {
     assert_eq!(user_hash.len(), 32);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_user_password_hash_r3() {
     let key = [0u8; 16]; // 128-bit key
@@ -223,7 +217,6 @@ fn test_user_password_hash_r3() {
     assert_eq!(user_hash.len(), 32);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_encryption_roundtrip_r2() {
     // Test that we can create owner/user hashes and authenticate
@@ -270,7 +263,6 @@ fn test_encryption_roundtrip_r2() {
     assert_eq!(auth_result.unwrap(), encryption_key);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_encryption_roundtrip_r3() {
     // Test with R=3 (128-bit encryption)
@@ -311,7 +303,6 @@ fn test_encryption_roundtrip_r3() {
     assert_eq!(auth_result.unwrap(), encryption_key);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_authenticate_user_password_short_user_key() {
     // /U value shorter than 16 bytes should return None, not panic
@@ -431,7 +422,6 @@ fn test_authenticate_user_r5_short_u_value() {
     assert!(result.is_none());
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_authenticate_owner_password_r2_roundtrip() {
     let owner_pass = b"owner123";
@@ -473,7 +463,6 @@ fn test_authenticate_owner_password_r2_roundtrip() {
     assert_eq!(result.unwrap(), encryption_key);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_authenticate_owner_password_r3_roundtrip() {
     let owner_pass = b"owner456";
@@ -513,7 +502,6 @@ fn test_authenticate_owner_password_r3_roundtrip() {
     assert_eq!(result.unwrap(), encryption_key);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_authenticate_owner_password_wrong_password() {
     let owner_pass = b"owner123";

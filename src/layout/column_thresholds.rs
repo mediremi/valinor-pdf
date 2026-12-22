@@ -70,17 +70,6 @@ pub(crate) const CENTRAL_CORRIDOR_MIN_PT: f32 = 18.0;
 /// gap would pair a hanging indent with its own paragraph.
 pub(crate) const LINE_START_MODE_GAP_MIN_PT: f32 = 30.0;
 
-/// `converters::pdf_to_ir::detect_columns` — half an inch, the gap between
-/// column 1's measured right edge and column 2's dominant left bin.
-///
-/// The strictest of the five, and the one on the surface with the most to lose:
-/// this decision reaches the IR and from there DOCX, PPTX and XLSX, where a
-/// wrong column split is a wrong document rather than a wrongly ordered
-/// paragraph. It also runs last, over lines rather than spans, with column 2
-/// already required on 25 % of them.
-#[cfg(feature = "office")]
-pub(crate) const IR_COLUMN_SPLIT_MIN_PT: f32 = 36.0;
-
 /// The gap between two words on one baseline beyond which they are two
 /// *lines* rather than one.
 ///

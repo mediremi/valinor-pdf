@@ -211,29 +211,6 @@ fn resolve_iccbased(
         }
     }
 
-    // §8.6.5.5: the embedded profile is the space. The document's output
-    // intent only stands in when no CMM can use it, which the device-family
-    // path below does for CMYK. The CMYK result carries its channels too,
-    // so a per-plate reader still sees them.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    {
-        let reloaded;
-        let resolved_stream = match &loaded {
-            Some(stream) => stream,
-            None => {
-                let Some(stream) = arr.get(1).and_then(|o| ctx.doc.resolve_object(o).ok()) else {
-                    report_unresolved(ctx, "ICCBased", "profile stream");
-                    return first_as_gray(components);
-                };
-                reloaded = stream;
-                &reloaded
-            },
-        };
-        if let Some(color) = through_embedded_profile(arr, resolved_stream, n, components, ctx) {
-            return color;
-        }
-    }
-
     // No usable embedded profile. §8.6.5.5: the colour is then in the
     // /Alternate space, its components clamped to /Range — an /Alternate
     // Lab reads L* a* b*, not RGB by /N. Without an /Alternate the default
@@ -265,84 +242,6 @@ fn resolve_iccbased(
         3 => three_as_rgb(&clamped),
         4 => four_as_cmyk_native(&clamped),
         _ => first_as_gray(&clamped),
-    }
-}
-
-/// An ICCBased colour through its embedded profile and the context's CMM,
-/// for a gray, RGB or CMYK profile with as many components as it takes;
-/// `None` when the profile cannot be parsed or no CMM can use it. The
-/// compiled transform is shared through the context's cache, and the
-/// parsed profile too: an indirect stream's by its reference, a direct one by
-/// its content.
-#[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-fn through_embedded_profile(
-    arr: &[Object],
-    stream: &Object,
-    n: i64,
-    components: &[f32],
-    ctx: &ResolutionContext,
-) -> Option<SpaceColor> {
-    let n = u8::try_from(n).ok().filter(|n| matches!(n, 1 | 3 | 4))?;
-    if components.len() < usize::from(n) {
-        return None;
-    }
-    let parse = || {
-        #[cfg(test)]
-        tests::PROFILE_PARSES.with(|n| n.set(n.get() + 1));
-        let bytes = stream.decode_stream_data().ok()?;
-        crate::color::IccProfile::parse(bytes, n).map(std::sync::Arc::new)
-    };
-    let profile = match (ctx.icc_transform_cache, arr.get(1).and_then(Object::as_reference)) {
-        (Some(cache), Some(key)) => cache.profile(key, n, parse)?,
-        (Some(cache), None) => cache.direct_profile(stream, n, parse)?,
-        (None, _) => parse()?,
-    };
-    let transform: std::sync::Arc<crate::color::Transform> = match ctx.icc_transform_cache {
-        Some(cache) => cache.get_or_build(&profile, ctx.rendering_intent),
-        None => std::sync::Arc::new(crate::color::Transform::new_srgb_target(
-            std::sync::Arc::clone(&profile),
-            ctx.rendering_intent,
-        )),
-    };
-    if !transform.has_cmm() {
-        return None;
-    }
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let unit = |v: u8| f32::from(v) / 255.0;
-    match n {
-        4 => {
-            let [c, m, y, k] = [0, 1, 2, 3].map(|i| components[i].clamp(0.0, 1.0));
-            let rgb = transform.convert_cmyk_pixel(q(c), q(m), q(y), q(k));
-            Some(SpaceColor::IccCmyk {
-                r: unit(rgb[0]),
-                g: unit(rgb[1]),
-                b: unit(rgb[2]),
-                c,
-                m,
-                y,
-                k,
-            })
-        },
-        3 => {
-            let rgb = transform.convert_rgb_buffer(&[
-                q(components[0]),
-                q(components[1]),
-                q(components[2]),
-            ]);
-            (rgb.len() >= 3).then(|| SpaceColor::Rgb {
-                r: unit(rgb[0]),
-                g: unit(rgb[1]),
-                b: unit(rgb[2]),
-            })
-        },
-        _ => {
-            let rgb = transform.convert_gray_buffer(&[q(components[0])]);
-            (rgb.len() >= 3).then(|| SpaceColor::Rgb {
-                r: unit(rgb[0]),
-                g: unit(rgb[1]),
-                b: unit(rgb[2]),
-            })
-        },
     }
 }
 
@@ -814,21 +713,6 @@ pub(crate) fn cmyk_to_rgb_via_intent(
     if let (Some(unread), true) = (ctx.colour_values_unread, ctx.has_output_intent()) {
         unread.set(true);
         return (0.0, 0.0, 0.0);
-    }
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    if let Some(profile) = ctx.output_intent() {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let rgb = match ctx.icc_transform_cache {
-            Some(cache) => cache
-                .get_or_build(profile, ctx.rendering_intent)
-                .convert_cmyk_pixel(q(c), q(m), q(y), q(k)),
-            None => crate::color::Transform::new_srgb_target(
-                std::sync::Arc::clone(profile),
-                ctx.rendering_intent,
-            )
-            .convert_cmyk_pixel(q(c), q(m), q(y), q(k)),
-        };
-        return (f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0);
     }
     let _ = ctx;
     crate::color::cmyk_to_rgb(c, m, y, k)

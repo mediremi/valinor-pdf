@@ -1,46 +1,3 @@
-/// A path the OCR engine cannot use is reported as the caller's error, by
-/// kind, before any model is read: none given is an invalid argument, one
-/// that names no readable file (missing, or a directory) an I/O error.
-#[test]
-#[cfg(feature = "ocr")]
-fn test_ocr_engine_paths_it_cannot_use_are_caller_errors_by_kind() {
-    let code_for = |det: &str, rec: &str, dict: &str| {
-        let (det, rec, dict) = (
-            std::ffi::CString::new(det).unwrap(),
-            std::ffi::CString::new(rec).unwrap(),
-            std::ffi::CString::new(dict).unwrap(),
-        );
-        let mut err = -1;
-        let engine = pdf_ocr_engine_create(det.as_ptr(), rec.as_ptr(), dict.as_ptr(), &mut err);
-        assert!(engine.is_null());
-        err
-    };
-    let scratch = std::env::temp_dir().join(format!("pdf_oxide_ocr_paths_{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let file = scratch.join("probe.onnx");
-    std::fs::write(&file, b"x").unwrap();
-    let file = file.to_str().unwrap().to_string();
-    let dir = std::env::temp_dir().to_str().unwrap().to_string();
-    assert_eq!(code_for("", &file, &file), ERR_INVALID_ARG, "no detection model path");
-    assert_eq!(code_for(&file, &file, ""), ERR_INVALID_ARG, "no dictionary path");
-    assert_eq!(code_for("/no/such/dir/det.onnx", &file, &file), ERR_IO, "a missing model");
-    assert_eq!(code_for(&file, &file, &dir), ERR_IO, "a directory as the dictionary");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let locked = scratch.join("locked.onnx");
-        std::fs::write(&locked, b"x").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        // A user who may read any file (root) can open it all the same.
-        if std::fs::File::open(&locked).is_err() {
-            let locked = locked.to_str().unwrap().to_string();
-            assert_eq!(code_for(&locked, &file, &file), ERR_IO, "a model that cannot be read");
-        }
-    }
-    // Readable files that hold no model reach the engine, whose failure is its own.
-    assert_eq!(code_for(&file, &file, &file), ERR_INTERNAL, "a file that is not a model");
-    let _ = std::fs::remove_dir_all(&scratch);
-}
 
 /// The `_with_tables` conversions take each table mode and refuse any
 /// other value with an invalid-argument error and no string.
@@ -483,36 +440,6 @@ fn test_borrowed_extracted_image_bytes_are_the_copied_bytes() {
     assert!(pdf_oxide_image_get_data_borrowed(ptr::null(), 0, &mut bad, &mut err).is_null());
     assert_eq!((err, bad), (ERR_INVALID_ARG, 0));
     pdf_oxide_image_list_free(list);
-    pdf_document_free(doc);
-}
-
-/// The borrowed image bytes are the bytes the copying getter returns,
-/// read from the image itself on every call.
-#[test]
-#[cfg(all(feature = "rendering", not(target_arch = "wasm32")))]
-fn test_borrowed_image_bytes_are_the_copied_bytes() {
-    let pdf = helvetica_text_pdf(TWO_LINES);
-    let mut err = ERR_SUCCESS;
-    let doc = pdf_document_open_from_bytes(pdf.as_ptr(), pdf.len(), &mut err);
-    let img = pdf_render_page(doc, 0, 0, &mut err);
-    assert_eq!(err, ERR_SUCCESS);
-    let mut copied_len = 0i32;
-    let copied = pdf_get_rendered_image_data(img, &mut copied_len, &mut err);
-    assert!(!copied.is_null() && copied_len > 0);
-    // SAFETY: the getter returned `copied_len` bytes at `copied`.
-    let copied_bytes = unsafe { std::slice::from_raw_parts(copied, copied_len as usize) }.to_vec();
-    free_bytes(copied);
-    let mut len = 0usize;
-    let borrowed = pdf_get_rendered_image_data_borrowed(img, &mut len, &mut err);
-    assert_eq!(err, ERR_SUCCESS);
-    // SAFETY: the image is live and holds `len` bytes at `borrowed`.
-    assert_eq!(unsafe { std::slice::from_raw_parts(borrowed, len) }, &copied_bytes[..]);
-    let mut again = 0usize;
-    assert_eq!(pdf_get_rendered_image_data_borrowed(img, &mut again, &mut err), borrowed);
-    let mut bad = 9usize;
-    assert!(pdf_get_rendered_image_data_borrowed(ptr::null(), &mut bad, &mut err).is_null());
-    assert_eq!((err, bad), (ERR_INVALID_ARG, 0));
-    pdf_rendered_image_free(img);
     pdf_document_free(doc);
 }
 

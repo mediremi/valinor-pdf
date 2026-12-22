@@ -34,16 +34,11 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
-#[cfg(feature = "icc-qcms")]
-pub(crate) mod cmyk_grid;
 pub mod devicen;
-#[cfg(feature = "icc-qcms")]
-pub(crate) mod press;
 pub(crate) mod space;
 
 use std::sync::Arc;
 
-#[allow(unused_imports)]
 use backend::{ActiveIccBackend, IccBackend, TransformFlags};
 
 /// PDF rendering intents, per ISO 32000-1:2008 §8.6.5.8 Table 70.
@@ -397,9 +392,7 @@ impl std::fmt::Debug for Transform {
 pub struct CmykRetargetTransform {
     /// Source and destination profiles, kept for the cache key /
     /// diagnostics surface.
-    #[allow(dead_code)]
     src_profile: Arc<IccProfile>,
-    #[allow(dead_code)]
     dst_profile: Arc<IccProfile>,
     intent: RenderingIntent,
     inner: <ActiveIccBackend as IccBackend>::CmykRetarget,
@@ -497,7 +490,6 @@ pub const fn active_backend_supports_cmyk_retarget() -> bool {
 /// the press recovers K via the same press's GCR/UCR after composition.
 pub struct SrgbToCmykTransform {
     /// Destination profile kept for diagnostics + cache key.
-    #[allow(dead_code)]
     dst_profile: Arc<IccProfile>,
     intent: RenderingIntent,
     inner: <ActiveIccBackend as IccBackend>::SrgbToCmykTransform,
@@ -558,33 +550,6 @@ impl std::fmt::Debug for SrgbToCmykTransform {
 /// branched at the call site without a runtime check.
 pub const fn active_backend_supports_srgb_to_cmyk() -> bool {
     cfg!(any(feature = "icc-lcms2", feature = "icc-qcms"))
-}
-
-/// The library's own CMYK→CMYK transform (`press`), whichever backend is
-/// active: for tests that compare it with Little CMS in a build that links
-/// both. `None` where [`CmykRetargetTransform::new_with_flags`] would give
-/// none.
-#[cfg(all(feature = "icc-qcms", any(test, feature = "test-support")))]
-pub fn own_cmyk_retarget(
-    src: &IccProfile,
-    dst: &IccProfile,
-    intent: RenderingIntent,
-    flags: TransformFlags,
-) -> Option<impl Fn([f32; 4]) -> [f32; 4]> {
-    let t = press::CmykToCmyk::new(src, dst, intent, flags.black_point_compensation).ok()?;
-    Some(move |c| t.convert(c))
-}
-
-/// The library's own sRGB→CMYK transform (`press`), whichever backend is
-/// active; see [`own_cmyk_retarget`].
-#[cfg(all(feature = "icc-qcms", any(test, feature = "test-support")))]
-pub fn own_srgb_to_cmyk(
-    dst: &IccProfile,
-    intent: RenderingIntent,
-    flags: TransformFlags,
-) -> Option<impl Fn([f32; 3]) -> [f32; 4]> {
-    let t = press::SrgbToCmyk::new(dst, intent, flags.black_point_compensation).ok()?;
-    Some(move |c| t.convert(c))
 }
 
 /// sRGB of each corner of the DeviceCMYK unit cube, indexed `c<<3 | m<<2 | y<<1 | k`.

@@ -378,7 +378,6 @@ pub struct LinearizationAnalyzer {
     /// All objects in the document.
     objects: Vec<ObjectInfo>,
     /// Number of pages.
-    #[allow(dead_code)]
     num_pages: usize,
     /// First page index.
     first_page: usize,
@@ -471,7 +470,6 @@ impl LinearizationAnalyzer {
 
 /// Builder for creating linearized PDFs.
 pub struct LinearizedPdfBuilder {
-    #[allow(dead_code)]
     config: LinearizationConfig,
     params: LinearizationParams,
     hint_tables: HintTables,

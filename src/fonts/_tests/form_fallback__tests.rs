@@ -6,15 +6,6 @@ fn latin_needs_no_fallback() {
     assert_eq!(classify('ñ'), None); // U+00F1, within Latin-1
 }
 
-#[cfg(feature = "cjk-form-fonts")]
-#[test]
-fn a_script_the_bundled_faces_lack_has_no_face() {
-    assert_eq!(classify('\u{0628}'), Some(Fallback::Cjk));
-    assert_eq!(face_for('\u{0628}'), None);
-    assert_eq!(face_for('\u{6771}'), Some(Fallback::Cjk));
-}
-
-#[cfg(not(feature = "cjk-form-fonts"))]
 #[test]
 fn without_a_face_the_flatten_path_can_embed_no_character_has_one() {
     assert_eq!(face_for('\u{6771}'), None);

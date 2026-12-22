@@ -44,21 +44,6 @@ pub fn face_for(c: char) -> Option<Fallback> {
     covers(kind, c).then_some(kind)
 }
 
-#[cfg(feature = "cjk-form-fonts")]
-fn covers(kind: Fallback, c: char) -> bool {
-    use std::sync::OnceLock;
-    static CJK: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
-    static EMOJI: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
-    let cell = match kind {
-        Fallback::Cjk => &CJK,
-        Fallback::Emoji => &EMOJI,
-    };
-    cell.get_or_init(|| ttf_parser::Face::parse(font_bytes(kind), 0).ok())
-        .as_ref()
-        .is_some_and(|face| face.glyph_index(c).is_some())
-}
-
-#[cfg(not(feature = "cjk-form-fonts"))]
 fn covers(_kind: Fallback, _c: char) -> bool {
     false
 }
@@ -102,30 +87,6 @@ pub fn split_runs(text: &str) -> Vec<Run> {
         }
     }
     runs
-}
-
-/// Raw TrueType bytes for a bundled fallback font.
-///
-/// Available to the form-flatten path (`cjk-form-fonts`) and to the page
-/// renderer's CJK substitution path (`cjk-render-fallback`); both bundle the
-/// same Droid Sans Fallback asset.
-#[cfg(any(feature = "cjk-form-fonts", feature = "cjk-render-fallback"))]
-pub fn font_bytes(kind: Fallback) -> &'static [u8] {
-    match kind {
-        Fallback::Cjk => include_bytes!("assets/DroidSansFallbackFull.ttf"),
-        Fallback::Emoji => include_bytes!("assets/NotoEmoji-Regular.ttf"),
-    }
-}
-
-/// Raw TrueType bytes for the bundled CJK fallback font, exposed for the
-/// page-render substitution path (ISO 32000-2 §9.7.5.2 — predefined CIDFont
-/// glyph supply). Gated on `cjk-render-fallback`; the form-flatten path uses
-/// the sibling `font_bytes(Fallback::Cjk)` accessor under `cjk-form-fonts` and
-/// the two paths are intentionally independent so enabling one does not
-/// activate the other.
-#[cfg(feature = "cjk-render-fallback")]
-pub fn render_cjk_fallback_bytes() -> &'static [u8] {
-    include_bytes!("assets/DroidSansFallbackFull.ttf")
 }
 
 #[cfg(test)]

@@ -32,67 +32,6 @@ fn test_every_model_source_is_pinned_to_a_revision_and_a_hash() {
     }
 }
 
-/// Serve `body` to every request on a local port; return the URL.
-#[cfg(feature = "ocr")]
-fn serve(body: Vec<u8>) -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/model.onnx", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = stream.read(&mut buf).unwrap();
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-            }
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&body);
-        }
-    });
-    url
-}
-
-#[cfg(feature = "ocr")]
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-#[cfg(feature = "ocr")]
-#[test]
-fn test_a_download_that_does_not_match_its_hash_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let dest = dir.path().join("rec.onnx");
-    let url = serve(vec![7u8; 4096]);
-    let err = AutoExtractor::http_fetch(&url, &dest, &sha256_hex(b"the real model")).unwrap_err();
-    assert!(err.to_string().contains("SHA-256"), "{err}");
-    assert!(!dest.exists(), "a mismatched download must not be cached");
-}
-
-#[cfg(feature = "ocr")]
-#[test]
-fn test_a_cached_file_that_does_not_match_is_fetched_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let dest = dir.path().join("rec.onnx");
-    std::fs::write(&dest, b"a poisoned cache entry").unwrap();
-    let model = vec![9u8; 4096];
-    let url = serve(model.clone());
-    AutoExtractor::http_fetch(&url, &dest, &sha256_hex(&model)).unwrap();
-    assert_eq!(std::fs::read(&dest).unwrap(), model);
-}
-
 /// The OCR model is chosen from the document's own text: kana make it
 /// Japanese and Hangul Korean, where both fell to Chinese and English;
 /// Tamil, Telugu and Kannada have models of their own and are counted.
@@ -125,27 +64,6 @@ fn test_options_json_with_an_unknown_key_is_refused() {
     assert!(!known.emit_placeholders);
     let all = serde_json::to_string(&AutoExtractOptions::default()).expect("serialize");
     assert_eq!(serde_json::from_str::<AutoExtractOptions>(&all).ok(), Some(Default::default()));
-}
-
-/// A requested language whose models are not on disk is said, with the
-/// files it lacks, before another language's models read the page: a
-/// silent switch to English returned nothing for a Chinese page and
-/// told nobody why.
-#[cfg(feature = "ocr")]
-#[test]
-fn test_a_language_without_its_models_raises_a_warning() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("det.onnx"), b"not a model").expect("det placeholder");
-    let _ = crate::extractors::warnings::drain_global_warnings();
-    let engine = AutoExtractor::load_ocr_engine_in(dir.path(), &["zh-Hant".to_string()]);
-    assert!(engine.is_none(), "no recognition model at all");
-    let warnings = crate::extractors::warnings::drain_global_warnings();
-    let missing: Vec<_> = warnings
-        .iter()
-        .filter(|w| w.category == crate::extractors::warnings::WarningCategory::OcrModelMissing)
-        .collect();
-    assert_eq!(missing.len(), 1, "{warnings:?}");
-    assert!(missing[0].message.contains("rec_chinese_cht.onnx"), "{}", missing[0].message);
 }
 
 /// A language is found by any of its common names, written with a hyphen

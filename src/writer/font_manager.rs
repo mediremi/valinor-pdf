@@ -518,7 +518,6 @@ pub struct EmbeddedFont {
     /// Subsetter tracking used glyphs
     subsetter: FontSubsetter,
     /// Unicode encoder for text
-    #[allow(dead_code)]
     encoder: UnicodeEncoder,
     /// Cached glyph lookup (Unicode -> GID)
     glyph_lookup: HashMap<u32, u16>,
@@ -541,7 +540,6 @@ pub struct EmbeddedFont {
     /// Italic angle in degrees
     pub italic_angle: f32,
     /// Units per em
-    #[allow(dead_code)]
     units_per_em: u16,
     /// Whether the font's licence allows subsetting (OS/2 fsType 0x0100
     /// clear). When it does not, the whole font is embedded.
@@ -828,54 +826,6 @@ impl EmbeddedFont {
         });
     }
 
-    /// Encode a [`crate::writer::font_shaping::ShapedRun`] as a sequence
-    /// of original-face glyph IDs AND register each glyph with the
-    /// subsetter under its source codepoint so the resulting PDF's
-    /// ToUnicode CMap round-trips the text via `extract_text`.
-    ///
-    /// The shaper preserves `cluster` (a byte index into the source
-    /// string) on every glyph. For simple scripts (CJK, Cyrillic, Greek,
-    /// Latin) cluster is 1:1 with a single codepoint and ToUnicode is
-    /// exact. For ligatures (one glyph covers multiple codepoints) we
-    /// record the *first* codepoint of the cluster — close enough to
-    /// recover the leading char on extract; exact multi-char ToUnicode
-    /// is a later refinement.
-    ///
-    /// Returned GIDs are original-face IDs; see [`Self::encode_string`]
-    /// for why serialization is deferred.
-    #[cfg(feature = "system-fonts")]
-    pub fn encode_shaped_run(
-        &mut self,
-        shaped: &crate::writer::font_shaping::ShapedRun,
-        source_text: &str,
-    ) -> Vec<u16> {
-        let mut glyph_ids = Vec::with_capacity(shaped.glyphs.len());
-        let mut uncovered = Vec::new();
-        for g in &shaped.glyphs {
-            // Some glyphs (e.g. notdef fallbacks) may map to an empty
-            // cluster or off the end of the string — fall back to
-            // `use_glyph` (no ToUnicode) rather than panic on bad bounds.
-            let codepoint = source_text
-                .get(g.cluster as usize..)
-                .and_then(|tail| tail.chars().next())
-                .map(|ch| ch as u32);
-            if let Some(cp) = codepoint {
-                self.subsetter.use_char(cp, g.glyph_id);
-            } else {
-                self.subsetter.use_glyph(g.glyph_id);
-            }
-            // The shaper gives GID 0 for a character the font lacks.
-            if g.glyph_id == 0 {
-                if let Some(ch) = codepoint.and_then(char::from_u32) {
-                    uncovered.push(ch);
-                }
-            }
-            glyph_ids.push(g.glyph_id);
-        }
-        self.report_uncovered(&uncovered);
-        glyph_ids
-    }
-
     /// Get the subset font name (generates tag if needed).
     pub fn subset_name(&mut self) -> &str {
         if self.subset_name.is_none() {
@@ -892,13 +842,6 @@ impl EmbeddedFont {
 
     /// Get the raw font data for embedding.
     pub fn font_data(&self) -> &[u8] {
-        &self.font_data
-    }
-
-    /// The raw font data, shared: for readers that keep it, such as the
-    /// shaper, without a copy.
-    #[cfg(feature = "system-fonts")]
-    pub(crate) fn font_data_shared(&self) -> &Arc<Vec<u8>> {
         &self.font_data
     }
 

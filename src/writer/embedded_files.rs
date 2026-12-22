@@ -186,7 +186,6 @@ impl EmbeddedFile {
 
         // CheckSum: MD5 per PDF spec (ISO 32000-1 §7.11.4). When legacy-crypto
         // is disabled we omit the optional field rather than fail.
-        #[cfg(legacy_crypto)]
         params.insert("CheckSum".to_string(), Object::String(md5_hash(&self.data)));
 
         dict.insert("Params".to_string(), Object::Dictionary(params));
@@ -312,7 +311,6 @@ impl EmbeddedFilesBuilder {
 /// key-derivation, so it is NOT routed through
 /// `encryption::md5_kdf_hasher` (gating it would make a strict policy
 /// refuse to embed a file even in an AES-256 document).
-#[cfg(legacy_crypto)]
 fn md5_hash(data: &[u8]) -> Vec<u8> {
     use md5::{Digest, Md5};
 

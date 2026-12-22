@@ -58,20 +58,6 @@ impl EncryptionHandler {
             dict.revision
         );
 
-        // Compile-time gate: without the legacy algorithms (`legacy-crypto` off
-        // or `fips` on), R≤4 is unsupported since MD5 key derivation is not
-        // compiled in.
-        #[cfg(not(legacy_crypto))]
-        if dict.revision <= 4 {
-            return Err(Error::InvalidPdf(format!(
-                "pdf_oxide compiled without the legacy algorithms (`legacy-crypto` off \
-                 or `fips` on): PDF Standard Security R={} (R≤4 requires MD5 key \
-                 derivation) is not supported. A build without `fips` and with \
-                 `legacy-crypto` (the default) reads it.",
-                dict.revision
-            )));
-        }
-
         // FIPS / sovereign-compliance gate. PDF Standard Security
         // R≤4 (ISO 32000-1 §7.6.3) hard-requires MD5 + RC4 (R=2/3)
         // or MD5 + AES-128 (R=4) — MD5 is forbidden under FIPS
@@ -192,78 +178,6 @@ impl EncryptionHandler {
                 self.dict.permissions,
                 self.dict.encrypt_metadata,
             ) == Some(false)
-    }
-
-    /// A handler for a public-key (`/Adobe.PubSec`) document opened with a
-    /// recipient's certificate and RSA private key (PKCS#8 DER), §7.6.4.3:
-    /// the envelope addressed to the certificate gives the seed and the
-    /// recipient's permissions, and the file key is derived from the seed
-    /// and every envelope. `None` when no envelope is addressed to the
-    /// certificate.
-    #[cfg(feature = "signatures")]
-    pub fn from_public_key(
-        encrypt_obj: &Object,
-        file_id: Vec<u8>,
-        certificate_der: &[u8],
-        private_key_der: &[u8],
-    ) -> Result<Option<Self>> {
-        let (mut dict, recipients, stream_filters) =
-            EncryptDict::from_public_key_object(encrypt_obj)?;
-        let mut opened = None;
-        for envelope in &recipients {
-            if let Some(plain) =
-                super::pubsec::open_envelope(envelope, certificate_der, private_key_der)?
-            {
-                opened = Some(plain);
-                break;
-            }
-        }
-        let Some(plain) = opened else {
-            return Ok(None);
-        };
-        if plain.len() < 24 {
-            return Err(Error::InvalidPdf(format!(
-                "the document's PubSec envelope holds {} bytes, not the 20-byte seed and \
-                 4 permission bytes (§7.6.4.3)",
-                plain.len()
-            )));
-        }
-        dict.permissions = i32::from_be_bytes([plain[20], plain[21], plain[22], plain[23]]);
-        let algorithm = dict.algorithm()?;
-        let key_len = if algorithm == Algorithm::Aes256 {
-            32
-        } else {
-            dict.key_length_bytes()
-        };
-        let key =
-            super::pubsec::file_key(&plain[..20], &recipients, dict.encrypt_metadata, key_len);
-        // §7.6.4.3, Table 27: a filter a stream names in its /Crypt decode
-        // parameters has one envelope of its own holding that stream's seed.
-        // Its key is the digest of that seed and that envelope — no 0xFF
-        // bytes, which are for document-level keys — used as is.
-        let mut filter_keys = HashMap::new();
-        for (name, envelope) in &stream_filters {
-            let len = match dict.crypt_filter_methods.get(name).map(String::as_str) {
-                Some("AESV3") => 32,
-                _ => key_len.min(16),
-            };
-            let opened = super::pubsec::open_envelope(envelope, certificate_der, private_key_der)?;
-            let filter_key = opened.map(|plain| {
-                super::pubsec::file_key(&plain[..20], std::slice::from_ref(envelope), true, len)
-            });
-            filter_keys.insert(name.clone(), filter_key);
-        }
-        let string_algorithm = dict.string_algorithm().unwrap_or(algorithm);
-        let embedded_file_algorithm = dict.embedded_file_algorithm().unwrap_or(algorithm);
-        Ok(Some(Self {
-            dict,
-            encryption_key: Some(key),
-            file_id,
-            algorithm,
-            string_algorithm,
-            embedded_file_algorithm,
-            filter_keys,
-        }))
     }
 
     /// Check if the handler has been authenticated.
@@ -521,7 +435,6 @@ impl EncryptionHandler {
     /// # Returns
     ///
     /// The object-specific key
-    #[cfg_attr(not(legacy_crypto), allow(unused_variables))]
     fn compute_object_key(
         &self,
         base_key: &[u8],
@@ -529,13 +442,7 @@ impl EncryptionHandler {
         gen_num: u32,
         algorithm: Algorithm,
     ) -> Result<Vec<u8>> {
-        // Unreachable when legacy-crypto is off: handler::new() rejects R≤4.
-        #[cfg(not(legacy_crypto))]
-        return Err(Error::InvalidPdf(
-            "compute_object_key requires the legacy algorithms (MD5)".to_string(),
-        ));
 
-        #[cfg(legacy_crypto)]
         {
             // Phase C: route the Algorithm-1 per-object-key MD5
             // through the governed provider (byte-identical under the

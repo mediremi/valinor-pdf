@@ -87,29 +87,6 @@ impl BatchProcessor {
     pub fn extract_text_from_files(&self, paths: &[&Path]) -> Vec<BatchResult> {
         let total = paths.len();
 
-        #[cfg(feature = "parallel")]
-        {
-            use rayon::prelude::*;
-            use std::sync::atomic::{AtomicUsize, Ordering};
-
-            let completed = AtomicUsize::new(0);
-
-            let results: Vec<BatchResult> = paths
-                .par_iter()
-                .map(|path| {
-                    let result = Self::process_single_file(path);
-                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Some(ref cb) = self.progress {
-                        cb(done, total);
-                    }
-                    result
-                })
-                .collect();
-
-            results
-        }
-
-        #[cfg(not(feature = "parallel"))]
         {
             let mut results = Vec::with_capacity(total);
             for (i, path) in paths.iter().enumerate() {

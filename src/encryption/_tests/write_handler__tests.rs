@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_object_key_derivation_rc4() {
     let key = vec![0x01, 0x02, 0x03, 0x04, 0x05]; // 40-bit key
@@ -18,7 +17,6 @@ fn test_object_key_derivation_rc4() {
     assert_eq!(obj_key1.len(), 10); // 5 + 5 = 10
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_object_key_derivation_aes128() {
     let key = vec![0u8; 16]; // 128-bit key
@@ -45,7 +43,6 @@ fn test_object_key_derivation_aes256() {
     assert_eq!(obj_key, key);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_rc4_encryption_roundtrip() {
     let key = vec![0x01, 0x02, 0x03, 0x04, 0x05];
@@ -61,7 +58,6 @@ fn test_rc4_encryption_roundtrip() {
     assert_eq!(&decrypted, plaintext);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_aes_encryption() {
     let key = vec![0u8; 16];

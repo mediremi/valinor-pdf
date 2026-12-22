@@ -497,7 +497,7 @@ impl Default for TintProgramCache {
 /// Lifetime `'a` ties the context to the operator walker's owned state.
 pub(crate) struct ResolutionContext<'a> {
     pub(crate) doc: &'a PdfDocument,
-    #[allow(dead_code)] // the page's named spaces, for stages that look one up
+     // the page's named spaces, for stages that look one up
     pub(crate) color_spaces: &'a HashMap<String, Object>,
     /// Document `/OutputIntents` CMYK profile, when present. Consumed by
     /// `ColorResolver` for `/DeviceCMYK` paint and for `/Separation` /
@@ -639,19 +639,6 @@ impl<'a> ResolutionContext<'a> {
             },
             None => false,
         }
-    }
-
-    /// The CMYK output intent profile: the one attached, or the one read on
-    /// demand. Only a build with a colour engine converts through it.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    pub(crate) fn output_intent(&self) -> Option<&'a Arc<IccProfile>> {
-        let doc = self.doc;
-        self.output_intent_cmyk.or_else(|| {
-            self.output_intent_on_demand.and_then(|cell| {
-                cell.get_or_init(|| doc.output_intent_cmyk_profile())
-                    .as_ref()
-            })
-        })
     }
 
     /// Set the active rendering intent (§10.7.3) the colour stage

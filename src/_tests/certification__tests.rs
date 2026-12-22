@@ -1,20 +1,6 @@
 use super::*;
 
 #[test]
-#[cfg(feature = "signatures")]
-fn test_a_lock_locks_its_fields_and_their_kids_not_their_parents() {
-    let include = LockedFields::Include(vec!["grp.child".into()]);
-    assert!(include.locks_field("grp.child"));
-    assert!(include.locks_field("grp.child.leaf"));
-    assert!(!include.locks_field("grp"), "a parent is not itself locked");
-    assert!(!include.locks_field("grp.childish"));
-    let exclude = LockedFields::Exclude(vec!["free".into()]);
-    assert!(!exclude.locks_field("free.kid"));
-    assert!(exclude.locks_field("other"));
-    assert!(LockedFields::All.locks_field("anything"));
-}
-
-#[test]
 fn test_locked_fields_cover_by_action() {
     assert!(LockedFields::All.covers("a"));
     let include = LockedFields::Include(vec!["a".into()]);

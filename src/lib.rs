@@ -14,7 +14,6 @@
 #![allow(clippy::match_like_matches_macro)]
 #![allow(clippy::collapsible_match)]
 // Allow unused for tests
-#![cfg_attr(test, allow(dead_code))]
 #![cfg_attr(test, allow(unused_variables))]
 
 //! # PDF Oxide
@@ -109,7 +108,6 @@
 //! at your option.
 
 #![warn(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 
 // `fips` and `legacy-crypto` can both be on (Cargo unifies features across a
 // dependency graph). FIPS 140-3 forbids MD5 and RC4, so `fips` wins: build.rs
@@ -277,33 +275,8 @@ pub mod editor;
 // Text search (v0.3.0)
 pub mod search;
 
-// Page rendering to images (optional, v0.3.0)
-#[cfg(feature = "rendering")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rendering")))]
-pub mod rendering;
-
-// Debug visualization for PDF analysis (optional, v0.3.0)
-#[cfg(feature = "rendering")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rendering")))]
-pub mod debug;
-
-/// The README's Rust examples, compiled as doctests so that the first code a
-/// new user copies keeps compiling against the API.
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-pub struct ReadmeDoctests;
-
 // Digital signatures (optional, v0.3.0)
 pub(crate) mod pdf_date;
-
-#[cfg(feature = "signatures")]
-#[cfg_attr(docsrs, doc(cfg(feature = "signatures")))]
-pub mod signatures;
-
-// Parallel page extraction (optional, v0.3.10)
-#[cfg(feature = "parallel")]
-#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
-pub mod parallel;
 
 // Batch processing API (v0.3.10)
 #[cfg(not(target_arch = "wasm32"))]
@@ -326,28 +299,9 @@ pub mod config;
 #[allow(deprecated)]
 pub mod hybrid;
 
-// OCR - PaddleOCR via a pluggable inference backend (optional).
-// Native ONNX Runtime when `ocr` is on; otherwise the pure-Rust
-// `tract` backend (`ocr-tract`, which `ml` implies and the
-// browser/Deno/edge `wasm-ocr` build uses — an earlier report). Exposing OCR
-// wherever the tract backend is available costs only the small OCR
-// module itself and keeps it host-testable without a native dylib.
-#[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "ocr", feature = "ocr-tract"))))]
-pub mod ocr;
-
 // C FFI for Go, Node.js, C# bindings (not available on wasm32)
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
-
-// Python bindings (optional)
-#[cfg(feature = "python")]
-mod python;
-
-// WASM bindings (optional)
-#[cfg(any(target_arch = "wasm32", test))]
-#[cfg(feature = "wasm")]
-pub mod wasm;
 
 // Re-exports
 pub use annotation_types::{
@@ -381,9 +335,6 @@ pub use fonts::global_cache::{
 
 // Global CMap cache management
 pub use fonts::cmap::{clear_cmap_cache, cmap_cache_size};
-
-#[cfg(feature = "parallel")]
-pub use parallel::{extract_all_markdown_parallel, extract_all_text_parallel, ParallelExtractor};
 
 // Internal utilities
 /// CPU time of the calling thread, for unit tests that bound the cost of

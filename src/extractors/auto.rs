@@ -104,12 +104,6 @@ pub struct OcrModelSpec {
     pub dict_sha256: String,
 }
 
-/// `monkt/paddleocr-onnx` revision the English and Chinese packs come from.
-/// Largest model file a prefetch reads: the Chinese recognition model is
-/// about 84 MB.
-#[cfg(feature = "ocr")]
-const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
-
 const MONKT_REVISION: &str = "7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65";
 /// `deepghs/paddleocr` revision the detector and other languages come from.
 const DEEPGHS_REVISION: &str = "e7bd63d9c674c96bd4fdab435af0efb383919c18";
@@ -1295,68 +1289,6 @@ use crate::document::PdfDocument;
 #[derive(Debug, Clone)]
 pub struct AutoExtractor {
     opts: AutoExtractOptions,
-    /// The recogniser to use in place of the one built from the model
-    /// cache; see [`AutoExtractor::with_ocr_engine`].
-    #[cfg(feature = "ocr")]
-    engine: Option<SharedImageOcr>,
-}
-
-/// What OCR contributes to a page's Markdown or HTML.
-#[cfg(feature = "ocr")]
-enum OcrSpans {
-    /// Lines to add to the page's own spans (a hybrid page).
-    Add(Vec<crate::model::TextSpan>),
-    /// Lines that replace the page's own spans (a scanned page).
-    Replace(Vec<crate::model::TextSpan>),
-}
-
-/// The recognised text of a hybrid page's images.
-#[cfg(feature = "ocr")]
-struct HybridOcr {
-    /// The images with text the native layer does not already carry.
-    figures: Vec<crate::ocr::Figure>,
-    /// Character-weighted confidence of everything recognised.
-    confidence: Option<f32>,
-    /// Whether the images gave any text the native layer does not already
-    /// carry (and that could be placed): `false` when they held none, or
-    /// only what the page's own text says, so that nothing read by OCR is
-    /// reported as the page's text.
-    recovered: bool,
-}
-
-/// The extent of the page's native text; the media box when there is none.
-#[cfg(feature = "ocr")]
-fn native_extent(doc: &PdfDocument, page: usize) -> Quad {
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for s in doc.extract_visible_spans(page).unwrap_or_default() {
-        let b = s.bbox;
-        if s.text.trim().is_empty() || ![b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite())
-        {
-            continue;
-        }
-        x0 = x0.min(b.x);
-        y0 = y0.min(b.y);
-        x1 = x1.max(b.x + b.width);
-        y1 = y1.max(b.y + b.height);
-    }
-    if x0 <= x1 && y0 <= y1 {
-        return Quad::from_xywh(x0, y0, x1 - x0, y1 - y0);
-    }
-    doc.get_page_media_box(page)
-        .map(|(a, b, c, d)| Quad::from_xywh(a.min(c), b.min(d), (c - a).abs(), (d - b).abs()))
-        .unwrap_or(Quad::from_xywh(0.0, 0.0, 0.0, 0.0))
-}
-
-/// A caller-supplied recogniser, shared between clones of the extractor.
-#[cfg(feature = "ocr")]
-#[derive(Clone)]
-struct SharedImageOcr(std::sync::Arc<dyn crate::ocr::ImageOcr>);
-
-#[cfg(feature = "ocr")]
-impl std::fmt::Debug for SharedImageOcr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ImageOcr")
-    }
 }
 
 impl Default for AutoExtractor {
@@ -1385,21 +1317,7 @@ impl AutoExtractor {
     pub fn with(opts: AutoExtractOptions) -> Self {
         Self {
             opts,
-            #[cfg(feature = "ocr")]
-            engine: None,
         }
-    }
-
-    /// Recognise scanned pages and image regions with `engine` instead of
-    /// the model-backed engine built from the model cache. The extractor
-    /// then never looks for models, so any recogniser (another model, a
-    /// service, a fixed script in a test) takes part in the same routing,
-    /// placement and merging as the built-in one.
-    #[cfg(feature = "ocr")]
-    #[must_use]
-    pub fn with_ocr_engine(mut self, engine: std::sync::Arc<dyn crate::ocr::ImageOcr>) -> Self {
-        self.engine = Some(SharedImageOcr(engine));
-        self
     }
 
     /// The active options.
@@ -1444,23 +1362,6 @@ impl AutoExtractor {
     pub fn prefetch_models(langs: &[OcrLanguage]) -> crate::Result<std::path::PathBuf> {
         let dir = Self::model_cache_dir();
         std::fs::create_dir_all(&dir).map_err(crate::error::Error::Io)?;
-        #[cfg(feature = "ocr")]
-        {
-            let mut want: Vec<OcrLanguage> = langs.to_vec();
-            if want.is_empty() {
-                want.push(OcrLanguage::English);
-            }
-            // Shared, script-agnostic detector (downloaded once).
-            Self::http_fetch(OcrLanguage::DET_URL, &dir.join("det.onnx"), OcrLanguage::DET_SHA256)?;
-            for l in want {
-                let s = l.spec();
-                Self::http_fetch(&s.rec_url, &dir.join(&s.rec_file), &s.rec_sha256)?;
-                // Cached as served, so it keeps matching its hash; the
-                // recognizer adds PaddleOCR's trailing space class itself.
-                Self::http_fetch(&s.dict_url, &dir.join(&s.dict_file), &s.dict_sha256)?;
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             let _ = langs; // OCR models are only usable with the `ocr` feature
         }
@@ -1508,54 +1409,6 @@ impl AutoExtractor {
             langs.push(OcrLanguage::English);
         }
         Self::prefetch_models(&langs)
-    }
-
-    /// HTTP GET → file, verified against `sha256` (lowercase hex) before
-    /// it is cached (atomic via a `.part` temp). A cached file that
-    /// matches is kept; one that does not is fetched again. The body is
-    /// read up to [`MAX_MODEL_BYTES`]. `#[cfg(feature = "ocr")]` (download
-    /// needs the `ureq` dep the `ocr` feature pulls in).
-    #[cfg(feature = "ocr")]
-    fn http_fetch(url: &str, dest: &std::path::Path, sha256: &str) -> crate::Result<()> {
-        let hex = |bytes: &[u8]| -> String {
-            use sha2::Digest;
-            sha2::Sha256::digest(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        };
-        if std::fs::read(dest).is_ok_and(|cached| hex(&cached) == sha256) {
-            return Ok(());
-        }
-        let ioerr = |m: String| crate::error::Error::Io(std::io::Error::other(m));
-        let https = url
-            .get(..6)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https:"));
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(180)))
-            .https_only(https)
-            .build()
-            .new_agent();
-        let mut resp = agent
-            .get(url)
-            .call()
-            .map_err(|e| ioerr(format!("prefetch GET {url}: {e}")))?;
-        let buf = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_MODEL_BYTES)
-            .read_to_vec()
-            .map_err(|e| ioerr(format!("prefetch read {url}: {e}")))?;
-        let got = hex(&buf);
-        if got != sha256 {
-            return Err(ioerr(format!(
-                "prefetch {url}: SHA-256 {got} does not match the pinned {sha256}"
-            )));
-        }
-        let tmp = dest.with_extension("part");
-        std::fs::write(&tmp, &buf).map_err(crate::error::Error::Io)?;
-        std::fs::rename(&tmp, dest).map_err(crate::error::Error::Io)?;
-        Ok(())
     }
 
     /// Air-gapped model manifest — real JSON
@@ -1669,41 +1522,6 @@ impl AutoExtractor {
         }
     }
 
-    /// Build an [`OcrEngine`](crate::ocr::OcrEngine) for the requested
-    /// `ocr_languages` from the documented model cache dir
-    /// ([`model_cache_dir`](Self::model_cache_dir):
-    /// `$PDF_OXIDE_MODEL_DIR` / the platform cache; layout per
-    /// `prefetch_models()` / `scripts/setup_ocr_models.sh`). PaddleOCR
-    /// uses one recognition model per pass, so the first requested
-    /// language whose models are present wins; English is the final
-    /// fallback. `None` when no usable models exist → callers degrade
-    /// to native text gracefully (never fail-loud — only security ops
-    /// fail-closed). Non-English languages require the matching
-    /// per-language models to be provisioned; scripts without a
-    /// PaddleOCR ONNX model (e.g. Hebrew) are a provisioning limit,
-    /// not a code defect — the loader is ready the moment a
-    /// `rec_<lang>.onnx`/`<lang>_dict.txt` pair is dropped in.
-    /// Simple OCR-language heuristic from the source PDF: when
-    /// `ocr_languages` is unset, sample the document's own native text
-    /// (this page, else page 0) and pick the dominant non-Latin script
-    /// — so a scanned Chinese/Arabic/Cyrillic/Devanagari PDF whose
-    /// other pages (or sparse layer) carry that script is OCR'd with
-    /// the right model instead of the English default. `None` → English
-    /// fallback (no clear non-Latin signal). Deliberately cheap and
-    /// conservative — a hint, not a language classifier.
-    #[cfg(feature = "ocr")]
-    #[must_use]
-    fn detect_ocr_language(doc: &PdfDocument, page: usize) -> Option<OcrLanguage> {
-        let mut s = doc.extract_text(page).unwrap_or_default();
-        if s.trim().is_empty() {
-            s = doc.extract_text(0).unwrap_or_default();
-        }
-        if s.trim().is_empty() {
-            return None;
-        }
-        Self::ocr_language_for_text(&s)
-    }
-
     /// The OCR model for text in the script `s` is mostly written in, or
     /// `None` when no non-Latin script is clearly present.
     ///
@@ -1750,94 +1568,6 @@ impl AutoExtractor {
         (n >= 4 && n * 2 >= latin).then_some(lang)
     }
 
-    /// Build an OCR engine for `page` using this extractor's configured
-    /// languages, or — when unset — a cheap script heuristic on the
-    /// document's own native text (so a Chinese/Arabic/Cyrillic scan is
-    /// not OCR'd with the English model; empty → the loader's English
-    /// fallback). The single source of truth for the engine the
-    /// Auto/ForceOcr router AND `extract_page`'s per-region split use
-    /// (DRY — no divergent language selection).
-    #[cfg(feature = "ocr")]
-    #[must_use]
-    fn build_ocr_engine(
-        &self,
-        doc: &PdfDocument,
-        page: usize,
-    ) -> Option<std::sync::Arc<dyn crate::ocr::ImageOcr>> {
-        if let Some(supplied) = &self.engine {
-            return Some(std::sync::Arc::clone(&supplied.0));
-        }
-        let req: Vec<String> = if !self.opts.ocr_languages.is_empty() {
-            self.opts.ocr_languages.clone()
-        } else {
-            Self::detect_ocr_language(doc, page)
-                .map(|l| vec![l.code().to_string()])
-                .unwrap_or_default()
-        };
-        Self::load_ocr_engine(&req).map(|e| std::sync::Arc::new(e) as _)
-    }
-
-    #[cfg(feature = "ocr")]
-    #[must_use]
-    fn load_ocr_engine(langs: &[String]) -> Option<crate::ocr::OcrEngine> {
-        Self::load_ocr_engine_in(&Self::model_cache_dir(), langs)
-    }
-
-    /// [`load_ocr_engine`](Self::load_ocr_engine) from the models in `dir`.
-    #[cfg(feature = "ocr")]
-    #[must_use]
-    fn load_ocr_engine_in(
-        dir: &std::path::Path,
-        langs: &[String],
-    ) -> Option<crate::ocr::OcrEngine> {
-        let det = dir.join("det.onnx");
-        if !det.is_file() {
-            return None;
-        }
-        let mut tries: Vec<String> = langs
-            .iter()
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-            .collect();
-        tries.push("english".to_string());
-        for lang in tries {
-            let Some((recf, dictf)) = Self::ocr_lang_files(&lang) else {
-                log::warn!("OCR language {lang:?} is not a language code; skipped");
-                continue;
-            };
-            let rec = dir.join(&recf);
-            let dict = dir.join(&dictf);
-            if !(rec.is_file() && dict.is_file()) && lang != "english" {
-                // Asked for, not provisioned: the next language's models,
-                // English last, read the page instead — said, not silent.
-                crate::extractors::warnings::push_global_warning(
-                    crate::extractors::warnings::Warning {
-                        category: crate::extractors::warnings::WarningCategory::OcrModelMissing,
-                        page: None,
-                        message: format!(
-                            "OCR language {lang:?}: {} or {} missing in {}; trying the next language",
-                            recf,
-                            dictf,
-                            dir.display()
-                        ),
-                        spec_section: None,
-                    },
-                );
-            }
-            if rec.is_file() && dict.is_file() {
-                if let Ok(e) = crate::ocr::OcrEngine::new(
-                    &det,
-                    &rec,
-                    &dict,
-                    crate::ocr::OcrConfig::document_scan(),
-                ) {
-                    return Some(e);
-                }
-            }
-        }
-        None
-    }
-
     /// The single source of truth for the Auto/ForceOcr routing
     /// decision **and** its resulting provenance: returns the text plus
     /// the *actual* `(ExtractSource, ReasonCode)`. A native fallback
@@ -1868,84 +1598,6 @@ impl AutoExtractor {
         // `OcrRequestedButUnavailable` even when OCR was attempted).
         #[allow(unused_mut)]
         let mut ocr_attempted = false;
-        #[cfg(feature = "ocr")]
-        {
-            // The page needs OCR. Build an engine from the documented
-            // model cache dir (`AutoExtractor::model_cache_dir()` —
-            // `$PDF_OXIDE_MODEL_DIR` or the platform cache, populated by
-            // `prefetch_models()` / `scripts/setup_ocr_models.sh`).
-            // Language selection: explicit `ocr_languages` wins;
-            // otherwise a cheap script heuristic on the document's own
-            // native text picks the model (so a Chinese/Arabic/Cyrillic
-            // scan is not OCR'd with the English model). Empty → the
-            // loader's English fallback.
-            //
-            // A page that carries BOTH a usable native text layer AND
-            // image region(s) (ImageText / Mixed) must be the UNION of
-            // the two disjoint sources: the native layer (higher
-            // fidelity, already reading-ordered) PLUS any text recovered
-            // from the image — never the native text *replaced* by a
-            // full-page OCR pass that re-renders and garbles the clean
-            // vector glyphs. Only a genuinely scanned page (no usable
-            // native layer) is fully OCR-driven. `ForceOcr` keeps its
-            // "ignore native" contract and never merges.
-            let native_layer = doc.extract_text(page).unwrap_or_default();
-            let native_is_good = !native_layer.trim().is_empty()
-                && doc.native_text_gate(page, &native_layer).is_none();
-            let hybrid = !force
-                && native_is_good
-                && matches!(cls.kind, PageKind::ImageText | PageKind::Mixed);
-            let options = crate::ocr::OcrExtractOptions::default();
-            match self.build_ocr_engine(doc, page) {
-                Some(engine) => {
-                    // The text of the page and its confidence; `None` when the
-                    // recogniser found no text at all.
-                    let outcome: crate::Result<Option<(String, Option<f32>)>> = if hybrid {
-                        // Native preserved verbatim; the text of each image is
-                        // placed at that image, as lines, less what the native
-                        // layer already carries.
-                        self.hybrid_text(doc, page, &*engine, &native_layer, &options)
-                    } else {
-                        crate::ocr::ocr_page_with_confidence(doc, page, &*engine, &options).map(
-                            |(text, confidence)| {
-                                (!text.trim().is_empty()).then_some((text, confidence))
-                            },
-                        )
-                    };
-                    match outcome {
-                        Ok(Some((text, confidence))) => {
-                            let reason = ocr_result_reason(confidence);
-                            return Ok((text, ExtractSource::Ocr, reason, confidence));
-                        },
-                        // OCR ran but yielded nothing / errored: warn
-                        // precisely (attempted - NOT "unavailable").
-                        Ok(None) => {
-                            ocr_attempted = true;
-                            log::warn!(
-                                "auto-extract: OCR gave no text beyond the native text for page \
-                                 {page} (kind={:?}); falling back to native text",
-                                cls.kind
-                            )
-                        },
-                        Err(e) => {
-                            ocr_attempted = true;
-                            log::warn!(
-                                "auto-extract: OCR failed for page {page}: {e}; \
-                                 falling back to native text"
-                            )
-                        },
-                    }
-                },
-                None => log::warn!(
-                    "auto-extract: page {page} (kind={:?}) needs OCR but \
-                     no models in {} - run scripts/setup_ocr_models.sh or \
-                     set PDF_OXIDE_MODEL_DIR; falling back to native text",
-                    cls.kind,
-                    Self::model_cache_dir().display()
-                ),
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             log::warn!(
                 "auto-extract: OCR unavailable (ocr feature not enabled) \
@@ -1978,150 +1630,14 @@ impl AutoExtractor {
         }
     }
 
-    /// The recognised text of a hybrid page's images, placed on the page:
-    /// one [`Figure`](crate::ocr::Figure) per image that has text the native
-    /// layer does not already carry, its lines in page space and anchored for
-    /// marked-content assembly. Shared by the text, Markdown, HTML and rich
-    /// paths so all four position recovered image text identically.
-    #[cfg(feature = "ocr")]
-    fn recognise_hybrid(
-        &self,
-        doc: &PdfDocument,
-        page: usize,
-        engine: &dyn crate::ocr::ImageOcr,
-        options: &crate::ocr::OcrExtractOptions,
-    ) -> crate::Result<HybridOcr> {
-        let recognition = crate::ocr::PageRecognition::run(doc, page, engine)?;
-        let native = doc.extract_visible_spans(page)?;
-        let figures = crate::ocr::new_figures(recognition.figures(options), &native);
-        Ok(HybridOcr {
-            confidence: recognition.confidence(),
-            recovered: !figures.is_empty(),
-            figures,
-        })
-    }
-
-    /// The text of a hybrid page: the native text, with each figure's lines
-    /// put where the figure is drawn. `None` when the images gave nothing
-    /// beyond the native text (no text, or only text the page already
-    /// carries): the result is then the native text and not OCR's.
-    #[cfg(feature = "ocr")]
-    fn hybrid_text(
-        &self,
-        doc: &PdfDocument,
-        page: usize,
-        engine: &dyn crate::ocr::ImageOcr,
-        native: &str,
-        options: &crate::ocr::OcrExtractOptions,
-    ) -> crate::Result<Option<(String, Option<f32>)>> {
-        let found = self.recognise_hybrid(doc, page, engine, options)?;
-        if !found.recovered {
-            return Ok(None);
-        }
-        Ok(Some((
-            Self::text_with_figures(doc, page, native, &found.figures),
-            found.confidence,
-        )))
-    }
-
-    /// `native` with the lines of `figures` placed in its reading order;
-    /// `native` itself when there are none. Matches `extract_text`'s options
-    /// (tables on) so the native portion is what the plain path produces.
-    #[cfg(feature = "ocr")]
-    fn text_with_figures(
-        doc: &PdfDocument,
-        page: usize,
-        native: &str,
-        figures: &[crate::ocr::Figure],
-    ) -> String {
-        let extra: Vec<crate::model::TextSpan> =
-            figures.iter().flat_map(|f| f.spans.clone()).collect();
-        // The same assembly, and the same fallback that never loses the
-        // recovered text, as `extract_text_with_ocr` uses.
-        crate::ocr::text_with_extra_spans(doc, page, native, extra)
-    }
-
-    /// The spans OCR contributes to `page`'s Markdown and HTML: the lines of
-    /// the images in addition to the native layer on a hybrid page, in
-    /// place of the native layer on a scanned page or under `ForceOcr`
-    /// (the contract `extract_text` keeps). `None` for any other page, when
-    /// OCR is unavailable, or when nothing is recognised.
-    #[cfg(feature = "ocr")]
-    fn ocr_spans(&self, doc: &PdfDocument, page: usize) -> Option<OcrSpans> {
-        if matches!(self.opts.mode, ExtractMode::TextOnly) {
-            return None;
-        }
-        let cls = doc.classify_page(page).ok()?;
-        let force = matches!(self.opts.mode, ExtractMode::ForceOcr)
-            || self.opts.force_ocr_pages.contains(&page);
-        if !(force || matches!(cls.kind, PageKind::Scanned | PageKind::ImageText | PageKind::Mixed))
-        {
-            return None;
-        }
-        let native = doc.extract_text(page).ok()?;
-        let hybrid = !force
-            && !native.trim().is_empty()
-            && doc.native_text_gate(page, &native).is_none()
-            && matches!(cls.kind, PageKind::ImageText | PageKind::Mixed);
-        let engine = self.build_ocr_engine(doc, page)?;
-        let options = crate::ocr::OcrExtractOptions::default();
-        if hybrid {
-            let found = self
-                .recognise_hybrid(doc, page, &*engine, &options)
-                .map_err(|e| log::warn!("auto-extract: OCR failed for page {page}: {e}"))
-                .ok()?;
-            let spans: Vec<crate::model::TextSpan> =
-                found.figures.into_iter().flat_map(|f| f.spans).collect();
-            (!spans.is_empty()).then_some(OcrSpans::Add(spans))
-        } else {
-            let spans = crate::ocr::PageRecognition::run(doc, page, &*engine)
-                .and_then(|recognition| recognition.spans(&options))
-                .map_err(|e| log::warn!("auto-extract: OCR failed for page {page}: {e}"))
-                .ok()?;
-            (!spans.is_empty()).then_some(OcrSpans::Replace(spans))
-        }
-    }
-
     /// Per-page Markdown (reuses the existing converter — DRY; no
     /// forked renderer). Mirrors the CLI `markdown` subcommand.
     pub fn extract_markdown(&self, doc: &PdfDocument, page: usize) -> crate::Result<String> {
-        // Auto mode: same contract as text. A hybrid page gives its native
-        // Markdown PLUS the text recovered from its images, positioned in
-        // reading order (never replacing the native layer); a scanned page
-        // gives the recognised text; any other page, and the no-`ocr` build,
-        // gives the native Markdown.
-        #[cfg(feature = "ocr")]
-        match self.ocr_spans(doc, page) {
-            Some(OcrSpans::Add(spans)) => {
-                return doc.to_markdown_with_extra_spans(
-                    page,
-                    &spans,
-                    &ConversionOptions::default(),
-                );
-            },
-            Some(OcrSpans::Replace(spans)) => {
-                return doc.to_markdown_replacing_spans(page, spans, &ConversionOptions::default());
-            },
-            None => {},
-        }
         doc.to_markdown(page, &ConversionOptions::default())
     }
 
     /// Per-page HTML (reuses the existing converter — DRY).
     pub fn extract_html(&self, doc: &PdfDocument, page: usize) -> crate::Result<String> {
-        // Auto mode: as `extract_markdown` - native HTML plus positioned
-        // image-region OCR on a hybrid page, the recognised text on a scanned
-        // one, native HTML otherwise.
-        #[cfg(feature = "ocr")]
-        match self.ocr_spans(doc, page) {
-            Some(OcrSpans::Add(spans)) => {
-                return doc.to_html_with_extra_spans(page, &spans, &ConversionOptions::default());
-            },
-            Some(OcrSpans::Replace(spans)) => {
-                return doc.to_html_replacing_spans(page, spans, &ConversionOptions::default());
-            },
-            None => {},
-        }
         doc.to_html(page, &ConversionOptions::default())
     }
 
@@ -2162,97 +1678,6 @@ impl AutoExtractor {
     /// surface.
     pub fn extract_page(&self, doc: &PdfDocument, page: usize) -> crate::Result<PageExtraction> {
         let cls = doc.classify_page(page)?;
-
-        // Hybrid page (`PageKind::ImageText`/`Mixed` = a native
-        // text layer AND an image that may carry its own text): emit
-        // TRUTHFUL per-source regions — a `NativeText` region for the
-        // text layer plus an `Ocr` region for text recovered from the
-        // image — and assemble `text` as their merge. The generic path
-        // below emits ONE region whose `source` is *inferred from
-        // `cls.kind`*, which mislabelled the native text as `Ocr` and
-        // (via the old HybridPage either/or in `extract_text_with_ocr`)
-        // silently dropped the in-image text — you could not "extract
-        // both". Fully `ocr`-gated; non-hybrid pages are unchanged.
-        #[cfg(feature = "ocr")]
-        {
-            if matches!(cls.kind, PageKind::ImageText | PageKind::Mixed)
-                && !matches!(self.opts.mode, ExtractMode::TextOnly)
-            {
-                let native = doc.extract_text(page).unwrap_or_default();
-                let options = crate::ocr::OcrExtractOptions::default();
-                let found = self
-                    .build_ocr_engine(doc, page)
-                    .and_then(|e| {
-                        self.recognise_hybrid(doc, page, &*e, &options)
-                            .map_err(|err| {
-                                log::warn!("auto-extract: OCR failed for page {page}: {err}")
-                            })
-                            .ok()
-                    })
-                    .filter(|f| f.recovered);
-                let mut regions = Vec::new();
-                if !native.trim().is_empty() {
-                    let nr = if doc.native_text_gate(page, &native).is_none() {
-                        ReasonCode::NativeTextHighConfidence
-                    } else {
-                        ReasonCode::Ok
-                    };
-                    regions.push(Region {
-                        bbox: native_extent(doc, page),
-                        kind: RegionKind::Text,
-                        text: native.clone(),
-                        table: None,
-                        confidence: cls.confidence,
-                        source: ExtractSource::NativeText,
-                        reason: nr,
-                    });
-                }
-                if let Some(found) = found.as_ref() {
-                    for figure in &found.figures {
-                        regions.push(Region {
-                            bbox: Quad::from_xywh(
-                                figure.bbox.x,
-                                figure.bbox.y,
-                                figure.bbox.width,
-                                figure.bbox.height,
-                            ),
-                            kind: RegionKind::Figure,
-                            text: crate::ocr::spans_text(&figure.spans),
-                            table: None,
-                            confidence: cls.confidence,
-                            source: ExtractSource::Ocr,
-                            reason: ReasonCode::Ok,
-                        });
-                    }
-                }
-                if !regions.is_empty() {
-                    // The same text `extract_text` gives: the figures' lines
-                    // placed where the figures are drawn.
-                    let text = match found.as_ref() {
-                        Some(f) => Self::text_with_figures(doc, page, &native, &f.figures),
-                        None => native.clone(),
-                    };
-                    let ocr_used = found.is_some();
-                    let status = if text.trim().is_empty() {
-                        ExtractionStatus::NoTextRecovered
-                    } else {
-                        ExtractionStatus::Complete
-                    };
-                    return Ok(PageExtraction {
-                        page,
-                        kind: cls.kind,
-                        text,
-                        regions,
-                        confidence: cls.confidence,
-                        reason: ReasonCode::Ok,
-                        ocr_used,
-                        status,
-                    });
-                }
-                // No content recovered → fall through to the generic
-                // (precise Fallback / NoTextRecovered) path.
-            }
-        }
 
         // Use `route()`'s ACTUAL provenance instead of re-deriving
         // source/reason from `cls.kind` + `cfg!(ocr)` + text-emptiness.

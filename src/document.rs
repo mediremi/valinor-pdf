@@ -448,18 +448,6 @@ impl PageTreeWalk {
     }
 }
 
-/// Page information for rendering.
-#[cfg(feature = "rendering")]
-#[derive(Debug, Clone)]
-pub struct PageInfo {
-    /// Media box defining the page boundaries
-    pub media_box: crate::geometry::Rect,
-    /// Crop box if specified (for visible area)
-    pub crop_box: Option<crate::geometry::Rect>,
-    /// Page rotation in degrees (0, 90, 180, 270)
-    pub rotation: i32,
-}
-
 /// The standard keys of the document information dictionary (Table 317);
 /// any other key holds a text string.
 pub(crate) const STANDARD_INFO_KEYS: [&str; 9] = [
@@ -1935,7 +1923,6 @@ pub struct PdfDocument {
     /// Parser configuration options; `strict` is read by page extraction.
     options: ParserOptions,
     /// Byte offset where PDF header was found (may not be 0 for malformed PDFs)
-    #[allow(dead_code)]
     header_offset: u64,
     /// Font cache keyed by indirect ObjectRef to avoid re-parsing fonts across pages.
     /// Arc-wrapped to eliminate deep cloning when populating per-page TextExtractor.
@@ -2615,33 +2602,6 @@ impl Default for ImageExtractFilter {
             refused_by_budget: std::cell::Cell::new(0),
         }
     }
-}
-
-/// How many images of each size in pixels to keep of a page's images of
-/// `sizes`: the largest first, each that fits within `max_images` and
-/// `max_total_pixels`, none over `max_image_pixels`.
-#[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-fn largest_within(
-    mut sizes: Vec<u64>,
-    max_images: usize,
-    max_image_pixels: u64,
-    max_total_pixels: u64,
-) -> std::collections::HashMap<u64, usize> {
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    let mut quota = std::collections::HashMap::new();
-    let (mut count, mut total) = (0usize, 0u64);
-    for pixels in sizes {
-        if count >= max_images {
-            break;
-        }
-        if pixels > max_image_pixels || total.saturating_add(pixels) > max_total_pixels {
-            continue;
-        }
-        *quota.entry(pixels).or_insert(0) += 1;
-        count += 1;
-        total = total.saturating_add(pixels);
-    }
-    quota
 }
 
 impl ImageExtractFilter {
@@ -3701,7 +3661,6 @@ struct FontGraphTooDeep;
 
 /// The error a DOCX, PPTX or XLSX conversion returns in a build without the
 /// `office` feature.
-#[cfg(not(feature = "office"))]
 fn office_unavailable() -> Error {
     Error::Unsupported("DOCX, PPTX and XLSX conversion needs the `office` feature".to_string())
 }
@@ -5157,34 +5116,6 @@ impl PdfDocument {
     /// or `Ok(true)` if the PDF is not encrypted (no authentication needed).
     pub fn authenticate(&self, password: &[u8]) -> Result<bool> {
         self.authenticate_with_password(password)
-    }
-
-    /// Open a document encrypted for certificate holders (`/Filter
-    /// /Adobe.PubSec`, ISO 32000-1 §7.6.4) with a recipient's DER X.509
-    /// certificate and its RSA private key in PKCS#8 DER. `Ok(false)` when
-    /// no recipient envelope is addressed to the certificate; `Ok(true)`
-    /// once the document is readable (or when it is not encrypted).
-    #[cfg(feature = "signatures")]
-    pub fn authenticate_with_certificate(
-        &self,
-        certificate_der: &[u8],
-        private_key_der: &[u8],
-    ) -> Result<bool> {
-        let Some((encrypt_obj, file_id)) = self.encrypt_dictionary_and_file_id()? else {
-            return Ok(true);
-        };
-        let Some(handler) = crate::encryption::EncryptionHandler::from_public_key(
-            &encrypt_obj,
-            file_id,
-            certificate_der,
-            private_key_der,
-        )?
-        else {
-            return Ok(false);
-        };
-        *self.encryption_handler.lock_or_recover() = Some(handler);
-        self.forget_content_read_while_locked();
-        Ok(true)
     }
 
     /// Give this document the access `reader` was opened with, when both
@@ -11587,7 +11518,6 @@ impl PdfDocument {
     /// Pre-populate `image_xobject_cache` for all XObject refs across all cached pages.
     /// Collects all unique XObject references, sorts them by xref offset for sequential
     /// I/O (avoids random seeking in large files), then peeks each one via `is_form_xobject()`.
-    #[allow(dead_code)]
     fn prefetch_xobject_subtypes(&self) {
         // Collect all unique XObject refs from all cached pages
         let mut xobj_refs: Vec<ObjectRef> = Vec::new();
@@ -14483,22 +14413,6 @@ impl PdfDocument {
             spans.extend(watermark_trailing);
             Self::keep_raised_markers_with_their_lines(&mut spans, &marker_pairs);
 
-            // A short page that looks scanned is noted at debug level. Telling
-            // that classifies the page (its images, paths and text), which
-            // nothing else here reads, so it is done only when the note is
-            // written.
-            #[cfg(feature = "ocr")]
-            if log::log_enabled!(log::Level::Debug)
-                && (spans.is_empty() || spans.iter().map(|s| s.text.len()).sum::<usize>() < 50)
-            {
-                if let Ok(true) = crate::ocr::needs_ocr(self, page_index) {
-                    log::debug!(
-                        "Page {} appears to be scanned, OCR available but not auto-enabled",
-                        page_index
-                    );
-                }
-            }
-
             // Drop content marked /Artifact (PDF Spec ISO 32000-1:2008
             // §14.8.2.2 — headers, footers, page numbers, decorations) —
             // unless the caller opted in via `options.include_artifacts`
@@ -15803,12 +15717,6 @@ impl PdfDocument {
         }
     }
 
-    /// The regions erased from this document's reads, by page.
-    #[cfg(feature = "python")]
-    pub(crate) fn erase_regions_snapshot(&self) -> HashMap<usize, Vec<crate::geometry::Rect>> {
-        self.erase_regions.lock_or_recover().clone()
-    }
-
     /// Mark a specific rectangular region on a page for erasure.
     ///
     /// Content in this region will be excluded from all subsequent text extractions.
@@ -16295,216 +16203,6 @@ impl PdfDocument {
             }
         }
         Ok(())
-    }
-
-    /// Extract text from a page with automatic OCR fallback for scanned pages.
-    ///
-    /// This method automatically detects scanned pages and applies OCR when needed,
-    /// falling back to native text extraction for regular PDFs.
-    ///
-    /// **Note**: Requires the `ocr` feature to be enabled and OCR models to be provided.
-    ///
-    /// # Arguments
-    ///
-    /// * `page_index` - Page number (0-indexed)
-    /// * `ocr_engine` - Optional OCR engine (required for scanned pages)
-    /// * `ocr_options` - OCR extraction options (DPI, thresholds, etc.)
-    ///
-    /// # Returns
-    ///
-    /// The extracted text, either from native PDF text or OCR.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use pdf_oxide::{PdfDocument, ocr::{OcrEngine, OcrConfig, OcrExtractOptions}};
-    ///
-    /// let mut doc = PdfDocument::open("mixed.pdf")?;
-    /// let engine = OcrEngine::new("det.onnx", "rec.onnx", "dict.txt", OcrConfig::default())?;
-    ///
-    /// // Automatically uses native text or OCR as needed
-    /// let text = doc.extract_text_with_ocr(0, Some(&engine), OcrExtractOptions::default())?;
-    /// ```
-    #[cfg(feature = "ocr")]
-    pub fn extract_text_with_ocr(
-        &self,
-        page_index: usize,
-        ocr_engine: Option<&crate::ocr::OcrEngine>,
-        ocr_options: crate::ocr::OcrExtractOptions,
-    ) -> Result<String> {
-        crate::ocr::extract_text_with_ocr(self, page_index, ocr_engine, ocr_options)
-    }
-
-    /// Run the supplied OCR engine against the images the page draws,
-    /// regardless of whether the page has a native text layer.
-    ///
-    /// The existing [`extract_text_with_ocr`] is text-layer-first
-    /// (OCR only when no native text), which can mask poor-quality
-    /// auto-OCR'd layers from scanner pipelines. This companion
-    /// always invokes the engine via [`crate::ocr::ocr_page`] —
-    /// useful when callers know the embedded layer is unreliable and
-    /// want the OCR pass for cross-checking.
-    ///
-    /// **Limitation**: the OCR targets are the images the page draws, every
-    /// one of them within the recognition limits (see
-    /// [`crate::ocr::ocr_page`]); the page itself is not rendered. For
-    /// born-digital PDFs with no embedded raster, the underlying
-    /// helper falls back to native [`Self::extract_text`] when
-    /// `ocr_options.fallback_to_native` is set, otherwise returns an
-    /// empty string. Full-page rasterization (render → image → OCR)
-    /// is **not** performed here; callers that need it should drive
-    /// it directly via [`crate::rendering::render_page`] (requires
-    /// the `rendering` feature) and feed the result through their
-    /// own engine.
-    ///
-    /// `ocr_engine` is any recogniser: an [`crate::ocr::OcrEngine`] (whose
-    /// models are loaded when it is built, so a missing model fails there,
-    /// not here) or one of the caller's own.
-    ///
-    /// Errors are the page's own: a page index past the end gives the error
-    /// [`Self::extract_text`] gives; an image that cannot be decoded gives its
-    /// decode error when no other image on the page was recognised; and a
-    /// recogniser that fails gives an image error `OCR failed: …` carrying
-    /// its message. None of them is reported as the OCR backend being
-    /// unavailable.
-    #[cfg(feature = "ocr")]
-    pub fn extract_text_ocr_only(
-        &self,
-        page_index: usize,
-        ocr_engine: &dyn crate::ocr::ImageOcr,
-        ocr_options: crate::ocr::OcrExtractOptions,
-    ) -> Result<String> {
-        crate::ocr::ocr_page(self, page_index, ocr_engine, &ocr_options)
-    }
-
-    /// Extract TextSpans with automatic OCR fallback for scanned pages.
-    ///
-    /// This method extracts text spans using native PDF text extraction, but falls back
-    /// to OCR when the page appears to be scanned (no/minimal native text).
-    ///
-    /// **Note**: Requires the `ocr` feature to be enabled and OCR models to be provided.
-    ///
-    /// # Arguments
-    ///
-    /// * `page_index` - Page number (0-indexed)
-    /// * `ocr_engine` - Optional OCR engine (required for scanned pages)
-    /// * `ocr_options` - OCR extraction options (DPI, thresholds, etc.)
-    ///
-    /// # Returns
-    ///
-    /// Vector of TextSpans, either from native PDF or OCR.
-    #[cfg(feature = "ocr")]
-    pub fn extract_spans_with_ocr(
-        &self,
-        page_index: usize,
-        ocr_engine: Option<&crate::ocr::OcrEngine>,
-        ocr_options: &crate::ocr::OcrExtractOptions,
-    ) -> Result<Vec<crate::layout::TextSpan>> {
-        self.extract_spans_with_recogniser(
-            page_index,
-            ocr_engine.map(|e| e as &dyn crate::ocr::ImageOcr),
-            ocr_options,
-        )
-    }
-
-    /// [`extract_spans_with_ocr`](Self::extract_spans_with_ocr) with any
-    /// image recogniser, not only the model-backed [`crate::ocr::OcrEngine`].
-    #[cfg(feature = "ocr")]
-    pub fn extract_spans_with_recogniser(
-        &self,
-        page_index: usize,
-        ocr_engine: Option<&dyn crate::ocr::ImageOcr>,
-        ocr_options: &crate::ocr::OcrExtractOptions,
-    ) -> Result<Vec<crate::layout::TextSpan>> {
-        match self.ocr_spans_for_scanned_page(page_index, ocr_engine, ocr_options)? {
-            Some(ocr_spans) => Ok(crate::model::text::into_drawn_frame(ocr_spans)),
-            None => self.extract_visible_spans(page_index),
-        }
-    }
-
-    /// The page's spans after OCR, or `None` where its own stand: no engine
-    /// was given, the page is a text page, or recognition found nothing.
-    ///
-    /// Whether to recognise is the page classifier's decision, the one
-    /// [`crate::ocr::extract_text_with_ocr`] and the auto extractor make, not
-    /// a count of native bytes: a scan whose hidden text layer is garbage is
-    /// recognised however long the garbage is. A scanned page's spans are
-    /// the recognised ones; a page with real text *and* images that may
-    /// carry text keeps its native spans and gains the text of its images.
-    ///
-    /// Failures follow one policy. A classifier that fails to decide leaves
-    /// the page's own spans standing (and says so in the log): the page was
-    /// never found to need OCR. A page found to be scanned whose recognition
-    /// fails is an error: the page's own spans are by that finding not its
-    /// text, and handing them back as if they were would be a plausible but
-    /// wrong answer. (A hybrid page keeps its native spans, which are real
-    /// text, when only the text of its images could not be read; that is
-    /// logged.) `fallback_to_native` of the options belongs to the text
-    /// functions ([`crate::ocr::extract_text_with_ocr`]) and is not read here.
-    #[cfg(feature = "ocr")]
-    fn ocr_spans_for_scanned_page(
-        &self,
-        page_index: usize,
-        ocr_engine: Option<&dyn crate::ocr::ImageOcr>,
-        ocr_options: &crate::ocr::OcrExtractOptions,
-    ) -> Result<Option<Vec<crate::layout::TextSpan>>> {
-        let Some(engine) = ocr_engine else {
-            return Ok(None);
-        };
-        self.ocr_spans_for_page_type(
-            page_index,
-            engine,
-            ocr_options,
-            crate::ocr::detect_page_type(self, page_index),
-        )
-    }
-
-    /// [`Self::ocr_spans_for_scanned_page`] once the page has been
-    /// classified, or the classifier has failed to.
-    #[cfg(feature = "ocr")]
-    fn ocr_spans_for_page_type(
-        &self,
-        page_index: usize,
-        engine: &dyn crate::ocr::ImageOcr,
-        ocr_options: &crate::ocr::OcrExtractOptions,
-        page_type: Result<crate::ocr::PageType>,
-    ) -> Result<Option<Vec<crate::layout::TextSpan>>> {
-        use crate::ocr::PageType;
-        let page_type = match page_type {
-            Ok(page_type) => page_type,
-            Err(e) => {
-                log::warn!(
-                    "OCR: page {page_index} could not be classified ({e}); its own spans stand"
-                );
-                return Ok(None);
-            },
-        };
-        match page_type {
-            PageType::NativeText => Ok(None),
-            PageType::ScannedPage => {
-                let ocr_spans = crate::ocr::ocr_page_spans(self, page_index, engine, ocr_options)?;
-                if ocr_spans.is_empty() {
-                    log::debug!("OCR returned no spans for page {}", page_index);
-                    Ok(None)
-                } else {
-                    Ok(Some(ocr_spans))
-                }
-            },
-            PageType::HybridPage => {
-                match crate::ocr::hybrid_extra_spans(self, page_index, engine, ocr_options) {
-                    Ok(extra) if !extra.is_empty() => {
-                        let mut all = self.visible_spans_in_rows(page_index)?;
-                        all.extend(extra);
-                        Ok(Some(all))
-                    },
-                    Ok(_) => Ok(None),
-                    Err(e) => {
-                        log::warn!("OCR failed for page {}: {}", page_index, e);
-                        Ok(None)
-                    },
-                }
-            },
-        }
     }
 
     /// Normalize Kangxi Radical characters to CJK Unified Ideographs.
@@ -22584,7 +22282,6 @@ impl PdfDocument {
     /// // This is called automatically by extract_text() for Tagged PDFs
     /// let text = doc.extract_text(0)?;
     /// ```
-    #[allow(dead_code)]
     fn extract_text_structure_order(
         &self,
         page_index: usize,
@@ -28043,7 +27740,7 @@ impl PdfDocument {
     /// corridor thresholds (12 / 18) and additional structural guards, and
     /// unifying them is high blast radius for no benefit. This is a separate,
     /// conservative 18 pt central-corridor probe.
-    #[allow(dead_code)] // wired by Items 2 (P3) and 4 (P4)
+     // wired by Items 2 (P3) and 4 (P4)
     fn measure_single_central_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
         use crate::layout::column_thresholds::CENTRAL_CORRIDOR_MIN_PT;
         let body: Vec<&crate::layout::TextSpan> = spans
@@ -28595,7 +28292,7 @@ impl PdfDocument {
     /// sidebars are text-DENSE. Shared by the topological side-by-side gate
     /// and the marginalia sparsity gate — same formula the
     /// `topological_block_order` `char_density` closure uses.
-    #[allow(dead_code)] // wired by Items 1 (P4) and 2 (P3)
+     // wired by Items 1 (P4) and 2 (P3)
     fn block_char_density(spans: &[&crate::layout::TextSpan], med_h: f32) -> f32 {
         if spans.is_empty() {
             return 0.0;
@@ -38539,68 +38236,6 @@ impl PdfDocument {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// How many embedded font program streams (`/FontFile`, `/FontFile2`,
-    /// `/FontFile3`) this document has decoded. Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn font_program_decode_count(&self) -> usize {
-        self.font_program_decodes
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// How many font streams this document has hashed to compare fonts by
-    /// their content (a memoised digest is not counted again). Test support
-    /// only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn font_stream_digest_count(&self) -> usize {
-        self.font_stream_digests
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// How many ICC colour transforms the text path's colours have built for
-    /// this document. Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn text_colour_icc_build_count(&self) -> usize {
-        self.text_colour_caches().icc_build_count()
-    }
-
-    /// How many times the text path's colours asked for an ICC colour
-    /// transform, built or found, for this document. Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn text_colour_icc_lookup_count(&self) -> usize {
-        self.text_colour_caches().icc_lookup_count()
-    }
-
-    /// How many times a page's content stream has been interpreted, in span
-    /// or in character mode. Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn content_interpretation_count(&self) -> usize {
-        self.content_interpretations()
-    }
-
-    /// How many pages' spans were stamped with their glyph origins by walking
-    /// the page a second time, in character mode. Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn stamp_char_walk_count(&self) -> usize {
-        self.stamp_char_walks
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// How many CMYK colours the profiles of the text path's ICC colour
-    /// transforms have been evaluated at for this document, building them
-    /// and converting through them; `None` when the CMM does not tell.
-    /// Test support only.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn text_colour_icc_cmyk_profile_evaluations(&self) -> Option<usize> {
-        self.text_colour_caches().icc_cmyk_profile_evaluations()
-    }
-
     ///
     /// Read for `page` (`None`: for the whole document): where the pass may
     /// not run for it (see [`Self::running_artifact_pass_allowed`]) and has
@@ -43847,74 +43482,6 @@ impl PdfDocument {
             .collect())
     }
 
-    /// Get information about a page, including its dimensions.
-    ///
-    /// This is useful for rendering and layout calculations.
-    #[cfg(feature = "rendering")]
-    pub fn get_page_info(&self, page_index: usize) -> Result<PageInfo> {
-        let page = self.page_object(page_index)?;
-        let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
-            offset: 0,
-            reason: "Page is not a dictionary".to_string(),
-        })?;
-
-        // Get MediaBox (required, may be inherited) and CropBox (optional),
-        // read as `get_page_media_box` reads them.
-        let (x0, y0, x1, y1) = self.page_media_box(page_dict, page_index);
-        let media_box = crate::geometry::Rect::from_points(x0, y0, x1, y1);
-        let crop_box = self
-            .page_box(page_dict, "CropBox")
-            .map(|(x0, y0, x1, y1)| crate::geometry::Rect::from_points(x0, y0, x1, y1));
-
-        // Get rotation (optional, default 0).
-        // PDF spec Section 7.3.10: Rotate may also be an indirect reference.
-        // Some producers emit it as a real number (e.g. /Rotate 90.0), which
-        // the lexer parses as Object::Real - accept both, mirroring
-        // get_page_rotation's Integer/Real handling (~line 4171 above).
-        let rotation = page_dict
-            .get("Rotate")
-            .map(|o| self.resolve_obj_ref(o))
-            .as_ref()
-            .and_then(|o| match o {
-                Object::Integer(i) => Some(*i as i32),
-                Object::Real(r) => Some(*r as i32),
-                _ => None,
-            })
-            .unwrap_or(0);
-
-        Ok(PageInfo {
-            media_box,
-            crop_box,
-            rotation,
-        })
-    }
-
-    /// Get the resources dictionary for a page.
-    ///
-    /// Resources contain fonts, images, patterns, and other objects
-    /// used when rendering the page.
-    #[cfg(feature = "rendering")]
-    pub fn get_page_resources(&self, page_index: usize) -> Result<Object> {
-        let page = self.page_object(page_index)?;
-        let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
-            offset: 0,
-            reason: "Page is not a dictionary".to_string(),
-        })?;
-
-        // Get Resources (required, may be inherited)
-        let resources = page_dict
-            .get("Resources")
-            .cloned()
-            .unwrap_or(Object::Dictionary(std::collections::HashMap::new()));
-
-        // If it's a reference, resolve it
-        if let Some(ref_val) = resources.as_reference() {
-            self.load_object(ref_val)
-        } else {
-            Ok(resources)
-        }
-    }
-
     /// The entry `key` of a dictionary, direct or by reference, copying only
     /// that entry once the dictionary is in the object cache. `None` when the
     /// object cannot be read or has no such entry.
@@ -44015,33 +43582,6 @@ impl PdfDocument {
             crate::work::add(crate::work::Work::DictEntriesCopiedByResolve, d.len());
         }
         resolved
-    }
-
-    /// Look up a font from the per-document `font_cache`, parsing and inserting
-    /// on a cache miss. Used by the page renderer so that `FontInfo::from_dict`
-    /// (which decodes widths, CID maps, ToUnicode CMaps, and extracts embedded
-    /// font bytes) is called at most once per PDF object reference, even when
-    /// multiple pages share the same font resources.
-    #[cfg(feature = "rendering")]
-    pub fn get_or_load_font_for_rendering(
-        &self,
-        font_obj: &Object,
-    ) -> Result<Arc<crate::fonts::FontInfo>> {
-        if let Some(font_ref) = font_obj.as_reference() {
-            let cached = self.font_cache.lock_or_recover().get(&font_ref).cloned();
-            if let Some(arc) = cached {
-                return Ok(arc);
-            }
-        }
-        let resolved = self.deref_object_for_inks(font_obj)?;
-        let info = crate::fonts::FontInfo::from_dict(&resolved, self)?;
-        let arc = Arc::new(info);
-        if let Some(font_ref) = font_obj.as_reference() {
-            self.font_cache
-                .lock_or_recover()
-                .insert(font_ref, Arc::clone(&arc));
-        }
-        Ok(arc)
     }
 
     /// The identity digest of the font object `font_ref` names, memoized per
@@ -48159,61 +47699,6 @@ impl PdfDocument {
             .collect()
     }
 
-    /// Convert a page to Markdown with automatic OCR fallback for scanned pages.
-    ///
-    /// This method automatically detects scanned pages and applies OCR when needed,
-    /// falling back to native text extraction for regular PDFs.
-    ///
-    /// **Note**: Requires the `ocr` feature to be enabled and OCR models to be provided.
-    ///
-    /// # Arguments
-    ///
-    /// * `page_index` - Zero-based page index
-    /// * `options` - Conversion options controlling the output
-    /// * `ocr_engine` - Optional OCR engine (required for scanned pages)
-    /// * `ocr_options` - OCR extraction options
-    ///
-    /// # Returns
-    ///
-    /// A string containing the Markdown representation of the page.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use pdf_oxide::{PdfDocument, ocr::{OcrEngine, OcrConfig, OcrExtractOptions}};
-    /// use pdf_oxide::converters::ConversionOptions;
-    ///
-    /// let mut doc = PdfDocument::open("scanned.pdf")?;
-    /// let engine = OcrEngine::new("det.onnx", "rec.onnx", "dict.txt", OcrConfig::default())?;
-    ///
-    /// let markdown = doc.to_markdown_with_ocr(
-    ///     0,
-    ///     &ConversionOptions::default(),
-    ///     Some(&engine),
-    ///     &OcrExtractOptions::default()
-    /// )?;
-    /// ```
-    #[cfg(feature = "ocr")]
-    pub fn to_markdown_with_ocr(
-        &self,
-        page_index: usize,
-        options: &crate::converters::ConversionOptions,
-        ocr_engine: Option<&crate::ocr::OcrEngine>,
-        ocr_options: &crate::ocr::OcrExtractOptions,
-    ) -> Result<String> {
-        let _sink = self.sink_scope();
-        // The same writer `to_markdown` uses, so a page's markdown does not
-        // depend on which of the two methods produced it. It used to go
-        // through the deprecated `converters::MarkdownConverter`, a second
-        // writer with no heading, table or structure-role handling.
-        let replacement = self.ocr_spans_for_scanned_page(
-            page_index,
-            ocr_engine.map(|e| e as &dyn crate::ocr::ImageOcr),
-            ocr_options,
-        )?;
-        self.to_markdown_from(page_index, options, replacement, &[])
-    }
-
     /// Convert a page to HTML format.
     ///
     /// Extracts text from the specified page and converts it to HTML.
@@ -49206,362 +48691,52 @@ impl PdfDocument {
         Ok(result)
     }
 
-    /// Convert the entire document to a DOCX file written to `path`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use pdf_oxide::PdfDocument;
-    ///
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let doc = PdfDocument::open("paper.pdf")?;
-    /// doc.to_docx("paper.docx")?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[cfg(feature = "office")]
-    pub fn to_docx(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
-        let bytes = self.to_docx_bytes()?;
-        std::fs::write(path, bytes)?;
-        Ok(())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_docx(&self, _path: impl AsRef<std::path::Path>) -> Result<()> {
         Err(office_unavailable())
     }
 
-    /// Convert the entire document to DOCX bytes in memory.
-    ///
-    /// Pipeline: PDF → DocumentIR (via `pdf_to_ir`) → DOCX.
-    /// Each PDF page becomes one IR `Section` carrying its source
-    /// MediaBox under `page_setup` and a `NextPage` break from the
-    /// second section onward. `ir_to_docx` writes one `<w:sectPr>` per
-    /// section (each non-final sectPr lives inside a synthetic empty
-    /// paragraph's `<w:pPr>`, the final one at body level), so a
-    /// PDF→DOCX→PDF round-trip preserves the source page count
-    /// dimensions instead of overflowing onto Letter-sized pages at
-    /// the OfficeConfig default. Source-PDF fonts are embedded under
-    /// `word/fonts/` for typeface preservation across the round-trip.
-    #[cfg(feature = "office")]
-    pub fn to_docx_bytes(&self) -> Result<Vec<u8>> {
-        // Layout-preserving emission gives near-pixel-identical text
-        // for small docs but produces one positioned frame per source
-        // span — Word handles ~5k frames cleanly, ~70k frames (660-page
-        // CFR) takes minutes to open or refuses entirely. Pick the
-        // path based on source page count: ≤ `DOCX_LAYOUT_MAX_PAGES`
-        // chooses fidelity, anything larger falls back to flow mode
-        // + column-aware reflow which Word opens instantly.
-        // Named for its own format: the three office exporters carried
-        // three different ceilings under one name `LAYOUT_MAX_PAGES`,
-        // which read as one decision disagreeing with itself when it is
-        // three. Word's limit is frames, PowerPoint's is slides,
-        // Excel's is shapes, and they are not required to agree.
-        const DOCX_LAYOUT_MAX_PAGES: usize = 30;
-        let n = self.page_count().unwrap_or(0);
-        if n <= DOCX_LAYOUT_MAX_PAGES {
-            self.to_docx_bytes_layout()
-        } else {
-            self.to_docx_bytes_flow()
-        }
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_docx_bytes(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Legacy flow-mode DOCX export: PDF text spans are grouped into
-    /// flowing paragraphs with column-aware layout. Trade-off vs. the
-    /// default `to_docx_bytes` layout-preserving path:
-    /// - Better for editing (real paragraph structure, not floating frames).
-    /// - Worse for visual fidelity (text reflows; positions drift).
-    ///
-    /// Use this when downstream callers will edit the DOCX in Word /
-    /// LibreOffice; use the default for pixel-faithful round trips.
-    #[cfg(feature = "office")]
-    pub fn to_docx_bytes_flow(&self) -> Result<Vec<u8>> {
-        let ir = self.pdf_to_office_ir(office_oxide::format::DocumentFormat::Docx)?;
-        let mut writer = office_oxide::create::ir_to_docx(&ir);
-        self.embed_pdf_fonts_into(|name, data| {
-            writer.embed_font(name, data);
-        });
-        let mut buf = std::io::Cursor::new(Vec::new());
-        writer
-            .write_to(&mut buf)
-            .map_err(|e| crate::error::Error::InvalidOperation(format!("DOCX export: {e}")))?;
-        Ok(buf.into_inner())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_docx_bytes_flow(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Forward every embedded font program from the source PDF (if
-    /// extractable) into the supplied per-font sink. Each
-    /// office-format writer exposes its own `embed_font(name, data)`
-    /// method but they take different `&mut self` types, so this
-    /// helper centralises the iteration without trying to abstract
-    /// over the writer types.
-    #[cfg(feature = "office")]
-    fn embed_pdf_fonts_into<F: FnMut(String, Vec<u8>)>(&self, mut sink: F) {
-        // CFF font subsets in source PDFs typically ship without a
-        // Unicode cmap (CID-only encoding) and without an `hmtx`
-        // table (widths live in the document's `/W` array, not the
-        // font program). `cmap_injector` patches both: it synthesises
-        // a format-4 Unicode cmap from `/ToUnicode` so the font
-        // registers via `EmbeddedFont::has_usable_unicode_cmap`,
-        // it stamps a real `hmtx` populated from the source PDF's
-        // `/W` widths so ttf-parser's `glyph_hor_advance` returns
-        // non-zero values when the round-trip writer rebuilds its
-        // own `/W` array. Without the hmtx patch, every glyph
-        // emitted in the round-trip PDF advances 0 and body text
-        // collapses into a single x-position column.
-        //
-        // The renderer's CFF path (text_rasterizer.rs) routes
-        // Type0+CIDFontType0 fonts through `render_cid_direct` so the
-        // content-stream's Identity-H CIDs map straight to CFF charset
-        // positions — i.e. CID==GID — which is the correct
-        // interpretation for `Identity-H` Type0/CIDFontType0 emission.
-        //
-        // For TrueType subsets (sfnt 0x00010000) the cmap is already
-        // present and `unicode_map` is empty; we still inject hmtx
-        // when widths are known so the writer's width table reflects
-        // the source PDF's authoritative `/W` rather than whatever
-        // hmtx happens to be in the embedded subset.
-        // Each step that cannot be done is reported: the office document
-        // then draws that font's text with a substitute, and the caller is
-        // told which font and why rather than finding out from the result.
-        let report = |message: String| {
-            self.push_structured_warning(crate::extractors::warnings::Warning {
-                category: crate::extractors::warnings::WarningCategory::Font,
-                page: None,
-                message,
-                spec_section: None,
-            });
-        };
-        match self.extract_embedded_fonts_with_unicode_maps_and_widths() {
-            Ok(fonts) => {
-                for (name, data, unicode_map, widths_by_gid) in fonts {
-                    let mut bytes = data;
-                    if !unicode_map.is_empty() {
-                        match crate::fonts::cmap_injector::inject_unicode_cmap(&bytes, &unicode_map)
-                        {
-                            Some(patched) => bytes = patched,
-                            None => report(format!(
-                                "font {name}: its program could not be given a Unicode cmap, so \
-                                 the office document may draw its text with a substitute font"
-                            )),
-                        }
-                    }
-                    if !widths_by_gid.is_empty() {
-                        match crate::fonts::cmap_injector::inject_hmtx(&bytes, &widths_by_gid) {
-                            Some(patched) => bytes = patched,
-                            None => report(format!(
-                                "font {name}: the PDF's glyph widths could not be written into \
-                                 its program, so the office document uses the program's own"
-                            )),
-                        }
-                    }
-                    sink(name, bytes);
-                }
-                return;
-            },
-            Err(e) => report(format!(
-                "fonts were embedded without Unicode cmaps or widths, because reading them \
-                 for that failed: {e}"
-            )),
-        }
-        match self.extract_embedded_fonts() {
-            Ok(fonts) => {
-                for (name, data) in fonts {
-                    sink(name, data);
-                }
-            },
-            Err(e) => report(format!(
-                "no fonts were embedded in the office document, because reading them failed: {e}"
-            )),
-        }
-    }
-
-    /// Build a `DocumentIR` from the entire PDF, tagged for the target
-    /// office format. Shared by `to_docx_bytes`, `to_pptx_bytes`,
-    /// `to_xlsx_bytes`. Thin wrapper around `pdf_to_ir::pdf_to_ir`
-    /// that applies default options.
-    #[cfg(feature = "office")]
-    fn pdf_to_office_ir(
-        &self,
-        format: office_oxide::format::DocumentFormat,
-    ) -> Result<office_oxide::ir::DocumentIR> {
-        let opts = crate::converters::pdf_to_ir::PdfToIrOptions::default();
-        crate::converters::pdf_to_ir::pdf_to_ir(self, format, &opts)
-    }
-
-    /// Convert the document to DOCX bytes with **layout-preserving** text
-    /// frames: every PDF text span is emitted as a `<w:framePr>`-anchored
-    /// paragraph at its exact source position.
-    ///
-    /// Trade-off vs. [`Self::to_docx_bytes`]:
-    /// - This output renders visually similar to the source PDF when opened
-    ///   in Word/LibreOffice — same fonts, sizes, colors, positions.
-    /// - Text remains real selectable/editable text (unlike rasterization).
-    /// - Doesn't reconstruct table grids, vector graphics, or images
-    ///   (text-only).
-    /// - The output isn't ideal for *editing* (every word is its own
-    ///   floating frame); use the markdown path when ergonomics matter
-    ///   more than visual fidelity.
-    #[cfg(feature = "office")]
-    pub fn to_docx_bytes_layout(&self) -> Result<Vec<u8>> {
-        crate::converters::docx_layout::to_docx_bytes_layout(self)
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_docx_bytes_layout(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Convert the entire document to a PPTX file on disk.
-    #[cfg(feature = "office")]
-    pub fn to_pptx(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
-        let bytes = self.to_pptx_bytes()?;
-        std::fs::write(path, bytes)?;
-        Ok(())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_pptx(&self, _path: impl AsRef<std::path::Path>) -> Result<()> {
         Err(office_unavailable())
     }
 
-    /// Convert the entire document to PPTX bytes in memory.
-    ///
-    /// Pipeline: PDF → DocumentIR → PPTX. Each PDF page becomes one
-    /// slide, sized to the source `MediaBox` (the presentation-level
-    /// `<p:sldSz>` is set from the first page) so a PDF→PPTX→PDF
-    /// round-trip preserves the original page dimensions instead of
-    /// overflowing dense pages onto multiple Letter-sized slides.
-    /// Source-PDF fonts are embedded under `ppt/fonts/` so the
-    /// round-trip reuses the original typeface.
-    #[cfg(feature = "office")]
-    pub fn to_pptx_bytes(&self) -> Result<Vec<u8>> {
-        // Page-count gated like `to_docx_bytes`. PowerPoint's "fix the
-        // content" dialog fires above ~250 slides; pixel-faithful
-        // layout mode emits one slide per PDF page so anything larger
-        // than `PPTX_LAYOUT_MAX_PAGES` falls back to the flow path that
-        // collapses pages via heading-bounded compaction.
-        const PPTX_LAYOUT_MAX_PAGES: usize = 30;
-        let n = self.page_count().unwrap_or(0);
-        if n <= PPTX_LAYOUT_MAX_PAGES {
-            crate::converters::pptx_layout::to_pptx_bytes_layout(self)
-        } else {
-            self.to_pptx_bytes_flow()
-        }
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_pptx_bytes(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Legacy flow-mode PPTX export: PDF text is grouped into flow
-    /// paragraphs and laid out by PowerPoint's auto-layout engine.
-    /// Trade-off vs. the default `to_pptx_bytes` layout-preserving path:
-    /// - Better for editing (real paragraph structure, fewer shapes).
-    /// - Worse for visual fidelity (text reflows; positions drift).
-    #[cfg(feature = "office")]
-    pub fn to_pptx_bytes_flow(&self) -> Result<Vec<u8>> {
-        let ir = self.pdf_to_office_ir(office_oxide::format::DocumentFormat::Pptx)?;
-        let mut writer = office_oxide::create::ir_to_pptx(&ir);
-        self.embed_pdf_fonts_into(|name, data| {
-            writer.embed_font(name, data);
-        });
-        let mut buf = std::io::Cursor::new(Vec::new());
-        writer
-            .write_to(&mut buf)
-            .map_err(|e| crate::error::Error::InvalidOperation(format!("PPTX export: {e}")))?;
-        Ok(buf.into_inner())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_pptx_bytes_flow(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Convert the entire document to an XLSX file on disk.
-    #[cfg(feature = "office")]
-    pub fn to_xlsx(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
-        let bytes = self.to_xlsx_bytes()?;
-        std::fs::write(path, bytes)?;
-        Ok(())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_xlsx(&self, _path: impl AsRef<std::path::Path>) -> Result<()> {
         Err(office_unavailable())
     }
 
-    /// Convert the entire document to XLSX bytes in memory.
-    ///
-    /// Pipeline: PDF → DocumentIR → XLSX. Each PDF page becomes one
-    /// worksheet; per-paragraph font sizes are written to cell styles so
-    /// the round-trip back through `xlsx → IR` recovers the original 9–10
-    /// pt body size instead of falling back to the writer's 12 pt default
-    /// (which inflated round-trip page counts by 2–3×). Source-PDF fonts
-    /// are embedded under `xl/fonts/` mirroring the DOCX/PPTX paths.
-    #[cfg(feature = "office")]
-    pub fn to_xlsx_bytes(&self) -> Result<Vec<u8>> {
-        // Page-count gated like `to_docx_bytes`. Excel chokes on tens
-        // of thousands of `<xdr:sp>` shapes (one per span × hundreds of
-        // pages); fall back to the flow path that emits content into
-        // the cell grid for large sources. Raised from 30 so multi-
-        // hundred-page documents (e.g. typical dissertations) still
-        // take the positional path — `ir_to_xlsx` flow mode drops
-        // paragraph alignment into column A, collapsing centered
-        // title blocks.
-        const XLSX_LAYOUT_MAX_PAGES: usize = 200;
-        let n = self.page_count().unwrap_or(0);
-        if n <= XLSX_LAYOUT_MAX_PAGES {
-            crate::converters::xlsx_layout::to_xlsx_bytes_layout(self)
-        } else {
-            self.to_xlsx_bytes_flow()
-        }
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_xlsx_bytes(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
 
-    /// Legacy flow-mode XLSX export: PDF content is laid out into
-    /// the cell grid. Use this when downstream callers will treat the
-    /// XLSX as a real spreadsheet (filters, formulas, sorts); use the
-    /// default `to_xlsx_bytes` for pixel-faithful round trips.
-    #[cfg(feature = "office")]
-    pub fn to_xlsx_bytes_flow(&self) -> Result<Vec<u8>> {
-        let ir = self.pdf_to_office_ir(office_oxide::format::DocumentFormat::Xlsx)?;
-        let mut writer = office_oxide::create::ir_to_xlsx(&ir);
-        self.embed_pdf_fonts_into(|name, data| {
-            writer.embed_font(name, data);
-        });
-        let mut buf = std::io::Cursor::new(Vec::new());
-        writer
-            .write_to(&mut buf)
-            .map_err(|e| crate::error::Error::InvalidOperation(format!("XLSX export: {e}")))?;
-        Ok(buf.into_inner())
-    }
-
     /// Without the `office` feature: an unsupported-feature error.
-    #[cfg(not(feature = "office"))]
     pub fn to_xlsx_bytes_flow(&self) -> Result<Vec<u8>> {
         Err(office_unavailable())
     }
@@ -49726,73 +48901,6 @@ impl PdfDocument {
     pub fn extract_images(&self, page_index: usize) -> Result<Vec<crate::extractors::PdfImage>> {
         self.require_authenticated()?;
         self.extract_images_filtered(page_index, &ImageExtractFilter::default())
-    }
-
-    /// [`extract_images`](Self::extract_images) with limits on the work the
-    /// page may cost, for a caller that reads the images with something
-    /// expensive: at most `max_images` images are decoded, none of more than
-    /// `max_image_pixels` pixels (read from the image dictionary, before the
-    /// stream is decompressed), and no more than `max_total_pixels` pixels
-    /// in all. Within the limits the largest images are kept, chosen from
-    /// the sizes their dictionaries declare before any is decoded, so small
-    /// decorations painted first do not crowd out a scan; of images of one
-    /// size the first painted are kept. The rest are left out and counted:
-    /// the second value is how many were refused.
-    #[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-    pub(crate) fn extract_images_within(
-        &self,
-        page_index: usize,
-        max_images: usize,
-        max_image_pixels: u64,
-        max_total_pixels: u64,
-    ) -> Result<(Vec<crate::extractors::PdfImage>, usize)> {
-        self.require_authenticated()?;
-        let limited = |quota| ImageExtractFilter {
-            max_pixels: max_image_pixels,
-            max_images,
-            max_total_pixels,
-            quota,
-            ..ImageExtractFilter::default()
-        };
-        // Most pages hold fewer images than the limits: they are read once,
-        // in paint order, and nothing is read ahead.
-        let filter = limited(None);
-        let images = self.extract_images_filtered(page_index, &filter)?;
-        if filter.refused_by_budget.get() == 0 {
-            return Ok((images, filter.refused.get()));
-        }
-        // The count or the total left some out: the images kept are chosen
-        // again, the largest first, from the sizes their dictionaries
-        // declare. Images too small to be extracted at all take no place.
-        let min = ImageExtractFilter::default();
-        let sizes = match self.page_image_handles(page_index) {
-            Ok(handles) => handles
-                .iter()
-                // The minimum size is applied to image XObjects only, as the
-                // extraction applies it: an inline strip of a scan keeps its
-                // place however thin it is.
-                .filter(|h| {
-                    h.is_inline
-                        || (i64::from(h.width) >= min.min_width
-                            && i64::from(h.height) >= min.min_height)
-                })
-                .map(|h| u64::from(h.width).saturating_mul(u64::from(h.height)))
-                .collect::<Vec<_>>(),
-            Err(e) => {
-                log::warn!(
-                    "images of page {page_index}: their sizes could not be read ahead ({e}); \
-                     the images kept are the first painted"
-                );
-                return Ok((images, filter.refused.get()));
-            },
-        };
-        // The first reading's images are let go before the second decodes:
-        // the page holds one budget of decoded samples at a time.
-        drop(images);
-        let quota = largest_within(sizes, max_images, max_image_pixels, max_total_pixels);
-        let filter = limited(Some(std::cell::RefCell::new(quota)));
-        let images = self.extract_images_filtered(page_index, &filter)?;
-        Ok((images, filter.refused.get()))
     }
 
     /// WS2.6: normalized top/bottom-band text lines that recur on a majority
@@ -58424,45 +57532,6 @@ mod tests {
         assert_eq!(doc.path_parses.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
-    /// A page with paths in a CMYK profile's colours and no text.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    fn profile_coloured_paths_page() -> Vec<u8> {
-        let profile = crate::color::space::tests::constant_cmyk_profile();
-        pdf_of_objects(&[
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-              /Resources << /ColorSpace << /CS0 [/ICCBased 5 0 R] >> >> >>"
-                .to_vec(),
-            stream_object(
-                "",
-                b"/CS0 cs 0 0 0 1 scn 72 72 100 100 re f /CS0 CS 1 0 0 0 SCN 72 300 m 300 300 l S",
-            ),
-            stream_object("/N 4", &profile),
-        ])
-    }
-
-    /// Layout asks only whether a path is painted, so reading a page for text
-    /// builds no colour transform for its paths; the paths given to a caller
-    /// afterwards still carry their colours.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    #[test]
-    fn test_text_of_a_page_builds_no_colour_transform_for_its_paths() {
-        let doc = PdfDocument::from_bytes(profile_coloured_paths_page()).expect("open");
-        assert_eq!(doc.extract_text(0).expect("text").trim(), "");
-        assert_eq!(doc.text_colour_caches().icc_build_count(), 0);
-
-        let after_text = doc.extract_paths(0).expect("paths");
-        assert_eq!(doc.text_colour_caches().icc_build_count(), 1);
-        let fresh = PdfDocument::from_bytes(profile_coloured_paths_page()).expect("open");
-        let direct = fresh.extract_paths(0).expect("paths");
-        assert_eq!(after_text.len(), direct.len());
-        for (a, b) in after_text.iter().zip(&direct) {
-            assert_eq!(format!("{:?}", a.fill_color), format!("{:?}", b.fill_color));
-            assert_eq!(format!("{:?}", a.stroke_color), format!("{:?}", b.stroke_color));
-        }
-    }
-
     /// A page with text and ruled paths, whose resources and catalog entries
     /// the tests below vary.
     fn text_and_rules_page(colour_spaces: &str, catalog: &str, extra: &[Vec<u8>]) -> Vec<u8> {
@@ -58575,39 +57644,6 @@ mod tests {
             1,
             "parses of the page"
         );
-    }
-
-    /// The table search reads a page's rules and not their colours, so
-    /// parsing them builds no colour transform.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    #[test]
-    fn test_the_table_search_builds_no_colour_transform_for_a_page_rules() {
-        let profile = crate::color::space::tests::constant_cmyk_profile();
-        let extra = [stream_object("/N 4", &profile)];
-        let pdf = text_and_rules_page("/CS0 [/ICCBased 6 0 R]", "", &extra);
-        let doc = PdfDocument::from_bytes(pdf).expect("open");
-        doc.page_rule_paths(0).expect("rules");
-        assert_eq!(doc.path_parses.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(doc.text_colour_caches().icc_build_count(), 0);
-    }
-
-    /// So too for a colour that reaches the document's output intent through
-    /// a tint transform's CMYK alternate.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    #[test]
-    fn test_the_table_search_builds_no_output_intent_transform_for_a_page_rules() {
-        let profile = crate::color::space::tests::constant_cmyk_profile();
-        let pdf = text_and_rules_page(
-            "/CS0 [/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] \
-             /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>]",
-            "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (X) \
-             /DestOutputProfile 6 0 R >>]",
-            &[stream_object("/N 4", &profile)],
-        );
-        let doc = PdfDocument::from_bytes(pdf).expect("open");
-        doc.page_rule_paths(0).expect("rules");
-        assert_eq!(doc.path_parses.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(doc.text_colour_caches().icc_build_count(), 0);
     }
 
     /// Leaving a value unworked out does not silence a colour that cannot be
@@ -59031,38 +58067,6 @@ mod tests {
                 b"\x00",
             ),
         ])
-    }
-
-    /// A `k` colour under a document's CMYK output intent goes through one
-    /// colour transform for the whole document, not one for each page and
-    /// each walk of a page: building one costs far more than reading a page.
-    #[cfg(any(feature = "icc-qcms", feature = "icc-lcms2"))]
-    #[test]
-    fn test_device_cmyk_text_builds_one_colour_transform_for_a_document() {
-        let profile = crate::color::space::tests::constant_cmyk_profile();
-        let content = stream_object("", b"0 0 0 1 k BT /F1 12 Tf 72 700 Td (Words) Tj ET");
-        let page = |contents: u32| {
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {contents} 0 R \
-                 /Resources << /Font << /F1 6 0 R >> >> >>"
-            )
-            .into_bytes()
-        };
-        let doc = PdfDocument::from_bytes(pdf_of_objects(&[
-            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /Type /OutputIntent \
-              /S /GTS_PDFA1 /OutputConditionIdentifier (X) /DestOutputProfile 7 0 R >>] >>"
-                .to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
-            page(5),
-            page(5),
-            content,
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
-            stream_object("/N 4", &profile),
-        ]))
-        .expect("open");
-        assert!(doc.extract_text(0).expect("text").contains("Words"));
-        assert!(doc.extract_text(1).expect("text").contains("Words"));
-        assert_eq!(doc.text_colour_caches().icc_build_count(), 1);
     }
 
     /// The document-wide font cache charges a font's size when it is
@@ -63135,29 +62139,6 @@ mod tests {
                 String::from_utf8_lossy(draws)
             );
         }
-    }
-
-    /// Rendering one page of a long document loads what rendering it from a
-    /// short one does: the page and what it draws, not the document's other
-    /// pages (rendering asks for no document-wide pass).
-    #[cfg(feature = "rendering")]
-    #[test]
-    fn test_rendering_one_page_of_a_long_document_loads_what_a_short_one_does() {
-        let loads = |pages: usize| {
-            let doc = PdfDocument::from_bytes(build_text_pages_pdf(pages)).expect("open");
-            doc.object_loads
-                .store(0, std::sync::atomic::Ordering::Relaxed);
-            let image =
-                crate::rendering::render_page(&doc, 0, &crate::rendering::RenderOptions::default())
-                    .expect("render");
-            assert!(image.width > 0 && image.height > 0, "the page is rendered");
-            doc.object_loads.load(std::sync::atomic::Ordering::Relaxed)
-        };
-        let (short, long) = (loads(8), loads(64));
-        assert_eq!(
-            long, short,
-            "objects loaded to render page 0: {short} of an 8-page document, {long} of a 64-page one"
-        );
     }
 
     /// A tagged page read to text, or to Markdown, asks for its spans once:
@@ -72705,7 +71686,6 @@ mod tests {
     /// A password-protected PDF opened without its password is detected as
     /// encrypted, and its text is an `EncryptedPdf` error — not empty output
     /// a caller would read as a blank page.
-    #[cfg(legacy_crypto)]
     #[test]
     fn test_encrypted_pdf_text_without_password_is_an_error() {
         let pdf_path = "tests/fixtures/encrypted_needs_password.pdf";
@@ -72716,7 +71696,6 @@ mod tests {
     }
 
     /// After authenticating with the correct password, extraction should succeed.
-    #[cfg(legacy_crypto)]
     #[test]
     fn test_encrypted_pdf_works_after_authentication() {
         let pdf_path = "tests/fixtures/encrypted_needs_password.pdf";
@@ -73498,7 +72477,6 @@ mod tests {
 
     /// PDFs that are encrypted but authenticated with empty password (the common
     /// case for permission-only encryption) must continue to work without error.
-    #[cfg(legacy_crypto)]
     #[test]
     fn test_encrypted_pdf_with_empty_password_still_works() {
         let pdf_path = "tests/fixtures/encrypted_cid_truetype.pdf";
@@ -73515,7 +72493,6 @@ mod tests {
         assert!(!text.trim().is_empty(), "Should extract non-empty text");
     }
 
-    #[cfg(legacy_crypto)]
     #[test]
     fn test_encrypted_pdf_with_compressed_object_streams() {
         // Encrypted PDFs with /Type /ObjStm streams must NOT have those streams
@@ -76033,312 +75010,6 @@ mod object_reading_tests;
 #[cfg(test)]
 #[path = "_tests/document__image_placement_reading_tests.rs"]
 mod image_placement_reading_tests;
-
-#[cfg(all(test, feature = "ocr"))]
-mod ocr_span_policy_tests {
-    use super::*;
-    use crate::ocr::{ImageOcr, OcrError, OcrExtractOptions, OcrOutput, PageType};
-
-    /// A recogniser that fails.
-    struct Failing;
-
-    impl ImageOcr for Failing {
-        fn ocr_image(&self, _: &image::DynamicImage) -> std::result::Result<OcrOutput, OcrError> {
-            Err(OcrError::InferenceError("no model".to_string()))
-        }
-    }
-
-    fn document() -> PdfDocument {
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
-             /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
-        ];
-        let mut pdf = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (n, body) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", n + 1).as_bytes());
-        }
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(
-            b"4 0 obj\n<< /Type /XObject /Subtype /Image /Width 8 /Height 8 \
-              /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 64 >>\nstream\n",
-        );
-        pdf.extend_from_slice(&[200u8; 64]);
-        pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(
-            b"5 0 obj\n<< /Length 28 >>\nstream\nq 10 0 0 10 0 0 cm /Im0 Do Q\nendstream\nendobj\n",
-        );
-        let xref = pdf.len();
-        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
-        for off in &offsets {
-            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-        }
-        pdf.extend_from_slice(
-            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
-        );
-        PdfDocument::from_bytes(pdf).expect("open")
-    }
-
-    /// A page the classifier cannot decide about keeps its own spans: it
-    /// was never found to need recognition, and nothing is asked of the
-    /// recogniser.
-    #[test]
-    fn test_a_classifier_that_fails_leaves_the_pages_own_spans() {
-        let doc = document();
-        let outcome = doc.ocr_spans_for_page_type(
-            0,
-            &Failing,
-            &OcrExtractOptions::default(),
-            Err(Error::InvalidPdf("classifier failed".to_string())),
-        );
-        assert!(matches!(outcome, Ok(None)), "{outcome:?}");
-    }
-
-    /// A page found scanned whose recognition fails is an error, not the
-    /// page's own spans handed back as if they were its text.
-    #[test]
-    fn test_a_recogniser_that_fails_on_a_scanned_page_is_an_error() {
-        let doc = document();
-        let outcome = doc.ocr_spans_for_page_type(
-            0,
-            &Failing,
-            &OcrExtractOptions::default(),
-            Ok(PageType::ScannedPage),
-        );
-        assert!(outcome.is_err(), "{outcome:?}");
-    }
-
-    /// The limits of `extract_images_within` leave out the images beyond
-    /// them, before decoding them, and count them.
-    #[test]
-    fn test_images_beyond_the_limits_are_left_out_and_counted() {
-        let doc = document();
-        // The image is 8 x 8 = 64 samples.
-        let (images, refused) = doc.extract_images_within(0, 4, 64, 64).expect("images");
-        assert_eq!((images.len(), refused), (1, 0));
-        let (images, refused) = doc.extract_images_within(0, 0, 64, 64).expect("images");
-        assert_eq!((images.len(), refused), (0, 1), "no image may be decoded");
-        let (images, refused) = doc.extract_images_within(0, 4, 63, 64).expect("images");
-        assert_eq!((images.len(), refused), (0, 1), "over the size of one image");
-        let (images, refused) = doc.extract_images_within(0, 4, 64, 63).expect("images");
-        assert_eq!((images.len(), refused), (0, 1), "over the total");
-    }
-
-    /// A page that paints three 8 x 8 decorations, then a 32 x 32 scan, then
-    /// a 16 x 16 figure.
-    fn document_of_decorations_before_a_scan() -> PdfDocument {
-        document_of_images(&[(8, 8), (8, 8), (8, 8), (32, 32), (16, 16)])
-    }
-
-    /// A page that paints images of the sizes `sizes` (width, height), in order.
-    fn document_of_images(sizes: &[(u32, u32)]) -> PdfDocument {
-        let names: String = (0..sizes.len())
-            .map(|i| format!("/Im{i} {} 0 R ", 4 + i))
-            .collect();
-        let draws: String = (0..sizes.len())
-            .map(|i| format!("q 1 0 0 1 0 0 cm /Im{i} Do Q\n"))
-            .collect();
-        let mut pdf = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for body in [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
-                 /Resources << /XObject << {names}>> >> /Contents {} 0 R >>",
-                4 + sizes.len()
-            ),
-        ] {
-            offsets.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).as_bytes());
-        }
-        for &(w, h) in sizes {
-            offsets.push(pdf.len());
-            let n = (w * h) as usize;
-            pdf.extend_from_slice(
-                format!(
-                    "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} \
-                     /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {n} >>\nstream\n",
-                    offsets.len()
-                )
-                .as_bytes(),
-            );
-            pdf.extend_from_slice(&vec![200u8; n]);
-            pdf.extend_from_slice(b"\nendstream\nendobj\n");
-        }
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(
-            format!(
-                "{} 0 obj\n<< /Length {} >>\nstream\n{draws}endstream\nendobj\n",
-                offsets.len(),
-                draws.len()
-            )
-            .as_bytes(),
-        );
-        let xref = pdf.len();
-        pdf.extend_from_slice(
-            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
-        );
-        for off in &offsets {
-            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-        }
-        pdf.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-                offsets.len() + 1
-            )
-            .as_bytes(),
-        );
-        PdfDocument::from_bytes(pdf).expect("open")
-    }
-
-    /// Under a limit on their count or their total, a page's largest images
-    /// are the ones decoded, whatever order they are painted in: small
-    /// decorations painted first do not leave a scan unread.
-    #[test]
-    fn test_the_largest_images_are_kept_within_the_limits_whatever_their_paint_order() {
-        let doc = document_of_decorations_before_a_scan();
-        let sides = |images: &[crate::extractors::PdfImage]| {
-            images.iter().map(|i| i.width()).collect::<Vec<_>>()
-        };
-        let (images, refused) = doc
-            .extract_images_within(0, 1, u64::MAX, u64::MAX)
-            .expect("images");
-        assert_eq!((sides(&images), refused), (vec![32], 4));
-        let (images, refused) = doc
-            .extract_images_within(0, 2, u64::MAX, u64::MAX)
-            .expect("images");
-        assert_eq!((sides(&images), refused), (vec![32, 16], 3), "kept in paint order");
-        // The total holds the scan and one decoration, not the figure.
-        let (images, refused) = doc
-            .extract_images_within(0, 10, u64::MAX, 32 * 32 + 8 * 8)
-            .expect("images");
-        assert_eq!((sides(&images), refused), (vec![8, 32], 3));
-        // An image over the size of one is no candidate, and the next
-        // largest is kept in its place.
-        let (images, refused) = doc
-            .extract_images_within(0, 1, 16 * 16, u64::MAX)
-            .expect("images");
-        assert_eq!((sides(&images), refused), (vec![16], 4));
-    }
-
-    /// An image too thin to be extracted at all takes no place among those
-    /// kept within the count: the extractable image after it is kept.
-    #[test]
-    fn test_an_image_too_small_to_extract_takes_no_place_within_the_limits() {
-        // The page is over its count, so the images are chosen by size: the
-        // thin image, the largest by its samples, is no candidate.
-        let doc = document_of_images(&[(4, 100), (8, 8), (16, 16)]);
-        let (images, _) = doc
-            .extract_images_within(0, 1, u64::MAX, u64::MAX)
-            .expect("images");
-        let sides: Vec<u32> = images.iter().map(|i| i.width()).collect();
-        assert_eq!(sides, vec![16]);
-    }
-
-    /// A page that draws one form twenty times; the form holds a 32 x 32
-    /// image and an 8 x 8 one.
-    fn document_of_a_form_drawn_many_times() -> PdfDocument {
-        let draws: String = (0..20)
-            .map(|k| format!("q 1 0 0 1 {k} 0 cm /Fm0 Do Q\n"))
-            .collect();
-        let form = "q 1 0 0 1 0 0 cm /Big Do Q q 1 0 0 1 0 0 cm /Small Do Q";
-        let mut pdf = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        let mut obj = |pdf: &mut Vec<u8>, head: String, data: &[u8]| {
-            offsets.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{head}", offsets.len()).as_bytes());
-            if !data.is_empty() {
-                pdf.extend_from_slice(b"\nstream\n");
-                pdf.extend_from_slice(data);
-                pdf.extend_from_slice(b"\nendstream");
-            }
-            pdf.extend_from_slice(b"\nendobj\n");
-        };
-        obj(&mut pdf, "<< /Type /Catalog /Pages 2 0 R >>".into(), b"");
-        obj(&mut pdf, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(), b"");
-        obj(
-            &mut pdf,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] \
-             /Resources << /XObject << /Fm0 4 0 R >> >> /Contents 7 0 R >>"
-                .into(),
-            b"",
-        );
-        obj(
-            &mut pdf,
-            format!(
-                "<< /Type /XObject /Subtype /Form /BBox [0 0 50 50] \
-                 /Resources << /XObject << /Big 5 0 R /Small 6 0 R >> >> /Length {} >>",
-                form.len()
-            ),
-            form.as_bytes(),
-        );
-        for side in [32usize, 8] {
-            obj(
-                &mut pdf,
-                format!(
-                    "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} \
-                     /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>",
-                    side * side
-                ),
-                &vec![200u8; side * side],
-            );
-        }
-        obj(&mut pdf, format!("<< /Length {} >>", draws.len()), draws.as_bytes());
-        let xref = pdf.len();
-        pdf.extend_from_slice(
-            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
-        );
-        for off in &offsets {
-            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-        }
-        pdf.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-                offsets.len() + 1
-            )
-            .as_bytes(),
-        );
-        PdfDocument::from_bytes(pdf).expect("open")
-    }
-
-    /// A form drawn many times whose image is over one image's size limit
-    /// is read under the limits again for each draw, its images left out
-    /// before decoding once the page's count is reached; the short list a
-    /// limit leaves is not cached as the form's images, so a later reading
-    /// without limits finds every image of every draw.
-    #[test]
-    fn test_a_form_with_an_image_over_the_limit_caches_no_short_list() {
-        let doc = document_of_a_form_drawn_many_times();
-        let (images, refused) = doc
-            .extract_images_within(0, 3, 8 * 8, u64::MAX)
-            .expect("images");
-        let sides: Vec<u32> = images.iter().map(|i| i.width()).collect();
-        assert_eq!(sides, vec![8, 8, 8]);
-        // Twenty over the size of one image, seventeen past the count.
-        assert_eq!(refused, 37);
-        let all = doc.extract_images(0).expect("images");
-        assert_eq!(all.len(), 40, "every image of every draw");
-        assert_eq!(all.iter().filter(|i| i.width() == 32).count(), 20);
-    }
-
-    /// Guard: a text page does not reach the recogniser.
-    #[test]
-    fn test_a_text_page_is_not_sent_to_the_recogniser() {
-        let doc = document();
-        let outcome = doc.ocr_spans_for_page_type(
-            0,
-            &Failing,
-            &OcrExtractOptions::default(),
-            Ok(PageType::NativeText),
-        );
-        assert!(matches!(outcome, Ok(None)), "{outcome:?}");
-    }
-}
 
 #[cfg(test)]
 #[path = "_tests/document__form_images_cache_tests.rs"]

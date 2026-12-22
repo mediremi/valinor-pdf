@@ -17,7 +17,6 @@ use crate::model::{ArtifactType, McidScope};
 /// - Matches industry best practices
 /// - More robust for complex layouts
 #[derive(Debug, Clone, serde::Serialize)]
-#[cfg_attr(feature = "wasm", serde(rename_all = "camelCase"))]
 pub struct TextSpan {
     /// The complete text string
     pub text: String,
@@ -817,7 +816,6 @@ pub(crate) const DEFAULT_DESCENT_EM: f32 = -0.35;
 ///
 /// These properties match industry standards.
 #[derive(Debug, Clone, serde::Serialize)]
-#[cfg_attr(feature = "wasm", serde(rename_all = "camelCase"))]
 pub struct TextChar {
     /// The character itself
     pub char: char,

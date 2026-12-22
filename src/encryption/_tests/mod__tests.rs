@@ -718,7 +718,6 @@ fn test_permissions_clone_copy() {
 
 // === EncryptDictBuilder tests ===
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_builder_rc4_40() {
     let file_id = vec![0u8; 16];
@@ -736,7 +735,6 @@ fn test_builder_rc4_40() {
     assert!(ed.encrypt_metadata);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_builder_rc4_128() {
     let file_id = vec![0u8; 16];
@@ -749,7 +747,6 @@ fn test_builder_rc4_128() {
     assert_eq!(ed.length, Some(128)); // 16 * 8
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_builder_aes128() {
     let file_id = vec![0u8; 16];
@@ -776,7 +773,6 @@ fn test_builder_aes256() {
     assert_eq!(ed.length, Some(256)); // 32 * 8
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_builder_owner_password_defaults_to_user() {
     let file_id = vec![0u8; 16];
@@ -789,7 +785,6 @@ fn test_builder_owner_password_defaults_to_user() {
     assert!(!ed.owner_password.is_empty());
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_builder_default_permissions() {
     let file_id = vec![0u8; 16];
@@ -960,7 +955,6 @@ fn test_v4_cfm_v2_roundtrip() {
 /// (Table 22 bits 9-12) is cleared, then R 3; the returned key is the one
 /// that revision derives, so the writer encrypts under the key a reader
 /// will derive.
-#[cfg(legacy_crypto)]
 #[test]
 fn test_rc4_40_revision_follows_the_revision_3_permission_bits() {
     let all: i32 = -4;
@@ -998,7 +992,6 @@ fn test_rc4_40_revision_follows_the_revision_3_permission_bits() {
 /// The dictionary builder and the write handler are a pair: the handler
 /// must encrypt under the key the dictionary's revision derives, for every
 /// permission value (RC4-40 is R2 or R3 by its permissions).
-#[cfg(legacy_crypto)]
 #[test]
 fn test_write_handler_and_dictionary_builder_agree_on_the_rc4_40_key() {
     for permissions in [-4, -4 & !(1 << 10), -4 & !(1 << 4)] {
@@ -1028,7 +1021,6 @@ fn test_write_handler_and_dictionary_builder_agree_on_the_rc4_40_key() {
 
 /// `/EncryptMetadata false` needs crypt filters; RC4 is refused rather
 /// than written with metadata a reader would try to decrypt.
-#[cfg(legacy_crypto)]
 #[test]
 fn test_clear_metadata_is_refused_for_rc4_and_written_for_aes() {
     for algorithm in [Algorithm::RC4_40, Algorithm::Rc4_128] {

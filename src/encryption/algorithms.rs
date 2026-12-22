@@ -33,7 +33,6 @@ const PADDING: &[u8; 32] = b"\x28\xBF\x4E\x5E\x4E\x75\x8A\x41\
 /// # Returns
 ///
 /// The derived encryption key
-#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn compute_encryption_key(
     password: &[u8],
     owner_key: &[u8],
@@ -49,13 +48,6 @@ pub fn compute_encryption_key(
         return generate_random_encryption_key(key_length);
     }
 
-    // R<=4 requires MD5 key derivation; needs the legacy-crypto feature.
-    #[cfg(not(legacy_crypto))]
-    return Err(crate::Error::InvalidPdf(
-        "pdf_oxide built without the legacy algorithms (`legacy-crypto` off or `fips` on): PDF Standard Security R≤4 (MD5 key derivation) is not supported".to_string()
-    ));
-
-    #[cfg(legacy_crypto)]
     {
         // Phase C: route the primitive through the governed
         // provider (byte-identical under the default `compat` policy).
@@ -120,7 +112,6 @@ fn generate_random_encryption_key(key_length: usize) -> crate::Result<Vec<u8>> {
 /// Pad or truncate a password to 32 bytes using the standard padding.
 ///
 /// PDF Spec: Algorithm 2, step 1
-#[allow(dead_code)]
 pub fn pad_password(password: &[u8]) -> Vec<u8> {
     let mut padded = Vec::with_capacity(32);
     let pass_len = password.len().min(32);
@@ -137,7 +128,6 @@ pub fn pad_password(password: &[u8]) -> Vec<u8> {
 /// PDF 2.0 Spec: Algorithm 11 - Authenticating user password for R>=5
 ///
 /// Returns the encryption key if authentication succeeds.
-#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn authenticate_user_password(
     password: &[u8],
     user_key: &[u8],
@@ -154,12 +144,6 @@ pub fn authenticate_user_password(
         return authenticate_user_password_r5_r6(password, user_key, revision, user_encryption);
     }
 
-    #[cfg(not(legacy_crypto))]
-    {
-        None
-    }
-
-    #[cfg(legacy_crypto)]
     {
         // Compute encryption key from password
         let key = compute_encryption_key(
@@ -387,7 +371,6 @@ fn algorithm_2b(password: &[u8], salt: &[u8], user_key: &[u8]) -> Vec<u8> {
 /// Compute the user password hash for R=2 (Algorithm 4).
 ///
 /// PDF Spec: Section 7.6.3.4 - Algorithm 4
-#[cfg(legacy_crypto)]
 fn compute_user_key_r2(key: &[u8]) -> crate::Result<Vec<u8>> {
     // Encrypt padding string with key
     super::rc4::rc4_crypt(key, PADDING)
@@ -396,7 +379,6 @@ fn compute_user_key_r2(key: &[u8]) -> crate::Result<Vec<u8>> {
 /// Compute the user password hash for R>=3 (Algorithm 5).
 ///
 /// PDF Spec: Section 7.6.3.4 - Algorithm 5
-#[cfg(legacy_crypto)]
 fn compute_user_key_r3(key: &[u8], file_id: &[u8]) -> crate::Result<Vec<u8>> {
     // Step a: Create MD5 hash of padding + file ID (Phase C:
     // governed provider; byte-identical under the default policy).
@@ -436,7 +418,6 @@ fn compute_user_key_r3(key: &[u8], file_id: &[u8]) -> crate::Result<Vec<u8>> {
 ///
 /// 32-byte owner password hash for /O entry. An error for R>=5, whose /O is
 /// made by `compute_o_and_oe`.
-#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn compute_owner_password_hash(
     owner_password: &[u8],
     user_password: &[u8],
@@ -452,13 +433,7 @@ pub fn compute_owner_password_hash(
         )));
     }
 
-    #[cfg(not(legacy_crypto))]
-    return Err(crate::Error::InvalidPdf(
-        "pdf_oxide built without the legacy algorithms (`legacy-crypto` off or `fips` on): PDF Standard Security R≤4 (MD5+RC4) is not supported".to_string()
-    ));
-
     // Algorithm 3 for R<=4
-    #[cfg(legacy_crypto)]
     {
         // Step a: Use owner password, or user password if owner is empty
         let password = if owner_password.is_empty() {
@@ -531,7 +506,6 @@ pub fn compute_owner_password_hash(
 ///
 /// 32-byte user password hash for /U entry. An error for R>=5, whose /U is
 /// made by `compute_u_and_ue`.
-#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn compute_user_password_hash(
     encryption_key: &[u8],
     file_id: &[u8],
@@ -545,11 +519,6 @@ pub fn compute_user_password_hash(
              the password with its salts and wraps the file key into /UE"
         )));
     }
-    #[cfg(not(legacy_crypto))]
-    return Err(crate::Error::InvalidPdf(
-        "pdf_oxide built without the legacy algorithms (`legacy-crypto` off or `fips` on): PDF Standard Security R≤4 (MD5+RC4) is not supported".to_string()
-    ));
-    #[cfg(legacy_crypto)]
     if revision >= 3 {
         compute_user_key_r3(encryption_key, file_id)
     } else {
@@ -709,7 +678,6 @@ fn truncate_password_utf8(password: &[u8]) -> Vec<u8> {
 /// PDF 2.0 Spec: Algorithm 12 - Authenticating owner password for R>=5
 ///
 /// Returns the encryption key if authentication succeeds.
-#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn authenticate_owner_password(
     owner_password: &[u8],
     user_key: &[u8],
@@ -731,11 +699,7 @@ pub fn authenticate_owner_password(
         ));
     }
 
-    #[cfg(not(legacy_crypto))]
-    return Ok(None);
-
     // Algorithm 7: Authenticate owner password for R≤4
-    #[cfg(legacy_crypto)]
     {
         // Steps a-d: Compute RC4 key from owner password (same as Algorithm 3 steps a-d)
         if owner_password.is_empty() {

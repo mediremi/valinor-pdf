@@ -95,18 +95,6 @@ pub enum Error {
     #[error("Image error: {0}")]
     Image(String),
 
-    /// ML model error
-    #[cfg(feature = "ml")]
-    #[error("ML error: {0}")]
-    Ml(String),
-
-    /// OCR error. Available whenever the OCR module is compiled —
-    /// `ocr` (native ONNX Runtime) or `ocr-tract` (pure-Rust tract /
-    /// wasm, which `ml` implies — an earlier report).
-    #[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-    #[error("OCR error: {0}")]
-    Ocr(String),
-
     /// Circular reference detected in object graph
     #[error("Circular reference detected: object {0}")]
     CircularReference(crate::object::ObjectRef),

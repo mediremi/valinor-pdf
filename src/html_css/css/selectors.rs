@@ -797,7 +797,6 @@ fn split_top_level_commas<'a, 'i>(cvs: &'a [ComponentValue<'i>]) -> Vec<&'a [Com
 
 // Re-export Cow for callers that work with the AST. Currently unused
 // directly but kept to make the API surface uniform with parser.rs.
-#[allow(dead_code)]
 type _Unused<'i> = Cow<'i, str>;
 
 // ─────────────────────────────────────────────────────────────────────

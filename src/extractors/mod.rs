@@ -22,9 +22,6 @@ pub(crate) mod text_color;
 pub mod warnings;
 pub mod xmp;
 
-#[cfg(feature = "debug-span-merging")]
-pub mod debug_span_merging;
-
 pub use auto::{
     AutoExtractOptions, AutoExtractOptionsBuilder, AutoExtractor, DocumentClassification,
     DocumentExtraction, DocumentSummary, ExtractMode, ExtractSource, ExtractionStatus,

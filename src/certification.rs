@@ -55,54 +55,6 @@ impl LockedFields {
 }
 
 impl LockedFields {
-    /// Whether the field `name` (fully qualified) is itself one of the locked
-    /// fields: a named field and its descendants under `/Include`, every field
-    /// but those under `/Exclude` (Table 256). Unlike [`Self::covers`], an
-    /// ancestor of a locked field is not locked by it.
-    #[cfg(feature = "signatures")]
-    pub(crate) fn locks_field(&self, name: &str) -> bool {
-        match self {
-            LockedFields::All => true,
-            LockedFields::Include(names) => names.iter().any(|n| is_within(name, n)),
-            LockedFields::Exclude(names) => !names.iter().any(|n| is_within(name, n)),
-        }
-    }
-}
-
-/// The FieldMDP locks of a signature dictionary for verification: `None`
-/// when a FieldMDP reference cannot be read (no `/TransformParams`, no or an
-/// unknown `/Action`, Include or Exclude without a `/Fields` array), so the
-/// check gives no verdict rather than letting every change through.
-#[cfg(feature = "signatures")]
-pub(crate) fn field_mdp_locks_checked(
-    sig: &Object,
-    resolve: &dyn Fn(&Object) -> Object,
-) -> Option<Vec<LockedFields>> {
-    let Some(refs) = sig.as_dict().and_then(|d| d.get("Reference")).map(resolve) else {
-        return Some(Vec::new());
-    };
-    let mut locks = Vec::new();
-    for r in refs.as_array().map(Vec::as_slice).unwrap_or_default() {
-        let r = resolve(r);
-        let Some(d) = r.as_dict() else { continue };
-        if d.get("TransformMethod").and_then(Object::as_name) != Some("FieldMDP") {
-            continue;
-        }
-        let params = resolve(d.get("TransformParams")?);
-        let action = params.as_dict()?.get("Action").and_then(Object::as_name)?;
-        if matches!(action, "Include" | "Exclude")
-            && params
-                .as_dict()?
-                .get("Fields")
-                .map(resolve)
-                .and_then(|f| f.as_array().cloned())
-                .is_none()
-        {
-            return None;
-        }
-        locks.push(lock_of(&params, resolve)?);
-    }
-    Some(locks)
 }
 
 /// The changes a document's signatures permit.

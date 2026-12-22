@@ -53,7 +53,6 @@ fn test_build_stream_dict() {
 
     if let Some(Object::Dictionary(params)) = dict.get("Params") {
         assert!(params.contains_key("Size"));
-        #[cfg(legacy_crypto)]
         assert!(params.contains_key("CheckSum"));
     } else {
         panic!("Params should be a dictionary");
@@ -99,7 +98,6 @@ fn test_encode_utf16_be() {
     assert!(result.len() > 2);
 }
 
-#[cfg(legacy_crypto)]
 #[test]
 fn test_md5_hash() {
     let hash = md5_hash(b"test data");

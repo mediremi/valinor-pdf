@@ -206,7 +206,6 @@ fn looks_like_heading_wrap(first: &str, second: &str) -> bool {
 // RETIRED from the active pipeline (see render_spans). Removes legit
 // repeated content (distinct form widgets with identical labels,
 // repeated headings). Kept for reference + unit-test documentation.
-#[allow(dead_code)]
 fn dedup_consecutive_paragraphs(s: &str) -> String {
     let paras: Vec<&str> = s.split("\n\n").collect();
     let mut out: Vec<&str> = Vec::with_capacity(paras.len());
@@ -243,7 +242,6 @@ fn dedup_consecutive_paragraphs(s: &str) -> String {
 // RETIRED from the active pipeline (see render_spans). Blanking
 // "duplicate" header cells assumes the duplication is an artifact.
 // Kept for reference + unit-test documentation.
-#[allow(dead_code)]
 fn dedup_identical_header_cells(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -567,7 +565,6 @@ fn merge_consecutive_same_level_headings(s: &str) -> String {
 /// The function is retained as a no-op stub for backward source
 /// compatibility (the post-process pipeline below no longer invokes
 /// it). Future work: implement the upstream artifact-skip path.
-#[allow(dead_code)]
 fn filter_page_number_lines(s: &str) -> String {
     s.to_string()
 }
@@ -589,7 +586,6 @@ fn filter_page_number_lines(s: &str) -> String {
 /// path is robust.
 ///
 /// Function retained as a no-op for backward source compatibility.
-#[allow(dead_code)]
 fn normalize_bullet_glyphs(s: &str) -> String {
     s.to_string()
 }
@@ -612,7 +608,6 @@ fn normalize_bullet_glyphs(s: &str) -> String {
 // markdown-layer heuristic cannot reliably distinguish a spurious
 // prose "table" from a real sparse one. Kept for reference +
 // unit-test documentation.
-#[allow(dead_code)]
 fn simplify_degenerate_tables(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());

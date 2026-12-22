@@ -185,7 +185,6 @@ pub struct DocumentMetadata {
 /// Structured text extractor.
 ///
 /// Converts positioned characters into semantic document elements.
-#[allow(dead_code)]
 pub struct StructuredExtractor {
     /// Configuration options
     config: ExtractorConfig,
@@ -202,23 +201,18 @@ pub struct StructuredExtractor {
 pub struct ExtractorConfig {
     /// (Deprecated) Minimum font size to consider as header
     /// This option no longer has any effect.
-    #[allow(dead_code)]
     pub min_header_size: f32,
     /// (Deprecated) Maximum header levels to detect
     /// This option no longer has any effect.
-    #[allow(dead_code)]
     pub max_header_levels: u8,
     /// (Deprecated) Vertical gap threshold for paragraph breaks
     /// This option no longer has any effect.
-    #[allow(dead_code)]
     pub paragraph_gap_threshold: f32,
     /// (Deprecated) Enable list detection
     /// This option no longer has any effect.
-    #[allow(dead_code)]
     pub detect_lists: bool,
     /// (Deprecated) Enable table detection
     /// This option no longer has any effect.
-    #[allow(dead_code)]
     pub detect_tables: bool,
 }
 

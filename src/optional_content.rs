@@ -125,16 +125,6 @@ pub fn compute_config_off_ocgs(
     config_off(doc, Some(name), false)
 }
 
-/// The groups configuration `name` turns off (the default `/D` when `None`),
-/// held by identity as [`default_off_groups`] holds them.
-#[cfg(feature = "rendering")]
-pub(crate) fn config_off_groups(
-    doc: &PdfDocument,
-    name: Option<&str>,
-) -> crate::error::Result<HashSet<String>> {
-    config_off(doc, name, true)
-}
-
 /// The groups the document's default configuration turns off, as
 /// [`compute_default_off_ocgs`] finds them, each held by its identity
 /// ([`group_key`]) rather than its name, so a group that shares a name with
@@ -142,17 +132,6 @@ pub(crate) fn config_off_groups(
 /// (which §8.11.2.1 does not allow) is held by its name.
 pub(crate) fn default_off_groups(doc: &PdfDocument) -> HashSet<String> {
     default_off(doc, true)
-}
-
-/// Apply the document's Print usage applications to `off` (a
-/// [`default_off_groups`] set) for a render made to be printed: each `/D /AS`
-/// entry whose `/Event` is `/Print` and whose `/Category` includes `/Print`
-/// sets every group it lists from that group's `/Usage /Print /PrintState`
-/// (§8.11.4.4, Tables 101 to 103), whatever `/D` said. A usage dictionary no
-/// application names switches nothing.
-#[cfg(feature = "rendering")]
-pub(crate) fn apply_print_usage(doc: &PdfDocument, off: &mut HashSet<String>) {
-    apply_usage(doc, off, "Print", "PrintState");
 }
 
 /// Apply the document's View usage applications to `off` (a

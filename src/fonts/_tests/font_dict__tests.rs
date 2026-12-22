@@ -2683,26 +2683,6 @@ fn test_cid_widths_large_range() {
     assert_eq!(font.get_glyph_width(300), 1000.0);
 }
 
-/// A simple TrueType font's code names its glyph through /Differences,
-/// then the named base encoding, then StandardEncoding when none is
-/// named.
-#[cfg(feature = "rendering")]
-#[test]
-fn test_truetype_glyph_name_follows_differences_then_the_base_encoding() {
-    let win = make_font(|f| {
-        f.diff_glyph_names
-            .insert(0x41, "alpha".to_string())
-            .map(drop)
-            .unwrap_or(())
-    });
-    assert_eq!(win.truetype_glyph_name(0x41).as_deref(), Some("alpha"));
-    assert_eq!(win.truetype_glyph_name(0x92).as_deref(), Some("quoteright"));
-    let mac = make_font(|f| f.encoding = Encoding::Standard("MacRomanEncoding".to_string()));
-    assert_eq!(mac.truetype_glyph_name(0xD5).as_deref(), Some("quoteright"));
-    let none = make_font(|f| f.encoding = Encoding::Identity);
-    assert_eq!(none.truetype_glyph_name(0x27).as_deref(), Some("quoteright"));
-}
-
 /// Fonts whose descriptors name one embedded program stream share the
 /// program's bytes, decoded once for the document: per-page font
 /// dictionaries of one face, each with its own `/Widths`, are common.
@@ -2798,40 +2778,6 @@ fn test_a_cid_truetype_program_is_decoded_once_and_its_cmap_read_on_demand() {
     );
 }
 
-/// `/Differences` over a named `/BaseEncoding` leave the other codes with
-/// the base's glyphs (§9.6.6.1, Table 114), for both simple font kinds.
-#[cfg(feature = "rendering")]
-#[test]
-fn test_differences_over_a_named_base_keep_the_bases_glyphs() {
-    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-            2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
-            trailer\n<< /Size 3 /Root 1 0 R >>\n%%EOF\n"
-        .to_vec();
-    let doc = crate::document::PdfDocument::from_bytes(pdf).unwrap();
-    let encoding: HashMap<String, Object> = [
-        ("BaseEncoding".to_string(), Object::Name("WinAnsiEncoding".to_string())),
-        (
-            "Differences".to_string(),
-            Object::Array(vec![Object::Integer(65), Object::Name("alpha".to_string())]),
-        ),
-    ]
-    .into_iter()
-    .collect();
-    let dict: HashMap<String, Object> = [
-        ("Type".to_string(), Object::Name("Font".to_string())),
-        ("Subtype".to_string(), Object::Name("TrueType".to_string())),
-        ("BaseFont".to_string(), Object::Name("Sample".to_string())),
-        ("Encoding".to_string(), Object::Dictionary(encoding)),
-    ]
-    .into_iter()
-    .collect();
-    let font = FontInfo::from_dict(&Object::Dictionary(dict), &doc).expect("font");
-    assert_eq!(font.base_encoding.as_deref(), Some("WinAnsiEncoding"));
-    assert_eq!(font.truetype_glyph_name(0x41).as_deref(), Some("alpha"));
-    assert_eq!(font.truetype_glyph_name(0x92).as_deref(), Some("quoteright"));
-    assert_eq!(font.truetype_glyph_name(0x27).as_deref(), Some("quotesingle"));
-}
-
 /// A Type 1 program's code takes its glyph name from `/Differences`, then
 /// the base encoding the dictionary names over the program's own
 /// encoding (§9.6.6.1, Table 114).
@@ -2896,37 +2842,6 @@ fn test_a_private_use_mapping_reads_through_the_embedded_type1_encoding() {
     });
     assert_eq!(font.char_to_unicode(0x38).as_deref(), Some("\u{23A7}"));
     assert_eq!(font.char_to_unicode(0x39).as_deref(), Some("\u{F8F1}"));
-}
-
-#[cfg(feature = "rendering")]
-#[test]
-fn test_type1_glyph_name_keeps_the_named_base_under_differences() {
-    use crate::fonts::type1_program::{synth, Type1Program};
-    let program = Type1Program::parse(&synth::build_pfa(
-        &[("a", synth::square_charstring())],
-        &[(0x27, "builtinname"), (0xD5, "builtinname")],
-    ))
-    .expect("program");
-    let with = |base: Option<&str>| {
-        make_font(|f| {
-            f.encoding = Encoding::Custom(HashMap::new());
-            f.base_encoding = base.map(str::to_string);
-            f.diff_glyph_names.insert(0x41, "alpha".to_string());
-        })
-    };
-    let win = with(Some("WinAnsiEncoding"));
-    assert_eq!(win.type1_glyph_name(0x41, &program).as_deref(), Some("alpha"));
-    assert_eq!(win.type1_glyph_name(0x27, &program).as_deref(), Some("quotesingle"));
-    assert_eq!(win.type1_glyph_name(0x92, &program).as_deref(), Some("quoteright"));
-    let mac = with(Some("MacRomanEncoding"));
-    assert_eq!(mac.type1_glyph_name(0xD5, &program).as_deref(), Some("quoteright"));
-    assert_eq!(mac.type1_glyph_name(0x27, &program).as_deref(), Some("quotesingle"));
-    // No base named: the program's own encoding is the base.
-    let none = with(None);
-    assert_eq!(none.type1_glyph_name(0x27, &program).as_deref(), Some("builtinname"));
-    // A name Table 114 does not list is read as StandardEncoding.
-    let unknown = with(Some("NoSuchEncoding"));
-    assert_eq!(unknown.type1_glyph_name(0x27, &program).as_deref(), Some("builtinname"));
 }
 
 /// The empty slots of a program are the glyphs whose `loca` entry

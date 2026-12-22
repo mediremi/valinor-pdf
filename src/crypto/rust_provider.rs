@@ -21,8 +21,6 @@ use super::provider::{
     CryptoProvider, Hasher, SignatureVerifier, Signer, SigningKeyMaterial, SymmetricCipher,
 };
 use super::types::{AesKeySize, EcCurve, HashAlgorithm, Padding, RsaPublicKey};
-#[cfg(feature = "signatures")]
-use super::types::{AsymmetricAlgorithm, RsaScheme, SigningAlgorithm};
 
 /// The default Rust-only crypto provider.
 ///
@@ -52,26 +50,11 @@ impl CryptoProvider for RustCryptoProvider {
     fn hasher(&self, algo: HashAlgorithm) -> Result<Box<dyn Hasher>> {
         Ok(match algo {
             HashAlgorithm::Md5 => {
-                #[cfg(legacy_crypto)]
                 {
                     Box::new(Md5Hasher::new())
                 }
-                #[cfg(not(legacy_crypto))]
-                {
-                    return Err(Error::AlgorithmNotPermitted {
-                        kind: crate::crypto::error::AlgorithmKind::Hash,
-                        name: "MD5",
-                        reason:
-                            "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
-                    });
-                }
             },
             HashAlgorithm::Sha1 => {
-                #[cfg(feature = "signatures")]
-                {
-                    Box::new(Sha1Hasher::new())
-                }
-                #[cfg(not(feature = "signatures"))]
                 {
                     return Err(Error::Backend("SHA-1 requires the 'signatures' cargo feature"));
                 }
@@ -95,11 +78,6 @@ impl CryptoProvider for RustCryptoProvider {
     }
 
     fn signer(&self, _key: &SigningKeyMaterial<'_>) -> Result<Box<dyn Signer>> {
-        #[cfg(feature = "signatures")]
-        {
-            signing::build_signer(_key)
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             Err(Error::Backend("signing requires the 'signatures' cargo feature"))
         }
@@ -112,16 +90,13 @@ impl CryptoProvider for RustCryptoProvider {
 // crypto module.
 // ---------------------------------------------------------------------------
 
-#[cfg(legacy_crypto)]
 struct Md5Hasher(md5::Md5);
-#[cfg(legacy_crypto)]
 impl Md5Hasher {
     fn new() -> Self {
         use md5::Digest;
         Self(md5::Md5::new())
     }
 }
-#[cfg(legacy_crypto)]
 impl Hasher for Md5Hasher {
     fn update(&mut self, data: &[u8]) {
         use md5::Digest;
@@ -133,32 +108,6 @@ impl Hasher for Md5Hasher {
     }
     fn algorithm(&self) -> HashAlgorithm {
         HashAlgorithm::Md5
-    }
-}
-
-#[cfg(feature = "signatures")]
-struct Sha1Hasher(sha1::Sha1);
-
-#[cfg(feature = "signatures")]
-impl Sha1Hasher {
-    fn new() -> Self {
-        use sha1::Digest;
-        Self(sha1::Sha1::new())
-    }
-}
-
-#[cfg(feature = "signatures")]
-impl Hasher for Sha1Hasher {
-    fn update(&mut self, data: &[u8]) {
-        use sha1::Digest;
-        self.0.update(data);
-    }
-    fn finalize(self: Box<Self>) -> Vec<u8> {
-        use sha1::Digest;
-        self.0.finalize().to_vec()
-    }
-    fn algorithm(&self) -> HashAlgorithm {
-        HashAlgorithm::Sha1
     }
 }
 
@@ -256,17 +205,7 @@ impl SymmetricCipher for RustSymmetric {
         }
     }
 
-    #[cfg_attr(not(legacy_crypto), allow(unused_variables))]
     fn rc4(&self, key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        #[cfg(not(legacy_crypto))]
-        {
-            Err(Error::AlgorithmNotPermitted {
-                kind: crate::crypto::error::AlgorithmKind::SymmetricCipher,
-                name: "RC4",
-                reason: "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
-            })
-        }
-        #[cfg(legacy_crypto)]
         {
             if key.is_empty() || key.len() > 256 {
                 return Err(Error::InvalidInput("RC4 key must be 1..=256 bytes"));
@@ -369,182 +308,6 @@ where
 
 struct RustVerifier;
 
-#[cfg(feature = "signatures")]
-impl SignatureVerifier for RustVerifier {
-    /// Verifies a PKCS#1 v1.5 signature.
-    ///
-    /// `message` is the raw bytes to verify — the same convention as
-    /// `verify_rsa_pss` / `verify_ecdsa`. We hash it with `hash` here
-    /// and build the DigestInfo before calling
-    /// `rsa::Pkcs1v15Sign::new_unprefixed()`.
-    fn verify_rsa_pkcs1v15(
-        &self,
-        pubkey: &RsaPublicKey<'_>,
-        hash: HashAlgorithm,
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<()> {
-        use crate::signatures::crypto::digest_info_prefix;
-        use rsa::pkcs1v15::Pkcs1v15Sign;
-        use rsa::PublicKey as RcRsa;
-
-        let (oid, digest) = match hash {
-            HashAlgorithm::Sha1 => {
-                use sha1::Digest as _;
-                (der::oid::db::rfc5912::ID_SHA_1, sha1::Sha1::digest(message).to_vec())
-            },
-            HashAlgorithm::Sha256 => {
-                use sha2::Digest as _;
-                (der::oid::db::rfc5912::ID_SHA_256, sha2::Sha256::digest(message).to_vec())
-            },
-            HashAlgorithm::Sha384 => {
-                use sha2::Digest as _;
-                (der::oid::db::rfc5912::ID_SHA_384, sha2::Sha384::digest(message).to_vec())
-            },
-            HashAlgorithm::Sha512 => {
-                use sha2::Digest as _;
-                (der::oid::db::rfc5912::ID_SHA_512, sha2::Sha512::digest(message).to_vec())
-            },
-            HashAlgorithm::Md5 => {
-                return Err(Error::Verification(
-                    "MD5 not supported for RSA-PKCS#1-v1.5 signature verification",
-                ));
-            },
-        };
-
-        let prefix = digest_info_prefix(oid)
-            .ok_or(Error::Backend("no DigestInfo prefix table entry for selected hash"))?;
-        let mut digest_info = Vec::with_capacity(prefix.len() + digest.len());
-        digest_info.extend_from_slice(prefix);
-        digest_info.extend_from_slice(&digest);
-
-        let n = rsa::BoxedUint::from_be_slice_vartime(pubkey.modulus_be);
-        let e = rsa::BoxedUint::from_be_slice_vartime(pubkey.exponent_be);
-        let key =
-            RcRsa::new(n, e).map_err(|_| Error::InvalidInput("invalid RSA modulus/exponent"))?;
-        key.verify(Pkcs1v15Sign::new_unprefixed(), &digest_info, signature)
-            .map_err(|_| Error::Verification("RSA-PKCS#1-v1.5 signature did not verify"))
-    }
-
-    fn verify_rsa_pss(
-        &self,
-        pubkey: &RsaPublicKey<'_>,
-        hash: HashAlgorithm,
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<()> {
-        use rsa::pss::{Signature as PssSignature, VerifyingKey};
-        use rsa::signature::Verifier;
-        use rsa::PublicKey as RcRsa;
-
-        let n = rsa::BoxedUint::from_be_slice_vartime(pubkey.modulus_be);
-        let e = rsa::BoxedUint::from_be_slice_vartime(pubkey.exponent_be);
-        let key =
-            RcRsa::new(n, e).map_err(|_| Error::InvalidInput("invalid RSA modulus/exponent"))?;
-        let sig = PssSignature::try_from(signature)
-            .map_err(|_| Error::InvalidInput("malformed RSA-PSS signature bytes"))?;
-        let ok = match hash {
-            HashAlgorithm::Sha256 => VerifyingKey::<sha2::Sha256>::new(key)
-                .verify(message, &sig)
-                .is_ok(),
-            HashAlgorithm::Sha384 => VerifyingKey::<sha2::Sha384>::new(key)
-                .verify(message, &sig)
-                .is_ok(),
-            HashAlgorithm::Sha512 => VerifyingKey::<sha2::Sha512>::new(key)
-                .verify(message, &sig)
-                .is_ok(),
-            HashAlgorithm::Sha1 | HashAlgorithm::Md5 => {
-                // Mirrors `cms_verify.rs:160-162` — the rsa 0.9 +
-                // sha1 0.11 / md-5 0.11 trait-bound mismatch makes
-                // these unreachable in this provider; FIPS provider
-                // also rejects them.
-                return Err(Error::Backend(
-                    "SHA-1 / MD5 RSA-PSS not supported by RustCryptoProvider \
-                     (rsa 0.9 ↔ sha1 0.11 / md-5 0.11 digest-trait mismatch)",
-                ));
-            },
-        };
-        if ok {
-            Ok(())
-        } else {
-            Err(Error::Verification("RSA-PSS signature did not verify"))
-        }
-    }
-
-    fn verify_ecdsa(
-        &self,
-        curve: EcCurve,
-        pubkey_sec1: &[u8],
-        message: &[u8],
-        signature_der: &[u8],
-    ) -> Result<()> {
-        match curve {
-            EcCurve::P256 => {
-                use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
-                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
-                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-256 public key"))?;
-                let sig = Signature::from_der(signature_der)
-                    .map_err(|_| Error::InvalidInput("malformed P-256 ECDSA signature DER"))?;
-                vk.verify(message, &sig)
-                    .map_err(|_| Error::Verification("P-256 ECDSA signature did not verify"))
-            },
-            EcCurve::P384 => {
-                use p384::ecdsa::{signature::Verifier, Signature, VerifyingKey};
-                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
-                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-384 public key"))?;
-                let sig = Signature::from_der(signature_der)
-                    .map_err(|_| Error::InvalidInput("malformed P-384 ECDSA signature DER"))?;
-                vk.verify(message, &sig)
-                    .map_err(|_| Error::Verification("P-384 ECDSA signature did not verify"))
-            },
-        }
-    }
-
-    fn verify_ecdsa_with_hash(
-        &self,
-        curve: EcCurve,
-        hash: HashAlgorithm,
-        pubkey_sec1: &[u8],
-        message: &[u8],
-        signature_der: &[u8],
-    ) -> Result<()> {
-        use sha2::Digest;
-        // The digest is taken here, with the hash the signature names, and
-        // checked as a prehash: the key's curve does not fix the hash.
-        let digest: Vec<u8> = match hash {
-            HashAlgorithm::Sha256 => sha2::Sha256::digest(message).to_vec(),
-            HashAlgorithm::Sha384 => sha2::Sha384::digest(message).to_vec(),
-            HashAlgorithm::Sha512 => sha2::Sha512::digest(message).to_vec(),
-            _ => {
-                return Err(Error::Backend(
-                    "ECDSA verification supports SHA-256, SHA-384 and SHA-512",
-                ))
-            },
-        };
-        match curve {
-            EcCurve::P256 => {
-                use p256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
-                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
-                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-256 public key"))?;
-                let sig = Signature::from_der(signature_der)
-                    .map_err(|_| Error::InvalidInput("malformed P-256 ECDSA signature DER"))?;
-                vk.verify_prehash(&digest, &sig)
-                    .map_err(|_| Error::Verification("P-256 ECDSA signature did not verify"))
-            },
-            EcCurve::P384 => {
-                use p384::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
-                let vk = VerifyingKey::from_sec1_bytes(pubkey_sec1)
-                    .map_err(|_| Error::InvalidInput("invalid SEC1 P-384 public key"))?;
-                let sig = Signature::from_der(signature_der)
-                    .map_err(|_| Error::InvalidInput("malformed P-384 ECDSA signature DER"))?;
-                vk.verify_prehash(&digest, &sig)
-                    .map_err(|_| Error::Verification("P-384 ECDSA signature did not verify"))
-            },
-        }
-    }
-}
-
-#[cfg(not(feature = "signatures"))]
 impl SignatureVerifier for RustVerifier {
     fn verify_rsa_pkcs1v15(
         &self,
@@ -578,84 +341,6 @@ impl SignatureVerifier for RustVerifier {
 // ---------------------------------------------------------------------------
 // Signing — gated on the `signatures` feature.
 // ---------------------------------------------------------------------------
-
-/// PKCS#1 v1.5 signing only — matches the existing
-/// `src/signatures/signer.rs::create_pkcs7_signature` path (which
-/// passes a pre-built DigestInfo to `Pkcs1v15Sign::new_unprefixed()`).
-/// PSS signing isn't implemented here because no in-tree caller
-/// produces it today; FIPS deployments that need PSS sign should use
-/// [`super::AwsLcProvider`] in Phase 6.
-#[cfg(feature = "signatures")]
-mod signing {
-    use super::*;
-    use rsa::pkcs1v15::Pkcs1v15Sign;
-    use rsa::pkcs8::DecodePrivateKey;
-    use rsa::PrivateKey as RsaPrivateKey;
-
-    pub(super) fn build_signer(key: &SigningKeyMaterial<'_>) -> Result<Box<dyn Signer>> {
-        let (priv_key, algo, scheme) = match key {
-            SigningKeyMaterial::Pkcs8Der { algo, bytes } => match algo.asym {
-                AsymmetricAlgorithm::Rsa(scheme) => {
-                    let pk = RsaPrivateKey::from_pkcs8_der(bytes)
-                        .map_err(|_| Error::InvalidInput("invalid PKCS#8 RSA private key"))?;
-                    (pk, *algo, scheme)
-                },
-                AsymmetricAlgorithm::Ecdsa(_) => {
-                    return Err(Error::Backend(
-                        "ECDSA signing not yet implemented in RustCryptoProvider",
-                    ));
-                },
-            },
-            SigningKeyMaterial::Pkcs1Der {
-                scheme,
-                hash,
-                bytes,
-            } => {
-                use rsa::pkcs1::DecodeRsaPrivateKey;
-                let pk = RsaPrivateKey::from_pkcs1_der(bytes)
-                    .map_err(|_| Error::InvalidInput("invalid PKCS#1 RSA private key"))?;
-                let algo = SigningAlgorithm {
-                    asym: AsymmetricAlgorithm::Rsa(*scheme),
-                    hash: *hash,
-                };
-                (pk, algo, *scheme)
-            },
-        };
-
-        if !matches!(scheme, RsaScheme::Pkcs1v15) {
-            return Err(Error::Backend(
-                "RustCryptoProvider only signs RSA-PKCS#1-v1.5; use AwsLcProvider for PSS sign",
-            ));
-        }
-
-        Ok(Box::new(RsaSigner {
-            key: priv_key,
-            algo,
-        }))
-    }
-
-    struct RsaSigner {
-        key: RsaPrivateKey,
-        algo: SigningAlgorithm,
-    }
-
-    impl Signer for RsaSigner {
-        fn algorithm(&self) -> SigningAlgorithm {
-            self.algo
-        }
-
-        /// `message` is a pre-built DigestInfo (algo OID prefix +
-        /// hashed bytes); raw RSA is applied via
-        /// `Pkcs1v15Sign::new_unprefixed`. Mirrors the call shape used
-        /// at `src/signatures/signer.rs:226` so Phase 4's switchover
-        /// is mechanical.
-        fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-            self.key
-                .sign(Pkcs1v15Sign::new_unprefixed(), message)
-                .map_err(|_| Error::Backend("RSA-PKCS#1-v1.5 signing failed"))
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Tests — provider behaviour against fixed vectors.

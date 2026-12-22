@@ -452,10 +452,6 @@ pub struct GlyphTables {
     byte_chars: ByteChars,
     /// [`FontInfo::embedded_program_has_glyph_names`], answered once.
     has_glyph_names: std::sync::OnceLock<bool>,
-    /// [`FontInfo::embedded_render_face`], made when first asked. Charged in
-    /// [`FontInfo::retained_bytes`] at its largest.
-    #[cfg(feature = "rendering")]
-    render_face: std::sync::OnceLock<Option<Arc<dyn std::any::Any + Send + Sync>>>,
     /// [`FontInfo::type1_program`], parsed when first asked.
     type1_program: std::sync::OnceLock<Option<Arc<super::type1_program::Type1Program>>>,
     /// The glyph of each code of a symbolic simple TrueType font
@@ -1852,23 +1848,6 @@ impl FontInfo {
         }
         let program = self.type1_program()?;
         self.type1_glyph_name(code, &program)
-    }
-
-    /// A renderer's parsed form of the font's embedded program, made by
-    /// `make` from the program's bytes the first time it is asked for and
-    /// kept for the life of the font, so every text run drawn with the font
-    /// shares it. `None` when the font embeds no program, `make` declines it,
-    /// or it was first made as another type.
-    #[cfg(feature = "rendering")]
-    pub(crate) fn embedded_render_face<T: std::any::Any + Send + Sync>(
-        &self,
-        make: impl FnOnce(&Arc<Vec<u8>>) -> Option<T>,
-    ) -> Option<Arc<T>> {
-        let made = self.glyph_tables.render_face.get_or_init(|| {
-            let data = self.embedded_font_data.as_ref()?;
-            make(data).map(|face| Arc::new(face) as Arc<dyn std::any::Any + Send + Sync>)
-        });
-        made.clone()?.downcast::<T>().ok()
     }
 
     /// The font's embedded Type 1 program (`/FontFile`, §9.9), parsed once
@@ -9040,7 +9019,6 @@ fn is_non_sensible_symbol(s: &str) -> bool {
 // Removed old implementation - replaced with compact AGL lookup above
 // Old code: ~350 lines of match arms with ~200 hardcoded glyphs
 // New code: 4281 glyphs from official Adobe Glyph List via perfect hash map
-#[allow(dead_code)]
 fn _old_glyph_name_to_unicode_removed() {
     // This function body intentionally left empty.
     // The old match-based implementation has been replaced with

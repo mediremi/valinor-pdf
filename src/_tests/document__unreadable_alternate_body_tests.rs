@@ -37,17 +37,6 @@ fn test_an_unreadable_second_definition_does_not_null_the_object_the_table_gave(
     );
 }
 
-#[cfg(feature = "signatures")]
-#[test]
-fn test_enumerating_signatures_twice_answers_the_same() {
-    use crate::signatures::enumerate_signatures;
-
-    let doc = PdfDocument::from_bytes(two_definitions_of_the_catalog()).unwrap();
-    let first = format!("{:?}", enumerate_signatures(&doc));
-    let second = format!("{:?}", enumerate_signatures(&doc));
-    assert_eq!(first, second, "one document, one answer, asked twice");
-}
-
 /// A file whose cross-reference entry for the page tree points past the end
 /// of the file (a table written for a longer file), the objects themselves
 /// intact.

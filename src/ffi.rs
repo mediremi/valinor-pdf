@@ -4,7 +4,6 @@
 //! and C# (P/Invoke) bindings can link against. The compiled `libpdf_oxide.so` / `.dylib` / `.dll`
 //! exports these symbols when built as a cdylib.
 #![allow(missing_docs)]
-#![allow(dead_code)]
 #![allow(unused_variables)]
 #![allow(unused_mut)]
 #![allow(non_snake_case)]
@@ -705,15 +704,6 @@ pub extern "C" fn pdf_oxide_crypto_fips_available() -> i32 {
 #[no_mangle]
 pub extern "C" fn pdf_oxide_crypto_use_fips() -> i32 {
     ffi_guard(ptr::null_mut(), -1, || {
-        #[cfg(feature = "fips")]
-        {
-            use std::sync::Arc;
-            match crate::crypto::set_provider(Arc::new(crate::crypto::AwsLcProvider::new())) {
-                Ok(()) => 0,
-                Err(_) => 2,
-            }
-        }
-        #[cfg(not(feature = "fips"))]
         {
             1
         }
@@ -1205,7 +1195,6 @@ pub extern "C" fn pdf_document_open_from_docx_bytes(
             return ptr::null_mut();
         }
         let bytes = raw_slice(data, len);
-        #[cfg(not(feature = "office"))]
         {
             let _ = bytes;
             set_error(
@@ -1215,23 +1204,6 @@ pub extern "C" fn pdf_document_open_from_docx_bytes(
                 )),
             );
             ptr::null_mut()
-        }
-        #[cfg(feature = "office")]
-        match crate::converters::office::OfficeConverter::new().convert_docx_bytes(bytes) {
-            Ok(pdf_bytes) => match PdfDocument::from_bytes(pdf_bytes) {
-                Ok(doc) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(doc)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            },
-            Err(e) => {
-                set_error(error_code, classify_error(&e));
-                ptr::null_mut()
-            },
         }
     })
 }
@@ -1249,7 +1221,6 @@ pub extern "C" fn pdf_document_open_from_pptx_bytes(
             return ptr::null_mut();
         }
         let bytes = raw_slice(data, len);
-        #[cfg(not(feature = "office"))]
         {
             let _ = bytes;
             set_error(
@@ -1259,23 +1230,6 @@ pub extern "C" fn pdf_document_open_from_pptx_bytes(
                 )),
             );
             ptr::null_mut()
-        }
-        #[cfg(feature = "office")]
-        match crate::converters::office::OfficeConverter::new().convert_pptx_bytes(bytes) {
-            Ok(pdf_bytes) => match PdfDocument::from_bytes(pdf_bytes) {
-                Ok(doc) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(doc)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            },
-            Err(e) => {
-                set_error(error_code, classify_error(&e));
-                ptr::null_mut()
-            },
         }
     })
 }
@@ -1293,7 +1247,6 @@ pub extern "C" fn pdf_document_open_from_xlsx_bytes(
             return ptr::null_mut();
         }
         let bytes = raw_slice(data, len);
-        #[cfg(not(feature = "office"))]
         {
             let _ = bytes;
             set_error(
@@ -1303,23 +1256,6 @@ pub extern "C" fn pdf_document_open_from_xlsx_bytes(
                 )),
             );
             ptr::null_mut()
-        }
-        #[cfg(feature = "office")]
-        match crate::converters::office::OfficeConverter::new().convert_xlsx_bytes(bytes) {
-            Ok(pdf_bytes) => match PdfDocument::from_bytes(pdf_bytes) {
-                Ok(doc) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(doc)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            },
-            Err(e) => {
-                set_error(error_code, classify_error(&e));
-                ptr::null_mut()
-            },
         }
     })
 }
@@ -4948,41 +4884,6 @@ pub extern "C" fn pdf_barcode_get_svg(
             set_error(error_code, ERR_INVALID_ARG);
             return ptr::null_mut();
         }
-        #[cfg(feature = "barcodes")]
-        {
-            let bc = handle_ref(barcode_handle);
-            let result = if bc.format == 100 {
-                BarcodeGenerator::generate_qr_svg(&bc.source_data, &QrCodeOptions::default())
-            } else {
-                let barcode_type = match bc.format {
-                    0 => BarcodeType::Code128,
-                    1 => BarcodeType::Code39,
-                    2 => BarcodeType::Ean13,
-                    3 => BarcodeType::Ean8,
-                    4 => BarcodeType::UpcA,
-                    5 => BarcodeType::Itf,
-                    6 => BarcodeType::Code93,
-                    7 => BarcodeType::Codabar,
-                    _ => BarcodeType::Code128,
-                };
-                BarcodeGenerator::generate_1d_svg(
-                    barcode_type,
-                    &bc.source_data,
-                    &BarcodeOptions::default(),
-                )
-            };
-            match result {
-                Ok(svg) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    to_c_string(&svg)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "barcodes"))]
         {
             set_error(error_code, _ERR_UNSUPPORTED);
             ptr::null_mut()
@@ -5084,13 +4985,6 @@ pub extern "C" fn pdf_barcode_free(handle: *mut FfiBarcodeImage) {
 
 // ─── Signatures ─────────────────────────────────────────────────────────────
 
-/// Opaque handle for SignatureInfo extracted from a PDF
-#[cfg(feature = "signatures")]
-pub struct FfiSignatureInfo {
-    info: crate::signatures::SignatureInfo,
-}
-
-#[cfg(not(feature = "signatures"))]
 pub struct FfiSignatureInfo {
     _dummy: (),
 }
@@ -5103,42 +4997,6 @@ pub extern "C" fn pdf_certificate_load_from_bytes(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if cert_bytes.is_null() || cert_len <= 0 {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let data = raw_slice(cert_bytes, cert_len as usize);
-            let pwd = if password.is_null() {
-                ""
-            } else {
-                c_str(password).unwrap_or("")
-            };
-            // A bare DER X.509 certificate loads as an inspection-only
-            // credential (subject, issuer, validity); it carries no key and the
-            // signing entry points refuse it. Anything else is expected to be a
-            // PKCS#12 container, and a container that does not open — wrong
-            // password, no private key, not PKCS#12 at all — is an error, not a
-            // fall-through to a key-less credential handed back as success
-            //. Signing is a security operation and fails closed.
-            if let Ok(creds) = crate::signatures::SigningCredentials::from_der(data.to_vec()) {
-                set_error(error_code, ERR_SUCCESS);
-                return into_handle(creds) as *mut std::ffi::c_void;
-            }
-            match crate::signatures::SigningCredentials::from_pkcs12(data, pwd) {
-                Ok(creds) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(creds) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    log::warn!("pdf_certificate_load_from_bytes: {e}");
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (cert_bytes, cert_len, password);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5157,26 +5015,6 @@ pub unsafe extern "C" fn pdf_certificate_load_from_pem(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            let Some(cert_str) = read_cstr_or_fail(cert_pem, error_code) else {
-                return ptr::null_mut();
-            };
-            let Some(key_str) = read_cstr_or_fail(key_pem, error_code) else {
-                return ptr::null_mut();
-            };
-            match crate::signatures::SigningCredentials::from_pem(&cert_str, &key_str) {
-                Ok(creds) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(creds) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (cert_pem, key_pem);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5202,54 +5040,6 @@ pub extern "C" fn pdf_document_sign(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            use crate::signatures::{sign_pdf_bytes, SignOptions};
-            if document_handle.is_null() || certificate_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let doc = handle_mut(document_handle as *mut PdfDocument);
-            let creds =
-                handle_ref(certificate_handle as *const crate::signatures::SigningCredentials);
-            // The bytes the document was opened from, read whole (from its
-            // file, after checking the file is unchanged, when it has one).
-            let source = match doc.source_bytes() {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    return -1;
-                },
-            };
-            if source.is_empty() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let reason_str = c_str_lossy(reason);
-            let location_str = c_str_lossy(location);
-            let opts = SignOptions {
-                reason: reason_str,
-                location: location_str,
-                ..Default::default()
-            };
-            // The handle becomes the signed document: its bytes and what is
-            // read from them agree, so `pdf_document_get_source_bytes`
-            // returns the signed file and every read sees its revision.
-            match sign_pdf_bytes(&source, creds, opts).and_then(PdfDocument::from_bytes) {
-                Ok(mut signed) => {
-                    // The handle's parser settings (strict mode) carry over.
-                    signed.set_parser_options(doc.parser_options());
-                    *doc = signed;
-                    set_error(error_code, ERR_SUCCESS);
-                    0
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (document_handle, certificate_handle, reason, location);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5275,32 +5065,6 @@ pub unsafe extern "C" fn pdf_sign_bytes(
     error_code: *mut i32,
 ) -> *mut u8 {
     ffi_guard_len(error_code, out_len, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            use crate::signatures::{sign_pdf_bytes, SignOptions};
-            if pdf_data.is_null() || certificate_handle.is_null() || out_len.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let data = raw_slice(pdf_data, pdf_len);
-            let creds =
-                handle_ref(certificate_handle as *const crate::signatures::SigningCredentials);
-            let reason_str = c_str_lossy(reason);
-            let location_str = c_str_lossy(location);
-            let opts = SignOptions {
-                reason: reason_str,
-                location: location_str,
-                ..Default::default()
-            };
-            match sign_pdf_bytes(data, creds, opts) {
-                Ok(signed) => ffi_bytes_out(signed, out_len, error_code),
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (pdf_data, pdf_len, certificate_handle, reason, location, out_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5337,38 +5101,6 @@ pub unsafe extern "C" fn pdf_sign_bytes_into_field(
     error_code: *mut i32,
 ) -> *mut u8 {
     ffi_guard_len(error_code, out_len, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            use crate::signatures::{sign_pdf_bytes_targeted, SignOptions, SignTarget};
-            if pdf_data.is_null()
-                || certificate_handle.is_null()
-                || field_name.is_null()
-                || out_len.is_null()
-            {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let Some(field) = read_cstr_or_fail(field_name, error_code) else {
-                return ptr::null_mut();
-            };
-            let data = raw_slice(pdf_data, pdf_len);
-            let creds =
-                handle_ref(certificate_handle as *const crate::signatures::SigningCredentials);
-            let opts = SignOptions {
-                reason: c_str_lossy(reason),
-                location: c_str_lossy(location),
-                ..Default::default()
-            };
-            let target = SignTarget::new().into_field(field);
-            match sign_pdf_bytes_targeted(data, creds, opts, &target) {
-                Ok(signed) => ffi_bytes_out(signed, out_len, error_code),
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (pdf_data, pdf_len, certificate_handle, field_name, reason, location, out_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5383,25 +5115,6 @@ pub extern "C" fn pdf_document_get_signature_count(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if document_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let doc = handle_ref(document_handle as *const PdfDocument);
-            match crate::signatures::count_signatures(doc) {
-                Ok(n) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    n as i32
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = document_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5417,31 +5130,6 @@ pub extern "C" fn pdf_document_get_signature(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if document_handle.is_null() || index < 0 {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let doc = handle_ref(document_handle as *const PdfDocument);
-            match crate::signatures::enumerate_signatures(doc) {
-                Ok(list) => match list.into_iter().nth(index as usize) {
-                    Some(info) => {
-                        set_error(error_code, ERR_SUCCESS);
-                        into_handle(FfiSignatureInfo { info }) as *mut std::ffi::c_void
-                    },
-                    None => {
-                        set_error(error_code, ERR_INVALID_ARG);
-                        ptr::null_mut()
-                    },
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (document_handle, index);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5476,37 +5164,6 @@ pub extern "C" fn pdf_signature_verify(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if signature_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let ffi = handle_ref(signature_handle as *const FfiSignatureInfo);
-            let Some(contents) = ffi.info.contents() else {
-                set_error(error_code, _ERR_UNSUPPORTED);
-                return -1;
-            };
-            match crate::signatures::verify_signer(contents) {
-                Ok(crate::signatures::SignerVerify::Valid) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    1
-                },
-                Ok(crate::signatures::SignerVerify::Invalid) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    0
-                },
-                Ok(crate::signatures::SignerVerify::Unknown) => {
-                    set_error(error_code, _ERR_UNSUPPORTED);
-                    -1
-                },
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = signature_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5549,41 +5206,6 @@ pub extern "C" fn pdf_signature_verify_detached(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if signature_handle.is_null() || pdf_data.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let ffi = handle_ref(signature_handle as *const FfiSignatureInfo);
-            let pdf_slice = raw_slice(pdf_data, pdf_len);
-            // The same rules as the verifier: a range that starts the file
-            // and leaves out exactly /Contents, a signature over the whole
-            // file, and the SubFilter's own check.
-            match crate::signatures::verify_detached(pdf_slice, &ffi.info) {
-                Ok(crate::signatures::DetachedVerdict::Intact) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    1
-                },
-                Ok(crate::signatures::DetachedVerdict::Modified) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    2
-                },
-                Ok(crate::signatures::DetachedVerdict::Invalid) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    0
-                },
-                Ok(crate::signatures::DetachedVerdict::Unknown) => {
-                    set_error(error_code, _ERR_UNSUPPORTED);
-                    -1
-                },
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (signature_handle, pdf_data, pdf_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5611,47 +5233,6 @@ pub extern "C" fn pdf_document_verify_all_signatures(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            use crate::signatures::DocumentSignatureVerdict as Verdict;
-            if document_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let doc = handle_ref(document_handle as *const PdfDocument);
-            let verdict = match crate::signatures::verify_all_signatures(doc) {
-                Ok(verdict) => verdict,
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    return -1;
-                },
-            };
-            match verdict {
-                Verdict::Intact => {
-                    set_error(error_code, ERR_SUCCESS);
-                    1
-                },
-                Verdict::Modified => {
-                    set_error(error_code, ERR_SUCCESS);
-                    2
-                },
-                Verdict::Invalid | Verdict::CertificationBroken => {
-                    set_error(error_code, ERR_SUCCESS);
-                    0
-                },
-                Verdict::NoSignatures => {
-                    set_error(error_code, ERR_SUCCESS);
-                    -1
-                },
-                // `Verdict` is non-exhaustive: a kind of verdict added later
-                // is not a pass.
-                _ => {
-                    set_error(error_code, _ERR_UNSUPPORTED);
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = document_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5666,17 +5247,6 @@ pub extern "C" fn pdf_signature_get_signer_name(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if sig.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let info = handle_ref(sig);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string_opt(info.info.signer_name.clone())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = sig;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5691,21 +5261,6 @@ pub extern "C" fn pdf_signature_get_signing_time(
     error_code: *mut i32,
 ) -> i64 {
     ffi_guard(error_code, 0, || {
-        #[cfg(feature = "signatures")]
-        {
-            if sig.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return 0;
-            }
-            let info = handle_ref(sig);
-            set_error(error_code, ERR_SUCCESS);
-            info.info
-                .signing_time
-                .as_deref()
-                .and_then(crate::signatures::parse_pdf_date_to_epoch)
-                .unwrap_or(0)
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = sig;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5720,17 +5275,6 @@ pub extern "C" fn pdf_signature_get_signing_reason(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if sig.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let info = handle_ref(sig);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string_opt(info.info.reason.clone())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = sig;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5745,17 +5289,6 @@ pub extern "C" fn pdf_signature_get_signing_location(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if sig.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let info = handle_ref(sig);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string_opt(info.info.location.clone())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = sig;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5770,39 +5303,6 @@ pub extern "C" fn pdf_signature_get_certificate(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if sig.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let info = handle_ref(sig as *const FfiSignatureInfo);
-            let contents = match info.info.contents.as_ref() {
-                Some(c) => c,
-                None => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return ptr::null_mut();
-                },
-            };
-            let cert_der = match crate::signatures::extract_signer_certificate_der(contents) {
-                Ok(d) => d,
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    return ptr::null_mut();
-                },
-            };
-            match crate::signatures::SigningCredentials::from_der(cert_der) {
-                Ok(creds) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(creds) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = sig;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5817,25 +5317,6 @@ pub extern "C" fn pdf_certificate_get_subject(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if cert.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let creds = handle_ref(cert as *const crate::signatures::SigningCredentials);
-            match creds.subject() {
-                Ok(s) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    to_c_string(&s)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = cert;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5850,25 +5331,6 @@ pub extern "C" fn pdf_certificate_get_issuer(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if cert.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let creds = handle_ref(cert as *const crate::signatures::SigningCredentials);
-            match creds.issuer() {
-                Ok(s) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    to_c_string(&s)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = cert;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5883,25 +5345,6 @@ pub extern "C" fn pdf_certificate_get_serial(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if cert.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let creds = handle_ref(cert as *const crate::signatures::SigningCredentials);
-            match creds.serial() {
-                Ok(s) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    to_c_string(&s)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = cert;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5948,29 +5391,6 @@ pub extern "C" fn pdf_certificate_is_valid(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, 0, || {
-        #[cfg(feature = "signatures")]
-        {
-            if cert.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return 0;
-            }
-            let creds = handle_ref(cert as *const crate::signatures::SigningCredentials);
-            match creds.is_valid() {
-                Ok(v) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    if v {
-                        1
-                    } else {
-                        0
-                    }
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    0
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = cert;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -5999,37 +5419,8 @@ pub extern "C" fn pdf_signature_free(handle: *mut FfiSignatureInfo) {
 // NEVER renumber. Adding a level later must append a new code only.
 // The single source of truth is `signatures::PadesLevel::code` /
 // `from_code` (asserted frozen in `pades/mod.rs` tests).
-
-/// Opaque handle for a parsed Document Security Store (`/DSS`), freed
-/// with [`pdf_dss_free`].
-#[cfg(feature = "signatures")]
-pub struct FfiDss {
-    dss: crate::signatures::DocumentSecurityStore,
-}
-#[cfg(not(feature = "signatures"))]
 pub struct FfiDss {
     _private: [u8; 0],
-}
-
-/// Gather a parallel-array of DER blobs (`ptrs[i]` of length `lens[i]`)
-/// into owned `Vec<Vec<u8>>`. Null inner pointers are skipped.
-///
-/// Callers must ensure `ptrs`/`lens`, when non-null, point to `n` valid
-/// entries (mirrors the safe-wrapper convention of [`raw_slice`]).
-#[cfg(feature = "signatures")]
-#[allow(unsafe_code)]
-fn gather_der_blobs(ptrs: *const *const u8, lens: *const usize, n: usize) -> Vec<Vec<u8>> {
-    if ptrs.is_null() || lens.is_null() || n == 0 {
-        return Vec::new();
-    }
-    // SAFETY: non-null, caller guarantees `n` valid entries per FFI contract.
-    let p = unsafe { std::slice::from_raw_parts(ptrs, n) };
-    let l = unsafe { std::slice::from_raw_parts(lens, n) };
-    p.iter()
-        .zip(l)
-        .filter(|(pp, _)| !pp.is_null())
-        .map(|(pp, &ll)| raw_slice(*pp, ll).to_vec())
-        .collect()
 }
 
 /// Sign raw PDF bytes at a PAdES baseline level. `level`: 0=B-B 1=B-T
@@ -6062,72 +5453,6 @@ pub unsafe extern "C" fn pdf_sign_bytes_pades(
     error_code: *mut i32,
 ) -> *mut u8 {
     ffi_guard_len(error_code, out_len, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            use crate::signatures::{sign_pdf_bytes_pades, RevocationMaterial, SignOptions};
-            if pdf_data.is_null() || certificate_handle.is_null() || out_len.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let Some(level_enum) = crate::signatures::PadesLevel::from_code(level) else {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            };
-            let data = raw_slice(pdf_data, pdf_len);
-            let creds =
-                handle_ref(certificate_handle as *const crate::signatures::SigningCredentials);
-            let opts = SignOptions {
-                reason: c_str_lossy(reason),
-                location: c_str_lossy(location),
-                ..Default::default()
-            };
-            let material = RevocationMaterial {
-                certificates: gather_der_blobs(certs, cert_lens, n_certs),
-                crls: gather_der_blobs(crls, crl_lens, n_crls),
-                ocsp_responses: gather_der_blobs(ocsps, ocsp_lens, n_ocsps),
-                ..Default::default()
-            };
-
-            // Build a TSA-fetch timestamper from `tsa_url` (B-T/B-LT). The
-            // core fail-closes with `Unsupported` if a timestamper is
-            // required but absent, so a missing URL / missing `tsa-client`
-            // feature surfaces as a clear error rather than a silent B-B.
-            #[cfg(feature = "tsa-client")]
-            let ts_closure: Option<
-                Box<dyn Fn(&[u8]) -> crate::error::Result<Vec<u8>>>,
-            > = c_str_lossy(tsa_url).map(|u| {
-                let client =
-                    crate::signatures::TsaClient::new(crate::signatures::TsaClientConfig::new(u));
-                Box::new(move |sig: &[u8]| {
-                    client
-                        .request_timestamp(sig)
-                        .map(|t| t.token_bytes().to_vec())
-                }) as Box<dyn Fn(&[u8]) -> crate::error::Result<Vec<u8>>>
-            });
-            #[cfg(not(feature = "tsa-client"))]
-            let ts_closure: Option<
-                Box<dyn Fn(&[u8]) -> crate::error::Result<Vec<u8>>>,
-            > = {
-                let _ = tsa_url;
-                None
-            };
-
-            match sign_pdf_bytes_pades(
-                data,
-                creds,
-                opts,
-                level_enum,
-                ts_closure.as_deref(),
-                &material,
-            ) {
-                Ok(signed) => ffi_bytes_out(signed, out_len, error_code),
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (
                 pdf_data,
@@ -6240,17 +5565,6 @@ pub extern "C" fn pdf_signature_get_pades_level(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if signature_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let ffi = handle_ref(signature_handle as *const FfiSignatureInfo);
-            set_error(error_code, ERR_SUCCESS);
-            crate::signatures::classify_pades_level(&ffi.info, None).code()
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = signature_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6269,29 +5583,6 @@ pub extern "C" fn pdf_document_get_dss(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if document_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let doc = handle_ref(document_handle as *const PdfDocument);
-            match crate::signatures::read_dss(doc) {
-                Ok(Some(dss)) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiDss { dss }) as *mut std::ffi::c_void
-                },
-                Ok(None) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    ptr::null_mut()
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = document_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6314,30 +5605,6 @@ pub extern "C" fn pdf_document_has_timestamp(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if document_handle.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let doc = handle_ref(document_handle as *const PdfDocument);
-            // The two markers `has_document_timestamp` looks for, searched in
-            // the document's bytes a window at a time.
-            let found = doc
-                .source_contains(b"/DocTimeStamp")
-                .and_then(|has| Ok(has && doc.source_contains(b"/ETSI.RFC3161")?));
-            match found {
-                Ok(found) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    i32::from(found)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = document_handle;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6346,88 +5613,23 @@ pub extern "C" fn pdf_document_has_timestamp(
     })
 }
 
-#[cfg(feature = "signatures")]
-macro_rules! dss_count_fn {
-    ($name:ident, $field:ident) => {
-        /// Number of entries; `-1` if the handle is null.
-        #[no_mangle]
-        pub extern "C" fn $name(dss: *const std::ffi::c_void) -> i32 {
-            ffi_guard(ptr::null_mut(), -1, || {
-                if dss.is_null() {
-                    return -1;
-                }
-                handle_ref(dss as *const FfiDss).dss.$field.len() as i32
-            })
-        }
-    };
-}
-#[cfg(feature = "signatures")]
-dss_count_fn!(pdf_dss_cert_count, certificates);
-#[cfg(feature = "signatures")]
-dss_count_fn!(pdf_dss_crl_count, crls);
-#[cfg(feature = "signatures")]
-dss_count_fn!(pdf_dss_ocsp_count, ocsp_responses);
-#[cfg(feature = "signatures")]
-dss_count_fn!(pdf_dss_vri_count, vri);
-
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_cert_count(_dss: *const std::ffi::c_void) -> i32 {
     ffi_guard(ptr::null_mut(), -1, || -1)
 }
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_crl_count(_dss: *const std::ffi::c_void) -> i32 {
     ffi_guard(ptr::null_mut(), -1, || -1)
 }
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_ocsp_count(_dss: *const std::ffi::c_void) -> i32 {
     ffi_guard(ptr::null_mut(), -1, || -1)
 }
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_vri_count(_dss: *const std::ffi::c_void) -> i32 {
     ffi_guard(ptr::null_mut(), -1, || -1)
 }
 
-#[cfg(feature = "signatures")]
-macro_rules! dss_get_fn {
-    ($name:ident, $field:ident) => {
-        /// Copy the i-th DER blob into a `malloc`'d buffer (free with
-        /// [`free_bytes`]); `NULL` + error on out-of-range/null.
-        #[no_mangle]
-        pub extern "C" fn $name(
-            dss: *const std::ffi::c_void,
-            index: i32,
-            out_len: *mut usize,
-            error_code: *mut i32,
-        ) -> *mut u8 {
-            ffi_guard_len(error_code, out_len, ptr::null_mut(), || {
-                if dss.is_null() || index < 0 {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return ptr::null_mut();
-                }
-                let d = handle_ref(dss as *const FfiDss);
-                match d.dss.$field.get(index as usize) {
-                    Some(der) => ffi_bytes_out(der.clone(), out_len, error_code),
-                    None => {
-                        set_error(error_code, ERR_INVALID_ARG);
-                        ptr::null_mut()
-                    },
-                }
-            })
-        }
-    };
-}
-#[cfg(feature = "signatures")]
-dss_get_fn!(pdf_dss_get_cert, certificates);
-#[cfg(feature = "signatures")]
-dss_get_fn!(pdf_dss_get_crl, crls);
-#[cfg(feature = "signatures")]
-dss_get_fn!(pdf_dss_get_ocsp, ocsp_responses);
-
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_get_cert(
     _dss: *const std::ffi::c_void,
@@ -6444,7 +5646,6 @@ pub extern "C" fn pdf_dss_get_cert(
         ptr::null_mut()
     })
 }
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_get_crl(
     _dss: *const std::ffi::c_void,
@@ -6461,7 +5662,6 @@ pub extern "C" fn pdf_dss_get_crl(
         ptr::null_mut()
     })
 }
-#[cfg(not(feature = "signatures"))]
 #[no_mangle]
 pub extern "C" fn pdf_dss_get_ocsp(
     _dss: *const std::ffi::c_void,
@@ -6491,13 +5691,6 @@ pub extern "C" fn pdf_dss_free(dss: *mut std::ffi::c_void) {
 #[no_mangle]
 pub extern "C" fn pdf_certificate_free(handle: *mut std::ffi::c_void) {
     ffi_guard(ptr::null_mut(), (), || {
-        #[cfg(feature = "signatures")]
-        {
-            if !handle.is_null() {
-                free_handle(handle as *mut crate::signatures::SigningCredentials);
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = handle;
         }
@@ -6506,18 +5699,6 @@ pub extern "C" fn pdf_certificate_free(handle: *mut std::ffi::c_void) {
 
 // ─── Rendering ──────────────────────────────────────────────────────────────
 
-#[cfg(feature = "rendering")]
-use crate::rendering::{
-    self, ImageFormat as RenderImageFormat, RenderOptions as RustRenderOptions,
-    RenderedImage as RustRenderedImage, DEFAULT_MAX_OUTPUT_PIXELS as RENDER_MAX_OUTPUT_PIXELS,
-};
-
-#[cfg(feature = "rendering")]
-pub struct FfiRenderedImage {
-    inner: RustRenderedImage,
-}
-
-#[cfg(not(feature = "rendering"))]
 pub struct FfiRenderedImage {
     _dummy: (),
 }
@@ -6563,35 +5744,6 @@ pub extern "C" fn pdf_render_page(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let opts = RustRenderOptions {
-                dpi: 150,
-                format: fmt,
-                ..Default::default()
-            };
-            match rendering::render_page(d, page_index as usize, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (doc, page_index, format);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6625,55 +5777,6 @@ pub extern "C" fn pdf_render_page_with_options(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            if dpi <= 0 || !(1..=100).contains(&jpeg_quality) {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let background = if transparent_background != 0 {
-                None
-            } else {
-                Some([bg_r, bg_g, bg_b, bg_a])
-            };
-            // OCG layer filtering is exposed on the variant
-            // `pdf_render_page_with_options_ex` below — keeping this ABI stable.
-            let opts = RustRenderOptions {
-                max_output_pixels: RENDER_MAX_OUTPUT_PIXELS,
-                dpi: dpi as u32,
-                format: fmt,
-                background,
-                render_annotations: render_annotations != 0,
-                jpeg_quality: jpeg_quality as u8,
-                excluded_layers: std::collections::HashSet::new(),
-                oc_configuration: None,
-                scale_override: None,
-                intent: rendering::RenderIntent::Display,
-                strict_soft_masks: false,
-                thin_lines_at_least_one_pixel: true,
-            };
-            match rendering::render_page(d, page_index as usize, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (
                 doc,
@@ -6722,69 +5825,6 @@ pub extern "C" fn pdf_render_page_with_options_ex(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            if dpi <= 0 || !(1..=100).contains(&jpeg_quality) {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let background = if transparent_background != 0 {
-                None
-            } else {
-                Some([bg_r, bg_g, bg_b, bg_a])
-            };
-
-            let mut layers: std::collections::HashSet<String> = std::collections::HashSet::new();
-            if !excluded_layers.is_null() && excluded_layers_count > 0 {
-                for i in 0..excluded_layers_count {
-                    // Safety: caller-supplied pointer must point to an array of
-                    // at least `excluded_layers_count` C strings or be null.
-                    let entry: *const c_char = unsafe { *excluded_layers.add(i) };
-                    if entry.is_null() {
-                        continue;
-                    }
-                    if let Some(s) = c_str_lossy(entry) {
-                        layers.insert(s);
-                    }
-                }
-            }
-
-            let opts = RustRenderOptions {
-                max_output_pixels: RENDER_MAX_OUTPUT_PIXELS,
-                dpi: dpi as u32,
-                format: fmt,
-                background,
-                render_annotations: render_annotations != 0,
-                jpeg_quality: jpeg_quality as u8,
-                excluded_layers: layers,
-                oc_configuration: None,
-                scale_override: None,
-                intent: rendering::RenderIntent::Display,
-                strict_soft_masks: false,
-                thin_lines_at_least_one_pixel: true,
-            };
-            match rendering::render_page(d, page_index as usize, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (
                 doc,
@@ -6821,40 +5861,6 @@ pub extern "C" fn pdf_render_page_region(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let opts = RustRenderOptions {
-                dpi: 150,
-                format: fmt,
-                ..Default::default()
-            };
-            match rendering::render_page_region(
-                d,
-                page_index as usize,
-                (crop_x, crop_y, crop_width, crop_height),
-                &opts,
-            ) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (doc, page_index, crop_x, crop_y, crop_width, crop_height, format);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6872,36 +5878,6 @@ pub extern "C" fn pdf_render_page_zoom(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let dpi = (72.0 * zoom) as u32;
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let opts = RustRenderOptions {
-                dpi,
-                format: fmt,
-                ..Default::default()
-            };
-            match rendering::render_page(d, page_index as usize, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (doc, page_index, zoom, format);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6921,35 +5897,6 @@ pub extern "C" fn pdf_render_page_fit(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() || w <= 0 || h <= 0 {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let opts = RustRenderOptions {
-                dpi: 150,
-                format: fmt,
-                ..Default::default()
-            };
-            match rendering::render_page_fit(d, page_index as usize, w as u32, h as u32, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (doc, page_index, w, h, format);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -6967,35 +5914,6 @@ pub extern "C" fn pdf_render_page_thumbnail(
     error_code: *mut i32,
 ) -> *mut FfiRenderedImage {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc as *const _);
-            let fmt = if format == 1 {
-                RenderImageFormat::Jpeg
-            } else {
-                RenderImageFormat::Png
-            };
-            let opts = RustRenderOptions {
-                dpi: 72,
-                format: fmt,
-                ..Default::default()
-            };
-            match rendering::render_page(d, page_index as usize, &opts) {
-                Ok(img) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(FfiRenderedImage { inner: img })
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (doc, page_index, _size, format);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7064,16 +5982,6 @@ pub extern "C" fn pdf_get_rendered_image_width(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, 0, || {
-        #[cfg(feature = "rendering")]
-        {
-            if img.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return 0;
-            }
-            set_error(error_code, ERR_SUCCESS);
-            handle_ref(img).inner.width as i32
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = img;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7088,16 +5996,6 @@ pub extern "C" fn pdf_get_rendered_image_height(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, 0, || {
-        #[cfg(feature = "rendering")]
-        {
-            if img.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return 0;
-            }
-            set_error(error_code, ERR_SUCCESS);
-            handle_ref(img).inner.height as i32
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = img;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7113,16 +6011,6 @@ pub extern "C" fn pdf_get_rendered_image_data(
     error_code: *mut i32,
 ) -> *mut u8 {
     ffi_guard_len(error_code, data_len, ptr::null_mut(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if img.is_null() || data_len.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            // Copied once, from the image into the caller's buffer.
-            ffi_bytes_out(handle_ref(img).inner.as_bytes(), data_len, error_code)
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (img, data_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7144,23 +6032,6 @@ pub extern "C" fn pdf_get_rendered_image_data_borrowed(
     error_code: *mut i32,
 ) -> *const u8 {
     ffi_guard_len(error_code, data_len, ptr::null(), || {
-        #[cfg(feature = "rendering")]
-        {
-            if img.is_null() || data_len.is_null() {
-                write_out(data_len, 0);
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null();
-            }
-            let bytes = handle_ref(img).inner.as_bytes();
-            write_out(data_len, bytes.len());
-            set_error(error_code, ERR_SUCCESS);
-            if bytes.is_empty() {
-                ptr::null()
-            } else {
-                bytes.as_ptr()
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = img;
             write_out(data_len, 0);
@@ -7177,32 +6048,6 @@ pub extern "C" fn pdf_save_rendered_image(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "rendering")]
-        {
-            if img.is_null() || file_path.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let path = match c_str(file_path) {
-                Ok(s) => s,
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return -1;
-                },
-            };
-            let i = handle_ref(img);
-            match i.inner.save(path) {
-                Ok(()) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    0
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    -1
-                },
-            }
-        }
-        #[cfg(not(feature = "rendering"))]
         {
             let _ = (img, file_path);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7240,34 +6085,6 @@ pub extern "C" fn pdf_tsa_client_create(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "tsa-client")]
-        {
-            if url.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let url_str = c_str_lossy(url).unwrap_or_default();
-            let user_opt = c_str_lossy(username);
-            let pw_opt = c_str_lossy(password);
-            let algo = hash_algo_from_i32(hash_algo);
-            let cfg = crate::signatures::TsaClientConfig {
-                url: url_str,
-                username: user_opt,
-                password: pw_opt,
-                timeout: if timeout > 0 {
-                    std::time::Duration::from_secs(timeout as u64)
-                } else {
-                    std::time::Duration::from_secs(30)
-                },
-                hash_algorithm: algo,
-                use_nonce,
-                cert_req,
-            };
-            let client = crate::signatures::TsaClient::new(cfg);
-            set_error(error_code, ERR_SUCCESS);
-            into_handle(client) as *mut std::ffi::c_void
-        }
-        #[cfg(not(feature = "tsa-client"))]
         {
             let _ = (url, username, password, timeout, hash_algo, use_nonce, cert_req);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7279,13 +6096,6 @@ pub extern "C" fn pdf_tsa_client_create(
 #[no_mangle]
 pub extern "C" fn pdf_tsa_client_free(client: *mut std::ffi::c_void) {
     ffi_guard(ptr::null_mut(), (), || {
-        #[cfg(feature = "tsa-client")]
-        {
-            if !client.is_null() {
-                free_handle(client as *mut crate::signatures::TsaClient);
-            }
-        }
-        #[cfg(not(feature = "tsa-client"))]
         {
             let _ = client;
         }
@@ -7300,26 +6110,6 @@ pub extern "C" fn pdf_tsa_request_timestamp(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "tsa-client")]
-        {
-            if client.is_null() || data.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let c = handle_ref(client as *const crate::signatures::TsaClient);
-            let slice = raw_slice(data, data_len);
-            match c.request_timestamp(slice) {
-                Ok(ts) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(ts) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "tsa-client"))]
         {
             let _ = (client, data, data_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7337,44 +6127,12 @@ pub extern "C" fn pdf_tsa_request_timestamp_hash(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "tsa-client")]
-        {
-            if client.is_null() || hash.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let c = handle_ref(client as *const crate::signatures::TsaClient);
-            let slice = raw_slice(hash, hash_len);
-            let algo = hash_algo_from_i32(hash_algo);
-            match c.request_timestamp_hash(slice, algo) {
-                Ok(ts) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(ts) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "tsa-client"))]
         {
             let _ = (client, hash, hash_len, hash_algo);
             set_error(error_code, _ERR_UNSUPPORTED);
             ptr::null_mut()
         }
     })
-}
-
-#[cfg(feature = "tsa-client")]
-fn hash_algo_from_i32(code: i32) -> crate::signatures::HashAlgorithm {
-    match code {
-        1 => crate::signatures::HashAlgorithm::Sha1,
-        2 => crate::signatures::HashAlgorithm::Sha256,
-        3 => crate::signatures::HashAlgorithm::Sha384,
-        4 => crate::signatures::HashAlgorithm::Sha512,
-        _ => crate::signatures::HashAlgorithm::Sha256,
-    }
 }
 
 /// Parse a DER-encoded RFC 3161 TimeStampToken (or bare TSTInfo) into
@@ -7387,25 +6145,6 @@ pub extern "C" fn pdf_timestamp_parse(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if bytes.is_null() || len == 0 {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let slice = raw_slice(bytes, len);
-            match crate::signatures::Timestamp::from_der(slice) {
-                Ok(ts) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(ts) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (bytes, len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7428,19 +6167,6 @@ pub extern "C" fn pdf_timestamp_get_token(
     error_code: *mut i32,
 ) -> *const u8 {
     ffi_guard_len(error_code, out_len, ptr::null(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() || out_len.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null();
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            let bytes = t.token_bytes();
-            write_out(out_len, bytes.len());
-            set_error(error_code, ERR_SUCCESS);
-            bytes.as_ptr()
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (ts, out_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7452,17 +6178,6 @@ pub extern "C" fn pdf_timestamp_get_token(
 #[no_mangle]
 pub extern "C" fn pdf_timestamp_get_time(ts: *const std::ffi::c_void, error_code: *mut i32) -> i64 {
     ffi_guard(error_code, 0, || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return 0;
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            set_error(error_code, ERR_SUCCESS);
-            t.time()
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7477,17 +6192,6 @@ pub extern "C" fn pdf_timestamp_get_serial(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string(&t.serial())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7502,17 +6206,6 @@ pub extern "C" fn pdf_timestamp_get_tsa_name(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string(&t.tsa_name())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7527,17 +6220,6 @@ pub extern "C" fn pdf_timestamp_get_policy_oid(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            set_error(error_code, ERR_SUCCESS);
-            to_c_string(&t.policy_oid())
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7552,17 +6234,6 @@ pub extern "C" fn pdf_timestamp_get_hash_algorithm(
     error_code: *mut i32,
 ) -> i32 {
     ffi_guard(error_code, -1, || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return -1;
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            set_error(error_code, ERR_SUCCESS);
-            t.hash_algorithm() as i32
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7582,23 +6253,6 @@ pub extern "C" fn pdf_timestamp_get_message_imprint(
     error_code: *mut i32,
 ) -> *const u8 {
     ffi_guard_len(error_code, out_len, ptr::null(), || {
-        // Returns a pointer into the owned `Timestamp` — lives as long as
-        // the caller holds the Timestamp handle; must NOT be freed
-        // separately. `out_len` receives the imprint byte length.
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() || out_len.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null();
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            // Borrowed from the handle, not copied: valid until it is freed.
-            let imprint = t.message_imprint_ref();
-            write_out(out_len, imprint.len());
-            set_error(error_code, ERR_SUCCESS);
-            imprint.as_ptr()
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = (ts, out_len);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7618,25 +6272,6 @@ pub extern "C" fn pdf_timestamp_get_message_imprint(
 #[no_mangle]
 pub extern "C" fn pdf_timestamp_verify(ts: *const std::ffi::c_void, error_code: *mut i32) -> bool {
     ffi_guard(error_code, false, || {
-        #[cfg(feature = "signatures")]
-        {
-            if ts.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return false;
-            }
-            let t = handle_ref(ts as *const crate::signatures::Timestamp);
-            match t.verify() {
-                Ok(valid) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    valid
-                },
-                Err(_) => {
-                    set_error(error_code, _ERR_UNSUPPORTED);
-                    false
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -7651,13 +6286,6 @@ pub extern "C" fn pdf_timestamp_verify(ts: *const std::ffi::c_void, error_code: 
 #[no_mangle]
 pub extern "C" fn pdf_timestamp_free(ts: *mut std::ffi::c_void) {
     ffi_guard(ptr::null_mut(), (), || {
-        #[cfg(feature = "signatures")]
-        {
-            if !ts.is_null() {
-                free_handle(ts as *mut crate::signatures::Timestamp);
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             let _ = ts;
         }
@@ -8194,38 +6822,6 @@ pub extern "C" fn pdf_document_authenticate_with_certificate(
             set_error(error_code, ERR_INVALID_ARG);
             return false;
         }
-        #[cfg(feature = "signatures")]
-        {
-            let doc = handle_ref(handle);
-            // SAFETY: non-null checked above; the caller guarantees each
-            // pointer covers its length for the duration of the call.
-            let (cert, key) = unsafe {
-                (
-                    std::slice::from_raw_parts(certificate, certificate_len),
-                    std::slice::from_raw_parts(private_key, private_key_len),
-                )
-            };
-            match doc.authenticate_with_certificate(cert, key) {
-                Ok(true) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    true
-                },
-                Ok(false) => {
-                    record_error(
-                        ERR_INVALID_ARG,
-                        "no recipient envelope in the document is addressed to this certificate"
-                            .to_string(),
-                    );
-                    set_error(error_code, ERR_INVALID_ARG);
-                    false
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    false
-                },
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
         {
             record_error(
                 _ERR_UNSUPPORTED,
@@ -13377,25 +11973,6 @@ pub extern "C" fn pdf_oxide_search_results_to_json(
 
 // ─── OCR ────────────────────────────────────────────────────────────────────
 
-/// The caller's error, with its message, for an OCR input path (`what` names
-/// it) that the engine cannot use, or `None` for a readable file. No path is an
-/// invalid argument; a path that names no readable file (missing, unreadable,
-/// or a directory) is an I/O error. Sorting this before the engine reads the
-/// files keeps the engine's own failures, the only ones left, `ERR_INTERNAL`.
-#[cfg(feature = "ocr")]
-fn ocr_input_path_error(what: &str, path: &str) -> Option<(i32, String)> {
-    if path.is_empty() {
-        return Some((ERR_INVALID_ARG, format!("the OCR {what} path is empty")));
-    }
-    // Opened, not only looked up: a file whose permissions forbid reading
-    // it fails here, as the engine's own read would.
-    match std::fs::File::open(path).and_then(|f| f.metadata()) {
-        Ok(meta) if meta.is_file() => None,
-        Ok(_) => Some((ERR_IO, format!("the OCR {what} path {path} is not a file"))),
-        Err(e) => Some((ERR_IO, format!("the OCR {what} file {path} cannot be read: {e}"))),
-    }
-}
-
 /// Create an OCR engine from model/dictionary file paths.
 /// Returns an opaque handle (`Box<OcrEngine>`) that must be freed with
 /// `pdf_ocr_engine_free`. On failure returns null and sets `error_code`.
@@ -13407,61 +11984,6 @@ pub extern "C" fn pdf_ocr_engine_create(
     error_code: *mut i32,
 ) -> *mut std::ffi::c_void {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "ocr")]
-        {
-            use crate::ocr::{OcrConfig, OcrEngine};
-
-            if det_model_path.is_null() || rec_model_path.is_null() || dict_path.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let det = match c_str(det_model_path) {
-                Ok(s) => s,
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return ptr::null_mut();
-                },
-            };
-            let rec = match c_str(rec_model_path) {
-                Ok(s) => s,
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return ptr::null_mut();
-                },
-            };
-            let dict = match c_str(dict_path) {
-                Ok(s) => s,
-                Err(_) => {
-                    set_error(error_code, ERR_INVALID_ARG);
-                    return ptr::null_mut();
-                },
-            };
-            let paths = [
-                ("detection model", det),
-                ("recognition model", rec),
-                ("dictionary", dict),
-            ];
-            if let Some((code, message)) = paths
-                .into_iter()
-                .find_map(|(what, path)| ocr_input_path_error(what, path))
-            {
-                record_error(code, message);
-                set_error(error_code, code);
-                return ptr::null_mut();
-            }
-            match OcrEngine::new(det, rec, dict, OcrConfig::default()) {
-                Ok(engine) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    into_handle(engine) as *mut std::ffi::c_void
-                },
-                Err(e) => {
-                    record_error(ERR_INTERNAL, e.to_string());
-                    set_error(error_code, ERR_INTERNAL);
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             let _ = (det_model_path, rec_model_path, dict_path);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -13474,14 +11996,6 @@ pub extern "C" fn pdf_ocr_engine_create(
 #[no_mangle]
 pub extern "C" fn pdf_ocr_engine_free(engine: *mut std::ffi::c_void) {
     ffi_guard(ptr::null_mut(), (), || {
-        #[cfg(feature = "ocr")]
-        {
-            use crate::ocr::OcrEngine;
-            if !engine.is_null() {
-                free_handle(engine as *mut OcrEngine);
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             let _ = engine;
         }
@@ -13498,25 +12012,6 @@ pub extern "C" fn pdf_ocr_page_needs_ocr(
     error_code: *mut i32,
 ) -> bool {
     ffi_guard(error_code, false, || {
-        #[cfg(feature = "ocr")]
-        {
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return false;
-            }
-            let d = handle_ref(doc.cast_const());
-            match crate::ocr::needs_ocr(d, page_index as usize) {
-                Ok(v) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    v
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    false
-                },
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             let _ = (doc, page_index);
             set_error(error_code, _ERR_UNSUPPORTED);
@@ -13535,37 +12030,6 @@ pub extern "C" fn pdf_ocr_extract_text(
     error_code: *mut i32,
 ) -> *mut c_char {
     ffi_guard(error_code, ptr::null_mut(), || {
-        #[cfg(feature = "ocr")]
-        {
-            use crate::ocr::{OcrEngine, OcrExtractOptions};
-
-            if doc.is_null() {
-                set_error(error_code, ERR_INVALID_ARG);
-                return ptr::null_mut();
-            }
-            let d = handle_ref(doc.cast_const());
-            let ocr_engine: Option<&OcrEngine> = if engine.is_null() {
-                None
-            } else {
-                Some(handle_ref(engine as *const OcrEngine))
-            };
-            match crate::ocr::extract_text_with_ocr(
-                d,
-                page_index as usize,
-                ocr_engine,
-                OcrExtractOptions::default(),
-            ) {
-                Ok(text) => {
-                    set_error(error_code, ERR_SUCCESS);
-                    to_c_string(&text)
-                },
-                Err(e) => {
-                    set_error(error_code, classify_error(&e));
-                    ptr::null_mut()
-                },
-            }
-        }
-        #[cfg(not(feature = "ocr"))]
         {
             let _ = (doc, page_index, engine);
             set_error(error_code, _ERR_UNSUPPORTED);

@@ -17,7 +17,6 @@ pub struct ObjectSerializer {
     /// Whether to use compact formatting (minimal whitespace)
     compact: bool,
     /// Current indentation level for pretty printing
-    #[allow(dead_code)]
     indent_level: usize,
 }
 

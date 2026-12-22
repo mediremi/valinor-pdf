@@ -112,7 +112,6 @@ impl EncryptionWriteHandler {
     ///
     /// For R=2-4, the object key is derived by appending the object number
     /// and generation number to the base key, then hashing.
-    #[cfg_attr(not(legacy_crypto), allow(unused_variables))]
     fn derive_object_key(&self, obj_num: u32, gen_num: u16) -> crate::Result<Vec<u8>> {
         let (_, revision) = Self::get_version_revision(self.algorithm);
 
@@ -121,19 +120,6 @@ impl EncryptionWriteHandler {
             return Ok(self.encryption_key.clone());
         }
 
-        // R<=4 (RC4 or AES-128): derive per-object key via MD5 (Algorithm 1).
-        // Without the legacy algorithms a handler from `from_key` gets here.
-        #[cfg(not(legacy_crypto))]
-        {
-            Err(crate::Error::InvalidPdf(format!(
-                "encrypting with {:?} needs MD5 key derivation (PDF Standard Security \
-                 R≤4), which this build does not have (`legacy-crypto` off or `fips` \
-                 on); use Algorithm::Aes256",
-                self.algorithm
-            )))
-        }
-
-        #[cfg(legacy_crypto)]
         {
             use md5::{Digest, Md5};
 

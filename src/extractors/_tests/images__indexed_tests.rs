@@ -1,20 +1,5 @@
 use super::*;
 
-/// Table 89 /SMaskInData: the component after the colour ones is kept as
-/// an opacity channel when asked, dropped otherwise.
-#[cfg(feature = "jpeg2000")]
-#[test]
-fn test_split_jpx_channels_keeps_the_opacity_channel_on_request() {
-    let grey_alpha = vec![10, 200, 20, 100];
-    assert_eq!(
-        split_jpx_channels(grey_alpha.clone(), 2, 1, true),
-        (vec![10, 20], Some(vec![200, 100]))
-    );
-    assert_eq!(split_jpx_channels(grey_alpha, 2, 1, false), (vec![10, 20], None));
-    let rgb = vec![1, 2, 3, 4, 5, 6];
-    assert_eq!(split_jpx_channels(rgb.clone(), 3, 3, true), (rgb, None));
-}
-
 /// A JPEG's samples come back one byte per component, before any
 /// colour conversion, so /Decode and a colour key can address them.
 #[test]

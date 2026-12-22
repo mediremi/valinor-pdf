@@ -1,5 +1,0 @@
-# Regression corpus list for scripts/regression_harness.py.
-# The corpus is private and not distributed: generate this list from your own
-# documents with `scripts/regression_harness.py collect`, or write it by hand.
-# Format: <bucket>\t<path>, the path relative to $PDF_OXIDE_CORPUS
-# (or absolute). Buckets: single_column, multi_column, datasheet_form, ...

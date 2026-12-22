@@ -16,8 +16,6 @@
 //! SM2/3/4), or hardware-rooted Cloud KMS providers.
 
 mod active;
-#[cfg(feature = "fips")]
-mod aws_lc_provider;
 mod cbom;
 mod error;
 mod policy;
@@ -29,8 +27,6 @@ pub use active::{
     active, active_policy, inventory, is_policy_set, is_set, record_algorithm_use, set_policy,
     set_provider, SetPolicyError, SetProviderError,
 };
-#[cfg(feature = "fips")]
-pub use aws_lc_provider::AwsLcProvider;
 pub use cbom::cbom_json;
 pub use error::{not_permitted, AlgorithmKind, Error, Result};
 pub use policy::{

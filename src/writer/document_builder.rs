@@ -564,12 +564,6 @@ impl<'a> FluentPageBuilder<'a> {
     pub(crate) fn set_cursor_y(&mut self, y: f32) {
         self.cursor_y = y;
     }
-    /// Width of the current page in points. Useful for callers
-    /// computing alignment rectangles relative to the page edge.
-    #[cfg(feature = "office")]
-    pub(crate) fn page_width(&self) -> f32 {
-        self.builder.pages[self.page_index].width
-    }
     /// Font name from the builder's current text_config.
     pub(crate) fn text_config_font_name(&self) -> &str {
         &self.text_config.font
@@ -3155,14 +3149,12 @@ impl DocumentBuilder {
     }
 
     /// Number of pages in this document so far. Primarily for tests.
-    #[allow(dead_code)]
     pub(crate) fn page_count(&self) -> usize {
         self.pages.len()
     }
 
     /// Elements already queued on page `idx`. Primarily for tests in
     /// sibling modules that can't see the private `pages` field.
-    #[allow(dead_code)]
     pub(crate) fn page_elements(&self, idx: usize) -> &[ContentElement] {
         &self.pages[idx].elements
     }
@@ -3900,7 +3892,6 @@ impl FontMetrics for FluentFontMetrics<'_> {
 }
 
 /// Simple word wrapping utility.
-#[allow(dead_code)]
 fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current_line = String::new();

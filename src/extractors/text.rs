@@ -3169,7 +3169,6 @@ struct MarkInherit {
 ///
 /// Tracks nested marked content tags to implement artifact filtering.
 /// When content is marked as `/Artifact`, it should be excluded from text extraction.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 struct MarkedContentContext {
     tag: String,
@@ -5172,7 +5171,6 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// This is relatively efficient, typically iterating over 95 ASCII characters.
     /// In practice, most fonts have widths arrays, so this completes quickly.
-    #[allow(dead_code)]
     fn calculate_average_glyph_width(&self, font: &FontInfo) -> f32 {
         const PRINTABLE_ASCII_START: u32 = 32; // Space
         const PRINTABLE_ASCII_END: u32 = 126; // Tilde

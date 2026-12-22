@@ -126,17 +126,6 @@ impl RecipientInfo {
         self.key_transport = algo;
         self
     }
-
-    /// Get the certificate's public key for encryption.
-    ///
-    /// Note: This is a placeholder. Full implementation would parse
-    /// the X.509 certificate to extract the public key.
-    #[cfg(feature = "signatures")]
-    pub fn public_key(&self) -> Result<Vec<u8>> {
-        // Parse X.509 certificate to extract public key
-        // This would use x509-parser crate
-        Err(Error::InvalidPdf("X.509 certificate parsing not yet implemented".to_string()))
-    }
 }
 
 /// Permissions for certificate-encrypted documents.
@@ -526,34 +515,12 @@ impl CertEncryptDict {
     }
 }
 
-/// Generate a cryptographically secure random key.
-/// One recipient's envelope: the seed and the recipient's permissions (four
-/// bytes, most significant first), enveloped for its certificate.
-#[cfg(feature = "signatures")]
-fn create_recipient_entry(recipient: &RecipientInfo, seed: &[u8]) -> Result<Vec<u8>> {
-    let mut content = seed.to_vec();
-    content.extend_from_slice(&recipient.permissions.to_bits().to_be_bytes());
-    super::pubsec::envelope_for(&recipient.certificate, &content)
-}
-
-#[cfg(not(feature = "signatures"))]
 fn create_recipient_entry(_recipient: &RecipientInfo, _seed: &[u8]) -> Result<Vec<u8>> {
     Err(Error::Unsupported(
         "certificate encryption needs the `signatures` feature (CMS and RSA)".to_string(),
     ))
 }
 
-#[cfg(feature = "signatures")]
-fn derive_file_key(
-    seed: &[u8],
-    recipients: &[Vec<u8>],
-    encrypt_metadata: bool,
-    key_len: usize,
-) -> Result<Vec<u8>> {
-    Ok(super::pubsec::file_key(seed, recipients, encrypt_metadata, key_len))
-}
-
-#[cfg(not(feature = "signatures"))]
 fn derive_file_key(_: &[u8], _: &[Vec<u8>], _: bool, _: usize) -> Result<Vec<u8>> {
     Err(Error::Unsupported(
         "certificate encryption needs the `signatures` feature (CMS and RSA)".to_string(),

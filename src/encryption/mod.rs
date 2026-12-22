@@ -37,17 +37,6 @@ pub(crate) mod algorithms;
 mod certificate;
 mod handler;
 pub mod permissions;
-#[cfg(feature = "signatures")]
-pub(crate) mod pubsec;
-
-/// A PKCS#7 envelope giving `certificate_der`'s holder `plaintext`
-/// (§7.6.4.3), as a public-key security handler writes one. Test support
-/// only: it lets a test build a file whose crypt filters carry recipient
-/// envelopes the writer does not produce.
-#[cfg(all(feature = "signatures", feature = "test-support"))]
-pub fn pubsec_envelope_for_tests(certificate_der: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
-    pubsec::envelope_for(certificate_der, plaintext)
-}
 mod saslprep;
 mod saslprep_unassigned;
 // `pub(crate)` so the `crypto::RustCryptoProvider::SymmetricCipher`
@@ -103,7 +92,6 @@ pub use write_handler::EncryptionWriteHandler;
 /// ([`crate::crypto::Error::AlgorithmNotPermitted`]) to a clear
 /// [`Error::InvalidPdf`], consistent with the existing R≤4 / legacy
 /// rejection messages in this module.
-#[cfg(legacy_crypto)]
 pub(crate) fn md5_kdf_hasher() -> Result<Box<dyn crate::crypto::Hasher>> {
     crate::crypto::active()
         .hasher(crate::crypto::HashAlgorithm::Md5)
@@ -479,96 +467,6 @@ impl EncryptDict {
             embedded_files_identity,
             crypt_filter_methods,
         })
-    }
-
-    /// Parse a public-key security handler's encryption dictionary
-    /// (`/Adobe.PubSec`, §7.6.4): its version, key length and crypt filters
-    /// as for the Standard handler, and its recipient envelopes, from the
-    /// stream crypt filter's `/Recipients` (Table 27, adbe.pkcs7.s5) or the
-    /// dictionary's own (Table 23, s3 and s4). `/P` comes from the
-    /// envelope that opens, so it is left at -1 here.
-    ///
-    /// The third value lists the crypt filters whose `/Recipients` is a
-    /// single string: Table 27 gives that form to a filter a stream names in
-    /// its `/Crypt` decode parameters, whose envelope holds that stream's own
-    /// seed rather than the document's.
-    #[cfg(feature = "signatures")]
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn from_public_key_object(
-        obj: &Object,
-    ) -> Result<(Self, Vec<Vec<u8>>, Vec<(String, Vec<u8>)>)> {
-        let dict = obj
-            .as_dict()
-            .ok_or_else(|| Error::InvalidPdf("Encrypt entry is not a dictionary".to_string()))?;
-        let filter = dict
-            .get("Filter")
-            .and_then(|o| o.as_name())
-            .unwrap_or_default();
-        let version = dict.get("V").and_then(|o| o.as_integer()).unwrap_or(0);
-        // The Standard fields a public-key dictionary has no use for.
-        let mut standard = dict.clone();
-        standard.insert("Filter".to_string(), Object::Name("Standard".to_string()));
-        let revision = match version {
-            1 => 2,
-            2 => 3,
-            4 => 4,
-            5 => 6,
-            other => {
-                return Err(Error::Unsupported(format!(
-                    "/{filter} encryption dictionary version /V {other}"
-                )))
-            },
-        };
-        standard.insert("R".to_string(), Object::Integer(revision));
-        standard.insert("O".to_string(), Object::String(vec![0; 48]));
-        standard.insert("U".to_string(), Object::String(vec![0; 48]));
-        standard.insert("P".to_string(), Object::Integer(-1));
-        let mut parsed = Self::from_object(&Object::Dictionary(standard))?;
-        parsed.filter = filter.to_string();
-
-        let stream_filter = dict
-            .get("StmF")
-            .and_then(|o| o.as_name())
-            .and_then(|name| dict.get("CF")?.as_dict()?.get(name)?.as_dict());
-        let strings = |o: Option<&Object>| -> Vec<Vec<u8>> {
-            o.and_then(Object::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|r| r.as_string().map(<[u8]>::to_vec))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let mut recipients = strings(stream_filter.and_then(|f| f.get("Recipients")));
-        if recipients.is_empty() {
-            recipients = strings(dict.get("Recipients"));
-        }
-        // Table 27: a crypt filter's own /EncryptMetadata governs (default
-        // true).
-        if let Some(Object::Boolean(b)) = stream_filter.and_then(|f| f.get("EncryptMetadata")) {
-            parsed.encrypt_metadata = *b;
-        }
-        if recipients.is_empty() {
-            return Err(Error::InvalidPdf(format!(
-                "the /{filter} encryption dictionary has no /Recipients (§7.6.4.3)"
-            )));
-        }
-        let stream_filters = dict
-            .get("CF")
-            .and_then(Object::as_dict)
-            .map(|cf| {
-                let mut named: Vec<(String, Vec<u8>)> = cf
-                    .iter()
-                    .filter_map(|(name, f)| {
-                        let envelope = f.as_dict()?.get("Recipients")?.as_string()?;
-                        Some((name.clone(), envelope.to_vec()))
-                    })
-                    .collect();
-                named.sort();
-                named
-            })
-            .unwrap_or_default();
-        Ok((parsed, recipients, stream_filters))
     }
 
     /// Determine the encryption algorithm from V and R values.
@@ -1071,7 +969,6 @@ pub fn generate_file_id() -> (Vec<u8>, Vec<u8>) {
     // routed through `md5_kdf_hasher` (see that fn's docs): doing so
     // would let a strict policy refuse to write an otherwise-compliant
     // AES-256 document, and `AlgorithmUse` has no non-security variant.
-    #[cfg(legacy_crypto)]
     let id = {
         use md5::{Digest, Md5};
         let mut h = Md5::new();
@@ -1080,17 +977,6 @@ pub fn generate_file_id() -> (Vec<u8>, Vec<u8>) {
             h.update(b);
         }
         h.finalize().to_vec()
-    };
-
-    #[cfg(not(legacy_crypto))]
-    let id = {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(uuid_bytes);
-        if let Some(b) = now_bytes {
-            h.update(b);
-        }
-        h.finalize()[..16].to_vec()
     };
 
     // For new PDFs, both IDs are the same

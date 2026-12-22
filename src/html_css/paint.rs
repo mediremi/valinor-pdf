@@ -357,26 +357,6 @@ impl PxPage<'_, '_> {
             .add_embedded_text(text, x * PT_PER_PX, y * PT_PER_PX, font, size * PT_PER_PX);
     }
 
-    #[cfg(feature = "system-fonts")]
-    fn add_shaped_embedded_text(
-        &mut self,
-        text: &str,
-        x: f32,
-        y: f32,
-        font: &str,
-        size: f32,
-        direction: crate::writer::ShapeDirection,
-    ) {
-        self.inner.add_shaped_embedded_text(
-            text,
-            x * PT_PER_PX,
-            y * PT_PER_PX,
-            font,
-            size * PT_PER_PX,
-            direction,
-        );
-    }
-
     fn link(&mut self, rect: Rect, href: String) {
         self.inner
             .link(Self::rect(rect.x, rect.y, rect.width, rect.height), href);
@@ -1341,20 +1321,6 @@ fn paint_text_run(
         let [r, g, b] = look.color.unwrap_or([0.0, 0.0, 0.0]);
         page_builder.begin_synthetic_bold(size * 0.03, r, g, b);
     }
-
-    #[cfg(feature = "system-fonts")]
-    let routed_shaped = crate::text::bidi::paragraph_is_rtl(text) && {
-        page_builder.add_shaped_embedded_text(
-            text,
-            x,
-            baseline_pdf_y,
-            font_name,
-            size,
-            crate::writer::ShapeDirection::Rtl,
-        );
-        true
-    };
-    #[cfg(not(feature = "system-fonts"))]
     let routed_shaped = false;
     if !routed_shaped {
         page_builder.add_embedded_text(text, x, baseline_pdf_y, font_name, size);

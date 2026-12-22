@@ -418,12 +418,6 @@ fn finish_image_filter(
     }
 }
 
-#[cfg(feature = "jpeg2000")]
-fn jpx_stream_samples(codestream: &[u8]) -> Result<Vec<u8>> {
-    Ok(crate::decoders::jpx::decode_jpx_at(codestream, None)?.samples)
-}
-
-#[cfg(not(feature = "jpeg2000"))]
 fn jpx_stream_samples(_codestream: &[u8]) -> Result<Vec<u8>> {
     Err(Error::UnsupportedFilter(
         "JPXDecode (JPEG 2000) — rebuild with the `jpeg2000` feature to decode".to_string(),

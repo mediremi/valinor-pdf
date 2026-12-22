@@ -8,7 +8,6 @@
 //!
 //! This is a simple, straightforward implementation of RC4 for PDF decryption.
 
-#[cfg(legacy_crypto)]
 /// Simple RC4 cipher implementation.
 ///
 /// RC4 is a stream cipher that generates a pseudorandom keystream based on the key.
@@ -18,7 +17,6 @@ struct Rc4Cipher {
     j: u8,
 }
 
-#[cfg(legacy_crypto)]
 impl Rc4Cipher {
     /// Initialize RC4 cipher with a key.
     ///
@@ -63,7 +61,6 @@ impl Rc4Cipher {
 /// arise if both went through the trait. PDF callers go through
 /// [`rc4_crypt`] (which routes through the active provider so a
 /// FIPS provider can reject it).
-#[cfg(legacy_crypto)]
 pub(crate) fn rc4_crypt_impl(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut cipher = Rc4Cipher::new(key);
     let mut result = data.to_vec();

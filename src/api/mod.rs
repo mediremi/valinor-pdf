@@ -119,14 +119,6 @@ pub use crate::search::{SearchOptions, SearchResult, TextSearcher};
 // Re-export embedded files types
 pub use crate::writer::{AFRelationship, EmbeddedFile, EmbeddedFilesBuilder};
 
-// Re-export rendering types (optional feature)
-#[cfg(feature = "rendering")]
-pub use crate::rendering::{ImageFormat, PageRenderer, RenderOptions, RenderedImage};
-
-// Re-export debug visualization types (optional feature)
-#[cfg(feature = "rendering")]
-pub use crate::debug::{DebugOptions, DebugVisualizer, ElementColors};
-
 // Re-export PDF/A compliance types
 pub use crate::compliance::{
     validate_pdf_a, ComplianceError, ComplianceWarning, ErrorCode, PdfALevel, PdfAPart,

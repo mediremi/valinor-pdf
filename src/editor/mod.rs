@@ -1,11 +1,4 @@
 //! PDF editing module for modifying existing PDF documents.
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_mut,
-    missing_docs,
-    clippy::write_with_newline
-)]
 //!
 //! This module provides a high-level API for editing PDF documents:
 //! - Metadata editing (title, author, subject, keywords)
@@ -93,9 +86,6 @@ pub mod resource_manager;
 mod text_patch;
 pub use text_patch::TextEditLayout;
 mod xmp_sync;
-
-#[cfg(feature = "rendering")]
-pub(crate) use document_editor::da_font_codes;
 // `EditableDocument` is deprecated (removed in 0.4.0) but still re-exported.
 #[allow(deprecated)]
 pub use document_editor::{
