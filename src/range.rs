@@ -19,7 +19,7 @@ const PAGE_KEYS: [&str; 6] = [
 
 /// What an annotation has that draws it (Tables 164 and 168): what it shows
 /// is a drawing of its own, in `AP`.
-const ANNOTATION_KEYS: [&str; 5] = ["Subtype", "Rect", "F", "AP", "AS"];
+const ANNOTATION_KEYS: [&str; 6] = ["Subtype", "Rect", "F", "AP", "AS", "QuadPoints"];
 
 /// What a reader draws one with that has no drawing (Tables 164 to 182).
 const UNDRAWN_ANNOTATION_KEYS: [&str; 21] = [
@@ -222,50 +222,92 @@ impl Writer<'_> {
             return;
         };
         let used = names_in(&content);
+        let mut unused = HashSet::new();
         let mut kept = Dictionary::new();
         for kind in ["Font", "XObject"] {
             if let Some(Object::Dictionary(mut entries)) = self.resolved(resources.get(kind)) {
-                entries.retain(|name, _| used.contains(name));
+                entries.retain(|name, _| {
+                    let is_used = used.contains(name);
+                    if !is_used {
+                        unused.insert(name.clone());
+                    }
+                    is_used
+                });
                 kept.insert(kind.into(), Object::Dictionary(entries));
             }
         }
-        if !self.borrows_resources(&kept) {
-            resources.extend(kept);
+        let mut fewer = resources.clone();
+        fewer.extend(kept);
+        if !self.borrows_resources(&fewer, &unused) {
+            *resources = fewer;
         }
     }
 
-    /// Whether anything in `resources` draws with the page's resources, as a
-    /// form or font without its own does.
-    fn borrows_resources(&self, resources: &Dictionary) -> bool {
+    /// Whether anything in `resources` draws with the page's, as a form or font
+    /// without its own does, and some do with what's `unused` by the page itself
+    /// and isn't in their own.
+    fn borrows_resources(&self, resources: &Dictionary, unused: &HashSet<String>) -> bool {
         let mut seen = HashSet::new();
         let mut to_see = vec![resources.clone()];
         while let Some(resources) = to_see.pop() {
-            for kind in ["Font", "XObject"] {
-                let Some(Object::Dictionary(entries)) = self.resolved(resources.get(kind)) else {
+            for entry in self.drawings(&resources) {
+                let of = entry.as_reference();
+                if of.is_some_and(|of| !seen.insert(of)) {
+                    continue;
+                }
+                let Some(entry) = self.resolved(Some(&entry)) else {
                     continue;
                 };
-                for entry in entries.values() {
-                    if entry.as_reference().is_some_and(|of| !seen.insert(of)) {
-                        continue;
-                    }
-                    let Some(entry) = self.resolved(Some(entry)) else {
-                        continue;
-                    };
-                    let Some(dict) = entry.as_dict() else {
-                        continue;
-                    };
-                    let subtype = dict.get("Subtype").and_then(Object::as_name);
-                    if !matches!(subtype, Some("Form" | "Type3")) {
-                        continue;
-                    }
-                    match self.resolved(dict.get("Resources")) {
-                        Some(Object::Dictionary(own)) => to_see.push(own),
-                        _ => return true,
+                let Some(dict) = entry.as_dict() else {
+                    continue;
+                };
+                let subtype = dict.get("Subtype").and_then(Object::as_name);
+                let is_pattern = matches!(entry, Object::Stream { .. }) && subtype.is_none();
+                if !is_pattern && !matches!(subtype, Some("Form" | "Type3")) {
+                    continue;
+                }
+                let Some(Object::Dictionary(own)) = self.resolved(dict.get("Resources")) else {
+                    return true;
+                };
+                if let (Some(of), Object::Stream { .. }) = (of, &entry) {
+                    let content = self.document.decode_stream_with_encryption(&entry, of);
+                    let used = names_in(&content.unwrap_or_default());
+                    let mut theirs = used.intersection(unused);
+                    if theirs.any(|name| !self.has_resource(&own, name)) {
+                        return true;
                     }
                 }
+                to_see.push(own);
             }
         }
         false
+    }
+
+    /// What `resources` has that can draw with resources: fonts, forms, patterns
+    /// and masks.
+    fn drawings(&self, resources: &Dictionary) -> Vec<Object> {
+        let entries = |kind: &str| match self.resolved(resources.get(kind)) {
+            Some(Object::Dictionary(entries)) => entries.into_values().collect(),
+            _ => Vec::new(),
+        };
+        let mask = |state: Object| {
+            let state = self.resolved(Some(&state))?;
+            let mask = self.resolved(state.as_dict()?.get("SMask"))?;
+            mask.as_dict()?.get("G").cloned()
+        };
+        let mut drawings = entries("Font");
+        drawings.extend(entries("XObject"));
+        drawings.extend(entries("Pattern"));
+        drawings.extend(entries("ExtGState").into_iter().filter_map(mask));
+        drawings
+    }
+
+    fn has_resource(&self, resources: &Dictionary, name: &str) -> bool {
+        ["Font", "XObject"].iter().any(|kind| {
+            let entries = self.resolved(resources.get(*kind));
+            let entries = entries.as_ref().and_then(Object::as_dict);
+            entries.is_some_and(|entries| entries.contains_key(name))
+        })
     }
 
     /// `resources` without the properties that marked content has, unless

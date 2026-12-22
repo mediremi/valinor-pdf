@@ -182,3 +182,29 @@ fn pages_that_have_lost_what_draws_them_are_refused() {
     let both = range(pdf(&objects), 1, 2).unwrap();
     assert_eq!(pages(both).unwrap().len(), 2);
 }
+
+/// A form should have all that it draws with, but readers look in the page's
+/// resources for what it doesn't.
+#[test]
+fn a_form_has_what_it_draws_with_wherever_that_is() {
+    let mut objects = objects(&["/Fx1 Do"]);
+    let resources = "/Font << /F1 3 0 R >> /XObject << /Fx1 6 0 R /Im1 7 0 R /Im2 8 0 R >>";
+    objects[3] =
+        format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << {resources} >> >>")
+            .into_bytes();
+    let form =
+        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Im1 7 0 R >> >>";
+    let image = |data| {
+        let image =
+            "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+        stream(image, data)
+    };
+    objects.push(stream(form, b"/Im1 Do"));
+    objects.push(image(b"1"));
+    objects.push(image(b"2"));
+    let one = range(pdf(&objects), 1, 1).unwrap();
+    assert!(has(&one, "/Im1") && !has(&one, "/Im2"));
+
+    objects[5] = stream(form, b"/Im1 Do /Im2 Do");
+    assert!(has(&range(pdf(&objects), 1, 1).unwrap(), "/Im2"));
+}
