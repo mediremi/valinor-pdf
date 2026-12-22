@@ -409,6 +409,17 @@ fn parse_stream_data<'a>(
                         return Ok((remaining, stream_data));
                     }
                 }
+                // The object ending right there says so as well, when the
+                // keyword is missing or damaged: the scan would take the next
+                // stream's.
+                let after = &remaining[..remaining.len().min(b"\r\nendstream\r\nendobj".len())];
+                let end = memchr::memmem::find(after, b"endobj").or_else(|| {
+                    let last = after.len() == remaining.len();
+                    (last && find_endstream(after).is_none()).then_some(after.len())
+                });
+                if let Some(end) = end {
+                    return Ok((&remaining[end..], stream_data));
+                }
             }
 
             // /Length was wrong — fall back to scanning for 'endstream'
@@ -469,7 +480,12 @@ fn parse_stream_data<'a>(
         return Ok((remaining, stream_data));
     }
 
-    Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Eof)))
+    // The file was cut short in it, or its end was lost: what's there is
+    // still worth decoding.
+    if input.is_empty() {
+        return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Eof)));
+    }
+    Ok((&input[input.len()..], input.to_vec()))
 }
 
 /// Find the position of 'endstream' keyword in input.
@@ -670,7 +686,16 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                 // Hit EOF before closing dictionary - return what we have
                 return Ok((remaining, Object::Dictionary(dict)));
             },
-            Err(e) => return Err(e),
+            // What isn't even a token, such as the rest of a name with a
+            // space in it (`/BaseFont /Arial Unicode MS`), is skipped as a
+            // stray value is.
+            Err(e) => match skip_to_next_dictionary_key(remaining) {
+                Some(rest) if rest.len() < remaining.len() => {
+                    report_dropped_dictionary_entry("(a value with no key)");
+                    remaining = rest;
+                },
+                _ => return Err(e),
+            },
         }
     }
 }

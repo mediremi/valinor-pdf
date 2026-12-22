@@ -63,6 +63,23 @@ fn a_file_cut_short_has_the_pages_that_are_left() {
 }
 
 #[test]
+fn a_stream_without_its_end_is_read_by_its_length() {
+    for end in [&b""[..], b"ends'ream\n", b"endstrea\xFF\n"] {
+        let damaged = replaced(&with_texts(&["uno", "dos"]), b"endstream\n", end);
+        assert_eq!(trimmed(damaged), ["uno", "dos"]);
+    }
+}
+
+#[test]
+fn a_name_with_a_space_costs_only_itself() {
+    let mut objects = objects(&[&text("uno")]);
+    objects[2] = b"<< /BaseFont /Arial Unicode MS /Type /Font /Subtype /TrueType \
+        /Encoding /WinAnsiEncoding >>"
+        .to_vec();
+    assert_eq!(trimmed(pdf(&objects)), ["uno"]);
+}
+
+#[test]
 fn headings_set_with_room_between_their_letters_are_words() {
     let below = "0 -30 Td (El juzgado dicta lo siguiente.) Tj ET";
     for (heading, word) in [
