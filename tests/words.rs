@@ -147,3 +147,21 @@ fn parts_of_a_word_that_are_placed_apart_are_joined() {
     let content = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (so) Tj 1 0 0 1 83.1 700 Tm (lo) Tj ET";
     assert_eq!(words(pdf(&objects(&[content]))), "solo");
 }
+
+/// As in the margin of a page that was signed, where each line is right next to
+/// the one before.
+#[test]
+fn turned_lines_that_touch_are_told_apart() {
+    let upright = "BT /F1 12 Tf 100 700 Td (una hoja con texto) Tj 0 -14 Td \
+                   (que sigue en otro) Tj 0 -14 Td (y en uno que es largo) Tj ET ";
+    for (turn, step) in [("0 1 -1 0", 5), ("0 -1 1 0", -5)] {
+        for upright in ["", upright] {
+            let line = |(at, text)| format!("BT {turn} {} 400 Tm ({text}) Tj ET ", 30 + step * at);
+            let lines = [(0, "uno dos"), (1, "0123456789"), (2, "tres")];
+            let lines: String = lines.map(line).concat();
+            let page = pdf(&objects(&[&format!("{upright} /F1 5 Tf {lines}")]));
+            let read = words(page);
+            assert!(read.ends_with("uno dos 0123456789 tres"), "{turn}: {read}");
+        }
+    }
+}

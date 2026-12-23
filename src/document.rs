@@ -10747,6 +10747,14 @@ impl PdfDocument {
                         if ends_on_a_wrap_hyphen && !text.ends_with("\n\n") {
                             text.push('\n');
                         }
+                    } else if both_carry_ink
+                        && across_turned.is_none()
+                        && Self::is_the_turned_line_beside(prev, span)
+                        && !crate::pipeline::converters::ends_with_word_hyphen(&prev.text)
+                    {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
                     } else if same_row
                         && Self::line_separation_y(prev, span)
                             > Self::same_line_threshold(prev, span)
@@ -13156,6 +13164,24 @@ impl PdfDocument {
         d.min(360.0 - d) <= 0.5
     }
 
+    /// Whether both runs are turned a quarter the same way and `span` is on the
+    /// line beside `prev`'s. Lines set as close as their type is tall leave
+    /// nothing between their boxes, but stand most of an em apart: a script
+    /// doesn't.
+    fn is_the_turned_line_beside(prev: &TextSpan, span: &TextSpan) -> bool {
+        if !Self::quarter_turned(prev)
+            || !Self::quarter_turned(span)
+            || (prev.rotation_degrees - span.rotation_degrees).abs() >= 0.5
+        {
+            return false;
+        }
+        let (p, s) = (prev.page_bbox(), span.page_bbox());
+        let apart = (s.left() - p.left())
+            .abs()
+            .min((s.right() - p.right()).abs());
+        apart > 0.6 * prev.font_size.min(span.font_size).max(1.0)
+    }
+
     /// Whether `span` is turned a quarter (its text runs up or down the page).
     fn quarter_turned(span: &TextSpan) -> bool {
         let r = span.rotation_degrees.rem_euclid(360.0);
@@ -13240,7 +13266,7 @@ impl PdfDocument {
         {
             let (p, c) = (prev.page_bbox(), current.page_bbox());
             let across = c.left().max(p.left()) - c.right().min(p.right());
-            if across > 0.15 * font_size {
+            if across > 0.15 * font_size || Self::is_the_turned_line_beside(prev, current) {
                 return true;
             }
         }
