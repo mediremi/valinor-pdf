@@ -354,6 +354,8 @@ fn the_number_of_a_note_is_a_word_of_its_own() {
         ("20 m", 26.7, "2", "20 m2"),
         ("20 cm", 32.7, "2", "20 cm2"),
         ("1", 6.7, "\\272", "1º"),
+        // A power looks the same, and would be `103` without the space
+        ("10", 13.3, "3", "10 3"),
         ("1", 6.7, "er", "1er"),
     ] {
         for read in read(word, width, number, 7.0) {
