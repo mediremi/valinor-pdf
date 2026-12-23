@@ -1877,23 +1877,25 @@ fn with_pieces_kept_whole(mut table: Table) -> Table {
 
 /// The advance of a space character in each font and size among some runs,
 /// keyed by [`space_key`].
-pub(crate) type SpaceAdvances = HashMap<(String, i32), f32>;
+pub(crate) type SpaceAdvances<'a> = HashMap<(&'a str, i32), f32>;
 
 /// A run's font and size, to its tenth of a point.
-pub(crate) fn space_key(s: &TextSpan) -> (String, i32) {
+pub(crate) fn space_key(s: &TextSpan) -> (&str, i32) {
     let size = if s.font_size.is_finite() {
         s.font_size.abs()
     } else {
         0.0
     };
-    (s.font_name.clone(), (size * 10.0).round() as i32)
+    (&s.font_name, (size * 10.0).round() as i32)
 }
 
 /// The advance each font and size among `spans` gives its space character:
 /// a run that holds a space and one width per character carries it. That
 /// advance is the space glyph's width with the character and word spacing
 /// applied to it (ISO 32000-1:2008 §9.3.3).
-pub(crate) fn space_advances<'a>(spans: impl IntoIterator<Item = &'a TextSpan>) -> SpaceAdvances {
+pub(crate) fn space_advances<'a>(
+    spans: impl IntoIterator<Item = &'a TextSpan>,
+) -> SpaceAdvances<'a> {
     let mut advances = SpaceAdvances::new();
     for s in spans {
         if !s.text.contains(' ') || s.char_widths.len() != s.text.chars().count() {
