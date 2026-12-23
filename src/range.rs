@@ -484,9 +484,17 @@ impl Writer<'_> {
     /// makes its own.
     fn field(&mut self, widget: &Dictionary, number: usize) -> Dictionary {
         let mut kept = Dictionary::new();
-        let mut field = Some(widget.clone());
-        for _ in 0..MAX_FIELD_PARENTS {
-            let Some(this) = field else { break };
+        // Many can have the same parent, with a long list of its children
+        let mut parents: Vec<ObjectRef> = Vec::new();
+        let mut parent: Option<Arc<Object>> = None;
+        loop {
+            let this = match &parent {
+                None => widget,
+                Some(parent) => match parent.as_dict() {
+                    Some(parent) => parent,
+                    None => break,
+                },
+            };
             for key in FIELD_KEYS {
                 if kept.contains_key(key) {
                     continue;
@@ -498,8 +506,17 @@ impl Writer<'_> {
                     kept.insert(key.into(), value);
                 }
             }
-            let parent = self.resolved(this.get("Parent"));
-            field = parent.as_ref().and_then(Object::as_dict).cloned();
+            let Some(of) = this.get("Parent").and_then(Object::as_reference) else {
+                break;
+            };
+            if parents.contains(&of) || parents.len() == MAX_FIELD_PARENTS {
+                break;
+            }
+            parents.push(of);
+            parent = self.document.load_object_shared(of).ok();
+            if parent.is_none() {
+                break;
+            }
         }
         if kept.get("FT").and_then(Object::as_name) == Some("Sig") {
             kept.remove("V");

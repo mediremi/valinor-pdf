@@ -15284,8 +15284,11 @@ impl PdfDocument {
             },
             _ => return None,
         };
+        // One that's listed again is drawn over itself
+        let mut seen = std::collections::HashSet::new();
         let objects: PageAnnotationObjects = array
             .iter()
+            .filter(|entry| entry.as_reference().is_none_or(|of| seen.insert(of)))
             .map(|entry| match entry {
                 Object::Reference(r) => (
                     Some(*r),
@@ -16130,13 +16133,34 @@ impl PdfDocument {
         dict: &std::collections::HashMap<String, Object>,
         key: &str,
     ) -> Option<Object> {
-        let mut current = dict.clone();
-        for _ in 0..32 {
-            if let Some(v) = current.get(key) {
-                return self.resolve_object(v).ok();
+        match dict.get(key) {
+            Some(value) => self.resolve_object(value).ok(),
+            None => self.inherited(dict, |parent| self.resolve_object(parent.get(key)?).ok()),
+        }
+    }
+
+    /// What `read` finds first in a field's ancestors, nearest first. Many fields
+    /// can have the same one, with a long list of its children, so none is
+    /// copied.
+    fn inherited<T>(
+        &self,
+        field: &std::collections::HashMap<String, Object>,
+        read: impl Fn(&std::collections::HashMap<String, Object>) -> Option<T>,
+    ) -> Option<T> {
+        const MOST: usize = 32;
+        let above = |dict: &std::collections::HashMap<String, Object>| {
+            dict.get("Parent").and_then(Object::as_reference)
+        };
+        let mut seen = Vec::new();
+        let mut next = above(field);
+        while let Some(of) = next.filter(|of| seen.len() < MOST && !seen.contains(of)) {
+            seen.push(of);
+            let parent = self.load_object_shared(of).ok()?;
+            let parent = parent.as_dict()?;
+            if let Some(found) = read(parent) {
+                return Some(found);
             }
-            let parent = self.resolve_object(current.get("Parent")?).ok()?;
-            current = parent.as_dict()?.clone();
+            next = above(parent);
         }
         None
     }
@@ -16146,33 +16170,10 @@ impl PdfDocument {
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<u32> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::Integer(ff)) = parent_dict.get("Ff") {
-                        return Some(*ff as u32);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
+        self.inherited(dict, |parent| match parent.get("Ff") {
+            Some(Object::Integer(flags)) => Some(*flags as u32),
+            _ => None,
+        })
     }
 
     /// Walk /Parent chain (and AcroForm) to find inherited /DA (Default Appearance) string.
@@ -16180,32 +16181,12 @@ impl PdfDocument {
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        // First check parent chain
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
+        let inherited = self.inherited(dict, |parent| match parent.get("DA") {
+            Some(Object::String(da)) => Some(Self::decode_pdf_text_string(da)),
             _ => None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::String(da)) = parent_dict.get("DA") {
-                        return Some(Self::decode_pdf_text_string(da));
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
+        });
+        if inherited.is_some() {
+            return inherited;
         }
 
         // Fall back to AcroForm-level /DA
@@ -16811,33 +16792,7 @@ impl PdfDocument {
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(ft) = parent_dict.get("FT").and_then(|o| o.as_name()) {
-                        return Some(ft.to_string());
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
+        self.inherited(dict, |parent| Some(parent.get("FT")?.as_name()?.to_string()))
     }
 
     /// Walk /Parent chain to find inherited /V value (PDF spec 12.7.3.1).
@@ -16845,33 +16800,7 @@ impl PdfDocument {
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(v) = Self::parse_string_value_static(parent_dict.get("V")) {
-                        return Some(v);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
+        self.inherited(dict, |parent| Self::parse_string_value_static(parent.get("V")))
     }
 
     /// Parse a string value from a PDF object with proper PDF string decoding.
@@ -27130,8 +27059,6 @@ impl PdfDocument {
                 && by_left.starting_near(g.x1, &|k| parts(k, g), spans.len())
         })
     }
-        /// What comparing two blocks takes of the document's budget.
-        const PAIR_BUDGET_UNITS: usize = 5;
 
     /// [`Self::block_order_and_regions_with`] on runs whose boxes are
     /// measured as the order needs them, reading out `originals`, the runs
@@ -27203,6 +27130,8 @@ impl PdfDocument {
         /// Lines of one width, to a fifth of an em: labels set to one
         /// pattern.
         const SAME_WIDTH_EM: f32 = 0.2;
+        /// What comparing two blocks takes of the document's budget.
+        const PAIR_BUDGET_UNITS: usize = 5;
         struct Shape {
             x0: f32,
             x1: f32,
@@ -27268,7 +27197,6 @@ impl PdfDocument {
         // Each line of `l` paired with the line of `r` on its baseline, that
         // line starting the same gap after the label's end on every line
         // (within a sixth of an em) while the lines of `r` start on no common
-            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
         // edge: a term and its description set on one line with one wide
         // space (`term — description`), the description starting where its
         // own term leaves off. Such labels are read with their lines however
@@ -27277,7 +27205,6 @@ impl PdfDocument {
             if l.lines.len() < 3 {
                 return false;
             }
-                crate::budget::spend(PAIR_BUDGET_UNITS * blocks.len());
             let mut gaps = Vec::with_capacity(l.lines.len());
             let mut starts = Vec::with_capacity(l.lines.len());
             for &(y, _, end, em) in &l.lines {
@@ -27341,6 +27268,7 @@ impl PdfDocument {
             if gutters.iter().any(|&g| g > l.x1 && g < r.x0) {
                 return false;
             }
+            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
             let between = shapes.iter().enumerate().any(|(k, o)| {
                 k != li && k != ri && o.x1 > l.x1 && o.x0 < r.x0 && o.y1 > l.y0 && o.y0 < l.y1
             });
@@ -27349,6 +27277,7 @@ impl PdfDocument {
         // The nearest block to its right that a block labels.
         let mut into: Vec<Option<usize>> = (0..blocks.len())
             .map(|li| {
+                crate::budget::spend(PAIR_BUDGET_UNITS * blocks.len());
                 (0..blocks.len())
                     .filter(|&ri| ri != li && strip_of(li, ri))
                     .min_by(|&a, &b| safe_float_cmp(shapes[a].x0, shapes[b].x0))
@@ -27368,7 +27297,6 @@ impl PdfDocument {
                 .lines
                 .iter()
                 .map(|&(_, a, b, _)| (b - a) / width)
-            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
                 .collect();
             fill.sort_by(|p, q| safe_float_cmp(*p, *q));
             fill.get(fill.len() / 2)
@@ -27380,7 +27308,6 @@ impl PdfDocument {
         // clear of that line's end by `NOTE_CLEAR_MIN_EM` or more,
         // and the lines of `a` ragged, short of their measure on the middle
         // line, or all of them twice that clear: notes in open space after
-                crate::budget::spend(2 * PAIR_BUDGET_UNITS * blocks.len());
         // short lines, not a column of prose a gutter from the other's
         // fullest lines, set to its measure. A merge of the two lists, top
         // first.
@@ -27441,6 +27368,7 @@ impl PdfDocument {
                 .iter()
                 .filter(|l| l.0 <= top + tol && l.0 >= bottom - tol)
                 .count();
+            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
             let between = shapes.iter().enumerate().any(|(k, o)| {
                 k != ai && k != hi && o.x1 > h.x1 && o.x0 < a.x0 && o.y1 > a.y0 && o.y0 < a.y1
             });
@@ -27452,6 +27380,7 @@ impl PdfDocument {
         };
         let notes: Vec<Option<usize>> = (0..blocks.len())
             .map(|ai| {
+                crate::budget::spend(2 * PAIR_BUDGET_UNITS * blocks.len());
                 if into[ai].is_some() || into.contains(&Some(ai)) {
                     return None;
                 }

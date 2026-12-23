@@ -1010,21 +1010,26 @@ enum BfSectionKind {
 /// last-wins semantics (matching pdf.js, MuPDF, and Poppler).
 fn bf_sections_in_document_order(content: &str) -> impl Iterator<Item = (BfSectionKind, &str)> {
     let mut remaining = content;
+    // Once one has no end, none after it has: each would be looked for to the
+    // end of the stream
+    let (mut chars_end, mut ranges_end) = (true, true);
     std::iter::from_fn(move || {
         loop {
             let pos = remaining.find("beginbf")?;
             let after = &remaining[pos + "beginbf".len()..];
 
-            if let Some(body) = after.strip_prefix("char") {
+            if let Some(body) = after.strip_prefix("char").filter(|_| chars_end) {
                 if let Some(end) = body.find("endbfchar") {
                     remaining = &body[end + "endbfchar".len()..];
                     return Some((BfSectionKind::Char, &body[..end]));
                 }
-            } else if let Some(body) = after.strip_prefix("range") {
+                chars_end = false;
+            } else if let Some(body) = after.strip_prefix("range").filter(|_| ranges_end) {
                 if let Some(end) = body.find("endbfrange") {
                     remaining = &body[end + "endbfrange".len()..];
                     return Some((BfSectionKind::Range, &body[..end]));
                 }
+                ranges_end = false;
             }
             // Unrecognised "beginbf…" token or missing end marker; skip past it.
             remaining = after;
@@ -1212,6 +1217,10 @@ fn bfchar_pairs<P: ToUnicodePatterns>(line: &str) -> Vec<(u32, String)> {
 /// How many notdef mappings one CMap keeps (ours): real CMaps have a handful,
 /// and a lookup's cost grows with overlapping ones.
 const MAX_NOTDEF_ENTRIES: usize = 4096;
+
+/// How many ranges of codes one CMap declares at most (ours): each is looked at
+/// for each code of a text, and the most that a predefined one has is 7.
+const MAX_CODESPACES: usize = 256;
 
 /// How many codes one `bfrange` or `notdefrange` maps at most.
 ///
@@ -2261,7 +2270,9 @@ pub fn parse_cid_cmap(data: &[u8]) -> CidCMap {
             }
             if let (Some(lo), Some(hi)) = (hex(low), hex(high)) {
                 let bytes = digits.div_ceil(2).clamp(1, 4) as u8;
-                map.codespaces.push((bytes, lo, hi));
+                if map.codespaces.len() < MAX_CODESPACES {
+                    map.codespaces.push((bytes, lo, hi));
+                }
             }
         }
     }
@@ -2369,7 +2380,9 @@ pub(crate) fn parse_cid_cmap_regex(data: &[u8]) -> CidCMap {
             }
             if let (Some(lo), Some(hi)) = (hex(&caps[1]), hex(&caps[2])) {
                 let bytes = digits.div_ceil(2).clamp(1, 4) as u8;
-                map.codespaces.push((bytes, lo, hi));
+                if map.codespaces.len() < MAX_CODESPACES {
+                    map.codespaces.push((bytes, lo, hi));
+                }
             }
         }
     }

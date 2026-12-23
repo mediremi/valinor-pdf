@@ -484,26 +484,58 @@ fn resolve_bdc_properties_at(
         return Some((d, Some(r)));
     }
 
-    let prop_name = properties.as_name()?;
-    let resources = resources?;
-    let doc = doc?;
-    let res_dict = if let Some(res_ref) = resources.as_reference() {
-        doc.load_object(res_ref).ok()?
-    } else {
-        resources.clone()
-    };
-    let res_dict = res_dict.as_dict()?;
-    let properties_dict_obj = res_dict.get("Properties")?;
-    let properties_dict = if let Some(r) = properties_dict_obj.as_reference() {
-        doc.load_object(r).ok()?
-    } else {
-        properties_dict_obj.clone()
-    };
-    let properties_dict = properties_dict.as_dict()?;
-    let prop_obj = properties_dict.get(prop_name)?;
-    match prop_obj.as_reference() {
-        Some(r) => Some((doc.load_object(r).ok()?.as_dict()?.clone(), Some(r))),
-        None => Some((prop_obj.as_dict()?.clone(), None)),
+    let entry = named_property(properties.as_name()?, resources?, doc?)?;
+    match entry.as_reference() {
+        Some(r) => Some((doc?.load_object(r).ok()?.as_dict()?.clone(), Some(r))),
+        None => Some((entry.as_dict()?.clone(), None)),
+    }
+}
+
+/// The entry of a resource dictionary's `/Properties` that has a name.
+fn named_property(name: &str, resources: &Object, doc: &PdfDocument) -> Option<Object> {
+    let resources = doc.resolve_shared(resources).ok()?;
+    let properties = doc
+        .resolve_shared(resources.as_dict()?.get("Properties")?)
+        .ok()?;
+    properties.as_dict()?.get(name).cloned()
+}
+
+/// What's known of the layers that a page's content is in, by the objects that
+/// they are: content can be in the same one thousands of times, and each time
+/// it could be a list of thousands.
+#[derive(Debug, Default)]
+pub(crate) struct KnownLayers(HashMap<ObjectRef, Layer>);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Layer {
+    pub is_hidden: bool,
+    pub page_element: Option<PageElement>,
+}
+
+impl KnownLayers {
+    /// The layer that a `/OC` or a marked content's property list names. The
+    /// layers that are `excluded` must be the same for all that are asked.
+    pub(crate) fn layer(
+        &mut self,
+        properties: &Object,
+        resources: Option<&Object>,
+        doc: Option<&PdfDocument>,
+        excluded: &HashSet<String>,
+    ) -> Layer {
+        let at = properties
+            .as_reference()
+            .or_else(|| named_property(properties.as_name()?, resources?, doc?)?.as_reference());
+        if let Some(layer) = at.and_then(|at| self.0.get(&at)) {
+            return *layer;
+        }
+        let layer = Layer {
+            is_hidden: resolve_and_check_ocg_excluded(properties, resources, doc, excluded),
+            page_element: declared_page_element(properties, resources, doc),
+        };
+        if let Some(at) = at {
+            self.0.insert(at, layer);
+        }
+        layer
     }
 }
 
@@ -574,7 +606,7 @@ fn page_element_of_group(
 /// The page element a marked-content `/OC` property list declares, when it
 /// is a group (or a membership dictionary all of whose groups declare the
 /// same kind). `None` when nothing is declared or the groups disagree.
-pub(crate) fn declared_page_element(
+fn declared_page_element(
     properties: &Object,
     resources: Option<&Object>,
     doc: Option<&PdfDocument>,
@@ -760,7 +792,7 @@ fn evaluate_visibility_expression(
 /// Convenience wrapper combining [`resolve_bdc_properties`] and
 /// [`check_ocg_excluded`] — the typical call site (BDC operator handler) just
 /// needs the boolean.
-pub fn resolve_and_check_ocg_excluded(
+fn resolve_and_check_ocg_excluded(
     properties: &Object,
     resources: Option<&Object>,
     doc: Option<&PdfDocument>,

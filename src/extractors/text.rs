@@ -3187,6 +3187,7 @@ pub struct TextExtractor<'doc> {
     /// When a BDC operator with tag "OC" references an OCG whose /Name matches
     /// one of these entries, all content within that marked content scope is suppressed.
     excluded_layers: HashSet<String>,
+    known_layers: crate::optional_content::KnownLayers,
     /// Whether we're currently inside an excluded OCG layer.
     ///
     /// True when any ancestor in the marked_content_stack has is_excluded_layer=true.
@@ -3520,6 +3521,7 @@ impl<'doc> TextExtractor<'doc> {
             inside_artifact: false, // Track artifact state
             pagination_page_box: None,
             excluded_layers: HashSet::new(),
+            known_layers: Default::default(),
             inside_excluded_layer: false,
             clips_unfollowed: 0,
             bbox_judged: Vec::new(),
@@ -3783,6 +3785,7 @@ impl<'doc> TextExtractor<'doc> {
     /// the provided names will be suppressed during text extraction.
     pub fn set_excluded_layers(&mut self, layers: HashSet<String>) {
         self.excluded_layers = layers;
+        self.known_layers = Default::default();
         self.filter_digest = self.digest_of_filters();
     }
 
@@ -10445,24 +10448,19 @@ impl<'doc> TextExtractor<'doc> {
                     //  - Evaluated whatever is off: an OCMD's /VE or /P can hide
                     //    content while every group is on (§8.11.2.2), and the
                     //    group is matched by its reference, not its name.
-                    if tag == "OC" {
-                        is_excluded_layer = crate::optional_content::resolve_and_check_ocg_excluded(
-                            &properties,
-                            self.resources.as_deref(),
-                            self.document,
-                            &self.excluded_layers,
-                        );
-                    }
                     // A group that declares its content a page element
                     // (/Usage /PageElement, Table 102) is pagination or
                     // artwork whether it is on or off.
                     if tag == "OC" {
                         use crate::optional_content::PageElement;
-                        artifact_type = match crate::optional_content::declared_page_element(
+                        let layer = self.known_layers.layer(
                             &properties,
                             self.resources.as_deref(),
                             self.document,
-                        ) {
+                            &self.excluded_layers,
+                        );
+                        is_excluded_layer = layer.is_hidden;
+                        artifact_type = match layer.page_element {
                             // Table 102 (/HF): header or footer content,
                             // which of the two told by where it is drawn.
                             Some(PageElement::HeaderFooter) => {
@@ -12225,17 +12223,15 @@ impl<'doc> TextExtractor<'doc> {
             Some("Form") => {
                 // Table 96: a form whose /OC is hidden is skipped "as if there
                 // were no Do operator".
-                if let Some(oc) = xobject_dict.get("OC") {
-                    let hidden = crate::optional_content::resolve_and_check_ocg_excluded(
-                        oc,
-                        None,
-                        Some(doc),
-                        &self.excluded_layers,
-                    );
+                let layer = xobject_dict.get("OC").map(|oc| {
+                    self.known_layers
+                        .layer(oc, None, Some(doc), &self.excluded_layers)
+                });
+                if let Some(layer) = layer {
                     // Character mode hides no group the caller names: where
                     // it decides this form otherwise, the walk's glyphs are
                     // not the ones it would draw.
-                    if hidden {
+                    if layer.is_hidden {
                         log::debug!("Skipping Form XObject '{}': its /OC is hidden", name);
                         return Ok(());
                     }
@@ -12243,9 +12239,7 @@ impl<'doc> TextExtractor<'doc> {
                 // A form whose group declares it a page element (/Usage
                 // /PageElement, Table 102) is that element, as content in
                 // marked content of such a group is.
-                let form_page_element = xobject_dict.get("OC").and_then(|oc| {
-                    crate::optional_content::declared_page_element(oc, None, Some(doc))
-                });
+                let form_page_element = layer.and_then(|layer| layer.page_element);
                 // Form XObject - extract text from it
                 log::debug!("Processing Form XObject: {}", name);
 

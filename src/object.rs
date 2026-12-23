@@ -97,6 +97,23 @@ impl Object {
         }
     }
 
+    /// About how many objects it has in it, for what copying it costs: those of
+    /// what's in its own lists aren't counted.
+    pub(crate) fn entries(&self) -> usize {
+        fn len(object: &Object) -> usize {
+            match object {
+                Object::Array(items) => 1 + items.len(),
+                Object::Dictionary(dict) | Object::Stream { dict, .. } => 1 + dict.len(),
+                _ => 1,
+            }
+        }
+        match self {
+            Object::Array(items) => items.iter().map(len).sum(),
+            Object::Dictionary(dict) | Object::Stream { dict, .. } => dict.values().map(len).sum(),
+            _ => 1,
+        }
+    }
+
     /// Try to cast to dictionary. Works for both Dictionary and Stream objects.
     pub fn as_dict(&self) -> Option<&std::collections::HashMap<String, Object>> {
         match self {
