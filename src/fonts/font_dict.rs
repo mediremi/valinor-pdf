@@ -1976,8 +1976,9 @@ impl FontInfo {
         // through the program's built-in encoding (§9.6.6.1), so that branch
         // reads the CFF's own: for a program with no `Encoding` operator
         // that is StandardEncoding, each code's glyph found in the charset by
-        // name, never the glyph whose index equals the code. A named
-        // `/Encoding` is left as it was.
+        // name, never the glyph whose index equals the code. It's also what
+        // the /Differences of an `/Encoding` without a base change
+        // (Table 114). A named `/Encoding` is left as it was.
         let cff_builtin_of_type1: Option<HashMap<u8, String>> = embedded_font_data
             .as_ref()
             .filter(|d| {
@@ -2092,12 +2093,18 @@ impl FontInfo {
             } else {
                 log::debug!("Font '{}' using /Encoding entry", base_font);
             }
+            let cff_builtin = cff_builtin_of_type1
+                .as_ref()
+                .map(|text| (single_char_entries(text), multi_char_entries(text)));
             let (mut parsed_enc, mut multi_map, glyph_names) = Self::parse_encoding(
                 &resolved_enc_obj,
                 doc,
-                font_program_enc_cache
-                    .as_ref()
-                    .map(|chars| (chars, &font_program_enc_multi)),
+                match &cff_builtin {
+                    Some((chars, multi)) => Some((chars, multi)),
+                    None => font_program_enc_cache
+                        .as_ref()
+                        .map(|chars| (chars, &font_program_enc_multi)),
+                },
             )?;
 
             // ISO 32000-1:2008 Annex D.6: the ZapfDingbats set's glyph names

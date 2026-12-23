@@ -86,3 +86,12 @@ fn extra_codes_of_a_programs_encoding_name_their_glyphs() {
     let program = program(&LETTERS, &encoding);
     assert_eq!(words(with_program(r"\001\002\003\004\005", "", &program)), "osale");
 }
+
+#[test]
+fn a_programs_encoding_is_the_base_of_a_fonts_differences() {
+    let program = program(&LETTERS, IN_ORDER);
+    let codes = r"\001\002\003\004\005";
+    assert_eq!(words(with_program(codes, "", &program)), "osale");
+    let encoding = "/Encoding << /Type /Encoding /Differences [2 /p] >>";
+    assert_eq!(words(with_program(codes, encoding, &program)), "opale");
+}
