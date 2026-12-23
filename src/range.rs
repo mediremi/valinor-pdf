@@ -140,9 +140,10 @@ struct Writer<'a> {
     unwritten_fields: Vec<(usize, Object)>,
     /// What each form, font, pattern or mask seen so far takes from the
     /// resources of what draws it, as a document's pages can share many.
-    borrowed: HashMap<ObjectRef, Rc<Borrowed>>,
-    /// The names in the content of each form and glyph seen so far.
-    names: HashMap<ObjectRef, Rc<HashSet<String>>>,
+    borrowed: HashMap<ObjectRef, Option<Rc<Borrowed>>>,
+    /// The names in the content of each form and glyph seen so far, if it can be
+    /// read.
+    names: HashMap<ObjectRef, Option<Rc<HashSet<String>>>>,
 }
 
 /// A name in one of the lists in [`LISTS`]: each can have its own.
@@ -175,9 +176,7 @@ impl Writer<'_> {
         let mut kept = self.only(page, &PAGE_KEYS);
         let notes: Vec<Dictionary> = self.notes(index, page);
         if let Some(resources) = self.resolved(page.get("Resources")) {
-            // Without the names of what it uses, it keeps them all
-            let names = self.document.cached_page_content(index).ok();
-            let names = names.map(|content| names_in(&content));
+            let names = self.names_of_page(index, page);
             let drawings = notes
                 .iter()
                 .filter_map(|note| notes::drawing(self.document, note))
@@ -225,7 +224,8 @@ impl Writer<'_> {
     /// or by what's drawn with it, which should have all that it draws with, but
     /// readers look here for what it doesn't. The pages and forms of a document
     /// can share a list of everything in it, and one page would bring the
-    /// images of all.
+    /// images of all. It keeps them all if some of what may use them can't be
+    /// read, as when it's too long.
     fn resources(
         &mut self,
         resources: &Object,
@@ -243,7 +243,7 @@ impl Writer<'_> {
                 Some((kind, role, list))
             })
             .collect();
-        let used = names.map(|names| self.used(&lists, names, drawings));
+        let used = names.and_then(|names| self.used(&lists, names, drawings));
         let mut kept = Dictionary::new();
         for (kind, role, list) in &lists {
             let list = in_order(list.as_dict().unwrap());
@@ -303,13 +303,14 @@ impl Writer<'_> {
             .is_hidden
     }
 
-    /// What's used of `lists` by a content that has `names`, and by `drawings`.
+    /// What's used of `lists` by a content that has `names`, and by `drawings`,
+    /// if all of them can be read.
     fn used(
         &mut self,
         lists: &[(&'static str, Role, Arc<Object>)],
         names: &HashSet<String>,
         drawings: Vec<Object>,
-    ) -> HashSet<Named> {
+    ) -> Option<HashSet<Named>> {
         let listed = |(kind, name): &Named| {
             let (.., list) = lists.iter().find(|(list, ..)| list == kind)?;
             Some((*kind, list.as_dict()?.get(name)?.clone()))
@@ -327,27 +328,29 @@ impl Writer<'_> {
             }
             let Some(drawing) = to_see.pop() else { break };
             budget::spend(DRAWING_BUDGET_UNITS);
-            let borrowed = match drawing {
+            let borrowed: Option<Rc<Borrowed>> = match drawing {
                 Object::Reference(of) if !seen.insert(of) => continue,
                 Object::Reference(of) => match self.borrowed.get(&of) {
                     Some(borrowed) => borrowed.clone(),
                     None => {
-                        let borrowed = Rc::new(self.borrowed_by(&drawing));
+                        let borrowed = self.borrowed_by(&drawing).map(Rc::new);
                         self.borrowed.insert(of, borrowed.clone());
                         borrowed
                     },
                 },
-                drawing => Rc::new(self.borrowed_by(&drawing)),
+                drawing => self.borrowed_by(&drawing).map(Rc::new),
             };
+            let borrowed = borrowed?;
             budget::spend(DRAWING_BUDGET_UNITS * borrowed.names.len());
             to_see.extend(borrowed.drawings.iter().cloned());
             names.extend(borrowed.names.difference(&used).cloned());
         }
-        used
+        Some(used)
     }
 
-    /// What a form, font, pattern or mask may take from what draws it.
-    fn borrowed_by(&mut self, drawing: &Object) -> Borrowed {
+    /// What a form, font, pattern or mask may take from what draws it, if it
+    /// can be read.
+    fn borrowed_by(&mut self, drawing: &Object) -> Option<Borrowed> {
         let mut borrowed = Borrowed::default();
         let (names, resources) = self.drawn_with(drawing);
         let resources = resources.and_then(|resources| self.shared(&resources));
@@ -358,7 +361,7 @@ impl Writer<'_> {
                 Some((kind, self.shared(list)?))
             })
             .collect();
-        for (kind, name) in in_any_list(&names) {
+        for (kind, name) in in_any_list(&names?) {
             let list = own.get(kind).and_then(|list| list.as_dict());
             match list.and_then(|list| list.get(&name)) {
                 Some(value) => borrowed.drawings.extend(self.drawing_in(kind, value)),
@@ -367,12 +370,13 @@ impl Writer<'_> {
                 },
             }
         }
-        borrowed
+        Some(borrowed)
     }
 
-    /// The names that a form, pattern or font draws with, and its resources.
-    fn drawn_with(&mut self, drawing: &Object) -> (HashSet<String>, Option<Object>) {
-        let nothing = (HashSet::new(), None);
+    /// The names that a form, pattern or font draws with, if all of it can be
+    /// read, and its resources.
+    fn drawn_with(&mut self, drawing: &Object) -> (Option<HashSet<String>>, Option<Object>) {
+        let nothing = (Some(HashSet::new()), None);
         let of = drawing.as_reference();
         let Some(drawing) = self.shared(drawing) else {
             return nothing;
@@ -384,31 +388,53 @@ impl Writer<'_> {
         let resources = dict.get("Resources").cloned();
         match (&*drawing, subtype.as_deref(), of) {
             (Object::Stream { .. }, None | Some("Form"), Some(of)) => {
-                (self.names_of(of).as_ref().clone(), resources)
+                (self.names_of(of).as_deref().cloned(), resources)
             },
             (Object::Dictionary(_), Some("Type3"), _) => {
-                let mut names = HashSet::new();
-                if let Some(Object::Dictionary(glyphs)) = self.resolved(dict.get("CharProcs")) {
-                    for of in glyphs.values().filter_map(Object::as_reference) {
-                        names.extend(self.names_of(of).iter().cloned());
-                    }
-                }
-                (names, resources)
+                let glyphs = self.resolved(dict.get("CharProcs"));
+                let glyphs = glyphs.iter().filter_map(Object::as_dict);
+                (self.names_of_all(glyphs.flat_map(|glyphs| glyphs.values())), resources)
             },
             _ => nothing,
         }
     }
 
-    /// The names in a form's content, or a glyph's.
-    fn names_of(&mut self, of: ObjectRef) -> Rc<HashSet<String>> {
+    /// The names in a page's content, if all of it can be read.
+    fn names_of_page(&mut self, index: usize, page: &Dictionary) -> Option<HashSet<String>> {
+        let content = self.document.cached_page_content(index).ok()?;
+        let mut names = names_in(&content);
+        // It's without the parts that can't be read
+        if let Some(Object::Array(parts)) = self.resolved(page.get("Contents")) {
+            names.extend(self.names_of_all(parts.iter())?);
+        }
+        Some(names)
+    }
+
+    fn names_of_all<'a>(
+        &mut self,
+        streams: impl Iterator<Item = &'a Object>,
+    ) -> Option<HashSet<String>> {
+        let mut names = HashSet::new();
+        for of in streams.filter_map(Object::as_reference) {
+            names.extend(self.names_of(of)?.iter().cloned());
+        }
+        Some(names)
+    }
+
+    /// The names in a form's content, or a glyph's, if it can be read. One that
+    /// isn't there has none.
+    fn names_of(&mut self, of: ObjectRef) -> Option<Rc<HashSet<String>>> {
         if let Some(names) = self.names.get(&of) {
             return names.clone();
         }
-        let content = self
-            .document
-            .load_object(of)
-            .and_then(|stream| self.document.decode_stream_with_encryption(&stream, of));
-        let names = Rc::new(names_in(&content.unwrap_or_default()));
+        let names = match self.document.load_object(of) {
+            Ok(stream @ Object::Stream { .. }) => {
+                let content = self.document.decode_stream_with_encryption(&stream, of);
+                content.ok().map(|content| names_in(&content))
+            },
+            _ => Some(HashSet::new()),
+        };
+        let names = names.map(Rc::new);
         self.names.insert(of, names.clone());
         names
     }
@@ -730,7 +756,7 @@ impl Writer<'_> {
         };
         let (names, resources) = self.drawn_with(&Object::Reference(of));
         if let Some(resources) = resources.and_then(|resources| self.shared(&resources)) {
-            let resources = self.resources(&resources, Some(&names), Vec::new());
+            let resources = self.resources(&resources, names.as_ref(), Vec::new());
             dict.insert("Resources".into(), resources);
         }
         copied

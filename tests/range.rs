@@ -1028,6 +1028,43 @@ fn what_forms_share_is_not_written_for_each() {
     assert!(has(&made, "/CA 0.299"));
 }
 
+/// What can't be read to see what it draws, as it's too long, may draw anything.
+#[test]
+fn what_something_too_long_draws_is_kept() {
+    let content = [b"1 0 d0 /I Do".to_vec(), vec![b'\n'; 65 << 20]].concat();
+    let long =
+        |entries: &str| stream(&format!("{entries} /Filter /FlateDecode"), &deflated(&content));
+    let form = "/Subtype /Form /BBox [0 0 9 9]";
+    let own = "/Resources << /XObject << /I 7 0 R >> >>";
+    let glyphs = "/Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >>";
+    let stamp = "<< /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 8 0 R >> >>";
+    let word = text("uno");
+    for (drawing, resources, note, object) in [
+        (
+            format!("{word} /X Do"),
+            "/XObject << /X 8 0 R >>",
+            "",
+            long(&format!("{form} {own}")),
+        ),
+        (format!("{word} /X Do"), "/XObject << /X 8 0 R /I 7 0 R >>", "", long(form)),
+        (word.clone(), "/XObject << /I 7 0 R >>", stamp, long(form)),
+        (format!("{word} BT /F2 9 Tf (a) Tj ET"), "", "", long("")),
+        // The second part of the page's content
+        (word.clone(), "/XObject << /I 7 0 R >>", "", long("")),
+    ] {
+        let mut objects = page_with(&drawing, resources, note);
+        if resources == "/XObject << /I 7 0 R >>" && note.is_empty() {
+            let page = String::from_utf8(objects[3].clone()).unwrap();
+            objects[3] = page.replace("5 0 R", "[5 0 R 8 0 R]").into_bytes();
+        }
+        objects.push(format!("<< {glyphs} {own} >>").into_bytes());
+        objects.push(stream("/Subtype /Image /Width 7 /Height 1", b"image"));
+        objects.push(object);
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        assert!(has(&made, "/Width 7"), "{resources} {note}");
+    }
+}
+
 /// As other readers show it.
 #[test]
 fn a_page_without_a_size_has_the_usual_one() {
