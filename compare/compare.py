@@ -36,7 +36,7 @@ MORE_THAN_PAGES = rb"stream\nan attached file|app\.alert|an outline|/Type /(Acti
 # What a font, an image or a layer can be named, though it's a key that says what
 # something is, or where there's something to leave out
 NAMES = "A AA AF EF F JS JavaScript Length Metadata Names Next OC S Type".split()
-# Drawn by the notes that show, those that don't, and in a layer that doesn't
+# Drawn by the notes that show, by those that don't, and in a layer that doesn't
 SHOWN, HIDDEN, LAYERED = "0 0 11 11 re f", "0 0 13 13 re f", "0 0 17 17 re f"
 WORDS = "acuerdo actor audiencia artículo demanda expediente fracción juicio notifíquese oficio pagaré resolución sentencia término tribunal vista".split()
 
@@ -52,9 +52,14 @@ class MadeUp:
         self.protected = False
         # Whether qpdf would put its tree right
         self.is_whole = True
+        # Whether a page is lost and the counts are wrong, so that it could have
+        # been a list of others
+        self.is_unclear = False
         # For each page, its words, or `None` if it's lost, and what else it has
         self.pages = []
         self.notes = []
+        # And whether it has its image
+        self.images = []
 
 
 def made_up(random):
@@ -71,7 +76,7 @@ def made_up(random):
     # it's in one, and would keep an image with the same
     names = [name for name in random.sample(NAMES, len(NAMES)) if name not in ("OC", font_name, layer_name)]
     names = names if random.random() < 0.3 else []
-    damage = random.random() < 0.2
+    damage, lost_page = random.random() < 0.2, False
     for index in range(count):
         words = [random.choice(WORDS) for _ in range(random.choice([0, 5, 30, 150]))]
         lines = [words[i : i + 8] for i in range(0, len(words), 8)]
@@ -104,16 +109,19 @@ def made_up(random):
         action = "/AA << /O << /S /JavaScript /JS (app.alert\\(1\\)) >> >>" if random.random() < 0.2 else ""
         notes = [random.choice(["", "/F 4", "/F 2", "/F 32", f"/OC {layer} 0 R"]) for _ in range(random.choice([0, 0, 1, 3]))]
         annotations = []
+        # Not those that are hidden, or in a layer that is
+        seen = ("", "/F 4")
         for note in notes:
             look = next(number)
-            drawing = HIDDEN if note in ("/F 2", "/F 32") else SHOWN
+            drawing = SHOWN if note in seen else HIDDEN
             objects[look] = stream(random, drawing.encode(), b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
             annotations.append(f"<< /Type /Annot /Subtype /Stamp /Rect [9 9 29 29] {note} /AP << /N {look} 0 R >> >>")
-        made.notes.append(sum(note not in ("/F 2", "/F 32") for note in notes))
+        made.notes.append(sum(note in seen for note in notes))
         objects[page] = (
             f"<< /Type /Page /Parent PARENT /Contents {content} 0 R /Annots [{' '.join(annotations)}] "
             f"{'' if shared else resources} {action} >>"
         )
+        made.images.append(True)
         # What a page can lose, after which it's not a blank one
         if damage and random.random() < 0.3:
             lose = random.choice([page, content, "noise", *([] if words else [image])])
@@ -121,7 +129,11 @@ def made_up(random):
                 objects[content] = b"<< /Filter /FlateDecode /Length 90 >>\nstream\n%s\nendstream" % (b"\xff" * 90)
             else:
                 del objects[lose]
-            made.is_whole, words = False, None
+                lost_page = lost_page or lose == page
+            # A page with a stamp still shows something without its image
+            keeps_a_note = lose == image and made.notes[-1] > 0
+            made.images[-1] = lose != image
+            made.is_whole, words = False, [] if keeps_a_note else None
         made.pages.append(words)
     top = " ".join(f"{name} {image} 0 R" for name, image in images.items())
     inherited = (
@@ -132,7 +144,7 @@ def made_up(random):
     def said(count):
         """What a node says that it has, which can be wrong."""
         if wrong and random.random() < 0.7:
-            made.is_whole = False
+            made.is_whole, made.is_unclear = False, lost_page
             return random.choice([-1, 0, count - 1, count + 1, count + 7, 1_000_000])
         return count
 
@@ -209,9 +221,9 @@ def written(objects, trailer):
     return out + trailer + b"\nstartxref\n%d\n%%%%EOF\n" % start
 
 
-def rewritten(random, pdf, folder):
+def rewritten(random, pdf, folder, options=None):
     """The same PDF as qpdf writes it in other ways, encrypted among them."""
-    options = random.choice(
+    options = options or random.choice(
         [
             ["--object-streams=generate"],
             ["--object-streams=generate", "--linearize"],
@@ -234,6 +246,8 @@ def misread(ours, made, pages, folder, random):
         return [] if pages is None and ours.range(made.pdf, 1, 1)[0] == PROTECTED else ["it's protected"]
     if all(page is None for page in made.pages):
         return [] if pages is None else ["it has lost its pages"]
+    if made.is_unclear and pages is None:
+        return []
     if (pages and [words(page) for page in pages]) != [words(" ".join(page or [])) for page in made.pages]:
         return ["a made up PDF is misread"]
     first = random.randrange(1, len(made.pages) + 1)
@@ -248,7 +262,7 @@ def misread(ours, made, pages, folder, random):
     _, plain, _ = run(["qpdf", "--qdf", "--object-streams=disable", str(path), "-"])
     found = []
     # Each page draws an image of its own
-    if len(re.findall(rb"/Subtype /Image\b", plain)) != last - first + 1:
+    if len(re.findall(rb"/Subtype /Image\b", plain)) != sum(made.images[first - 1 : last]):
         found.append("a range has other images than its pages")
     if any(made.pages[first - 1 : last]) and b"/Subtype /Type1" not in plain:
         found.append("a range has lost its font")
@@ -443,7 +457,31 @@ def compare(ours, pdf, folder, random):
             about = " (with text)" if any(words(page) for page in pages) else " (without text)"
         differences.append(f"open: {said} by us, {they_said} by Poppler{about}")
     elif said == "opened" and len(pages) != len(theirs):
-        differences.append(f"pages: {'more' if len(pages) > len(theirs) else 'fewer'} than Poppler's")
+        # A page with another's number is the worst that could happen, so when
+        # the other two agree on how many there are, that's how many. But they
+        # leave out a page that's lost, and here it keeps its place, blank, so
+        # that those after it have the numbers that the document gives them.
+        # They also stop at the number that the list of pages gives, though it can
+        # have more, and those before have the same numbers for all.
+        mine, others = ([words(page) for page in of] for of in (pages, theirs))
+        is_more = len(pages) > len(theirs)
+        # Any of them can be blank for being damaged, or have lost a part
+        def is_same(a, b):
+            if not a or not b or a == b:
+                return True
+            share, order = in_common(a, b)
+            return (share if order is None else order) >= 0.6
+
+        # One can have lost more. With another's number, all after it would too.
+        goes_on = is_more and sum(not same for same in map(is_same, mine, others)) <= (len(others) > 3)
+        left = iter(mine)
+        keeps_a_place = is_more and all(any(is_same(a, b) for a in left) for b in others)
+        status, count, _ = run(["qpdf", "--show-npages", str(path)])
+        agreed = status in (0, 3) and int(count) == len(theirs) and not keeps_a_place and not goes_on
+        if agreed:
+            failures.append(f"pages: {len(pages)}, and {len(theirs)} for Poppler and qpdf")
+        else:
+            differences.append("pages: another number than Poppler's" + (", which are the first" if goes_on else ", for one that's lost" if keeps_a_place else ""))
     elif said == "opened":
         mine, others = words(" ".join(pages)), words(" ".join(theirs))
         if len(others) >= 10:
@@ -484,6 +522,9 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
     if status != 0:
         differences.append("range: qpdf finds something wrong in ours")
     # A damaged image can have any other part of the file in it
+    # and so can what the damage says is a page's content
+    for content in re.findall(rb"/Contents (\d+) 0 R", plain):
+        plain = re.sub(rb"(\n%s 0 obj\n<<.*?\nstream\n).*?(?=\nendstream)" % content, rb"\1", plain, count=1, flags=re.S)
     if re.search(MORE_THAN_PAGES, re.sub(rb"(\nstream\n.{,20}).*?\nendstream", rb"\1", plain, flags=re.S)):
         failures.append("range: it has more than pages")
 
@@ -529,7 +570,12 @@ def one(seed, index, given, ours):
                     made.pdf, made.protected = rewritten(chance, made.pdf, folder)
                 pdf = made.pdf
             kind = "made up"
-            if made is None or chance.random() < 0.6:
+            if made is not None and made.is_whole and not made.protected and chance.random() < 0.1:
+                # Its first page is written first, and its list of pages after it
+                pdf, _ = rewritten(chance, made.pdf, folder, ["--linearize"])
+                pdf, kind = pdf[: chance.randrange(len(pdf))], "linearized, cut short"
+                made = None
+            elif made is None or chance.random() < 0.6:
                 other = chance.choice(given).read_bytes() if given else made_up(chance).pdf
                 pdf, kind = damaged(chance, pdf, other)
                 made = None
