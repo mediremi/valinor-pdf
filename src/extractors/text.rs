@@ -2571,6 +2571,13 @@ impl TjBuffer {
         {
             return;
         }
+        // A font may say that its letters are far wider than they are, and the
+        // steps back put them right: two real letters are never this close.
+        let matrix = self
+            .cached_font
+            .as_ref()
+            .map_or(0.001, |font| font.font_matrix_a);
+        let em = (self.tf_size * 1000.0 * matrix * self.horizontal_scaling / 100.0).abs();
         let mut kept: Vec<(char, f32, f32)> = Vec::with_capacity(count);
         // Where each letter is among those that are kept
         let mut places = Vec::with_capacity(count);
@@ -2579,7 +2586,7 @@ impl TjBuffer {
             let drawn = width - extra;
             match kept.last_mut() {
                 Some((before, advance, spacing))
-                    if *before == letter && advance.abs() < 0.3 * drawn =>
+                    if *before == letter && advance.abs() < (0.3 * drawn).min(0.1 * em) =>
                 {
                     *advance += width;
                     *spacing = *advance - drawn;

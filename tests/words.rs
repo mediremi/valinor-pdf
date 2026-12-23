@@ -186,6 +186,46 @@ fn letters_drawn_over_themselves_are_read_once() {
     assert_eq!(words(pdf(&objects(&[content]))), "calle Anna");
 }
 
+/// A font that says that its letters are far wider than they are, whose text
+/// steps back after each one to put them right.
+#[test]
+fn double_letters_of_a_font_with_wrong_widths_are_kept() {
+    // How wide each letter really is. Without `/W`, each is said to be 1000.
+    let width = |letter| match letter {
+        'l' | 'i' => 222,
+        'I' => 278,
+        'V' => 667,
+        _ => 556,
+    };
+    for text in ["VIII", "calle", "XXIII", "llanas"] {
+        let line: String = text
+            .chars()
+            .map(|letter| format!("<{:04x}> {} ", letter as u32, 1000 - width(letter)))
+            .collect();
+        for size in [
+            "/F1 12 Tf 1 0 0 1 72 700 Tm",
+            "/F1 1 Tf 12 0 0 12 72 700 Tm",
+        ] {
+            let content = format!("BT {size} [{line}] TJ ET");
+            let mut objects = objects(&[&content]);
+            objects[2] = b"<< /Type /Font /Subtype /Type0 /BaseFont /Made /Encoding /Identity-H \
+                           /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"
+                .to_vec();
+            objects.push(
+                b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Made /CIDSystemInfo \
+                  << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>"
+                    .to_vec(),
+            );
+            objects.push(stream(
+                "",
+                b"1 begincodespacerange <0000> <ffff> endcodespacerange \
+                  1 beginbfrange <0020> <007e> <0020> endbfrange",
+            ));
+            assert_eq!(words(pdf(&objects)), text, "{size}");
+        }
+    }
+}
+
 /// A line that's a letter or a digit, and one below it at the same margin.
 #[test]
 fn a_line_of_one_letter_is_a_word_of_its_own() {
