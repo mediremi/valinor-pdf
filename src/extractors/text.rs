@@ -13000,8 +13000,10 @@ impl<'doc> TextExtractor<'doc> {
             match element {
                 TextElement::String(s) => {
                     // Collect character-level data before processing buffer
-                    // Extract individual characters with their properties
-                    if let Some(ref name) = font_name {
+                    // Extract individual characters with their properties,
+                    // which only the primary mode reads
+                    let is_read = self.word_boundary_mode == WordBoundaryMode::Primary;
+                    if let Some(name) = font_name.as_ref().filter(|_| is_read) {
                         if let Some(font) = self.fonts.get(name) {
                             // The detector works on Unicode, so it records the
                             // code's character rather than the code.
