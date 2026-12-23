@@ -176,6 +176,7 @@ impl Forms<'_> {
     ) -> Shows {
         let shows_more = Cell::new(false);
         let mut names: Vec<(String, Paint)> = Vec::new();
+        let mut drawn = HashSet::new();
         let mut saved = Vec::new();
         let mut has_path = false;
         let mut inks = HashMap::new();
@@ -251,7 +252,7 @@ impl Forms<'_> {
                     shows_more.set(true);
                 },
                 Operator::Do { name } => {
-                    if !names.iter().any(|(drawn, _)| *drawn == name) {
+                    if drawn.insert(name.clone()) {
                         names.push((name, paint));
                     }
                 },

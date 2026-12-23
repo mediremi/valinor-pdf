@@ -244,3 +244,10 @@ fn rows_of_digits_are_read_once() {
     let content = format!("BT /F1 1 Tf 1 Tz 9 9 Td ({digits}) Tj ET");
     reads_soon(&pdf(&objects(&[&content])), digits.trim());
 }
+
+#[test]
+fn many_names_of_nothing_are_told_apart() {
+    let mut names: String = (0..100_000).map(|i| format!("/X{i} Do ")).collect();
+    names.push_str("BT /F1 12 Tf 72 700 Td ( ) Tj ET");
+    reads_soon(&pdf(&objects(&[&names])), "");
+}
