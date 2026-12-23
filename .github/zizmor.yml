@@ -1,0 +1,7 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # A version is enough here, as actions.lock has the commit of each, and
+        # GitHub runs that one
+        "*": ref-pin
