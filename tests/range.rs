@@ -2,7 +2,7 @@
 
 mod made;
 
-use made::{has, objects, pdf, stream, text, with_texts};
+use made::{has, objects, pdf, replaced, stream, text, with_texts};
 use valinor_pdf::{pages, range, Refusal};
 
 fn texts(pdf: Vec<u8>) -> Vec<String> {
@@ -50,6 +50,44 @@ fn an_encrypted_pdf_that_opens_is_written_without_encryption() {
     }
     let protected = std::fs::read("tests/files/password-aes256.pdf").unwrap();
     assert_eq!(range(protected, 1, 1), Err(Refusal::Protected));
+}
+
+/// Its page has a text and an image of 81 bytes, neither of them compressed.
+#[test]
+fn encrypted_drawings_are_kept_though_their_length_is_a_little_off() {
+    for name in ["drawing-aes128", "drawing-aes256"] {
+        let whole = std::fs::read(format!("tests/files/{name}.pdf")).unwrap();
+        let end_of = |start: &str| {
+            let starts = |part: &[u8]| part.starts_with(start.as_bytes());
+            let at = whole.windows(start.len()).position(starts).unwrap() + start.len();
+            at + whole[at..]
+                .windows(10)
+                .position(|part| part == b"\nendstream")
+                .unwrap()
+        };
+        // A line end that's counted, for the page's content and for the image
+        let longer =
+            |length: &str, longer: &str| replaced(&whole, length.as_bytes(), longer.as_bytes());
+        let mut padding = whole.clone();
+        padding[end_of("/Width 9") - 1] ^= 1;
+        for (pdf, image) in [
+            (whole.clone(), 81),
+            (longer("/Length 80 ", "/Length 81 "), 81),
+            (longer("/Length 112 ", "/Length 113 "), 81),
+            // What isn't padding is taken as data
+            (padding, 96),
+        ] {
+            assert_eq!(texts(pdf.clone()), ["uno"], "{name}");
+            let made = range(pdf, 1, 1).unwrap();
+            assert!(has(&made, &format!("/Length {image}/")), "{name} {image}");
+            assert_eq!(texts(made), ["uno"], "{name}");
+        }
+        // In a way that the document doesn't have
+        let unknown = b"/Filter /Crypt /DecodeParms << /Name /Other >>       ";
+        let pdf =
+            replaced(&whole, b"/BitsPerComponent 8 /ColorSpace /DeviceGray /Height 9", unknown);
+        assert_eq!(range(pdf, 1, 1), Err(Refusal::Unreadable), "{name}");
+    }
 }
 
 /// A PDF of two pages with everything that a range leaves out.

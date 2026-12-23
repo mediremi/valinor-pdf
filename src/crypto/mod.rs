@@ -26,7 +26,7 @@ pub use active::{active, active_policy, record_algorithm_use};
 pub use error::Error;
 pub use policy::{AlgorithmId, AlgorithmUse};
 pub use provider::Hasher;
-pub use types::{AesKeySize, HashAlgorithm, Padding};
+pub use types::{AesKeySize, HashAlgorithm};
 
 #[cfg(test)]
 #[path = "_tests/mod__tests.rs"]

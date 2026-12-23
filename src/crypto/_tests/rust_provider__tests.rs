@@ -79,23 +79,6 @@ fn sha512_abc() {
 // Phase 3 once that module routes through the trait).
 
 #[test]
-fn aes128_cbc_pkcs7_round_trip() {
-    let p = provider();
-    let key = [0x42u8; 16];
-    let iv = [0x13u8; 16];
-    let plaintext = b"PDF Standard Security Handler V=4 stream content.";
-    let ct = p
-        .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes128, &key, &iv, plaintext, Padding::Pkcs7)
-        .unwrap();
-    let pt = p
-        .symmetric()
-        .aes_cbc_decrypt(AesKeySize::Aes128, &key, &iv, &ct, Padding::Pkcs7)
-        .unwrap();
-    assert_eq!(pt, plaintext);
-}
-
-#[test]
 fn aes256_cbc_no_pad_round_trip() {
     let p = provider();
     let key = [0x07u8; 32];
@@ -103,11 +86,11 @@ fn aes256_cbc_no_pad_round_trip() {
     let plaintext = [0xa5u8; 32]; // exactly 2 blocks (UE/OE shape)
     let ct = p
         .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes256, &key, &iv, &plaintext, Padding::None)
+        .aes_cbc_encrypt(AesKeySize::Aes256, &key, &iv, &plaintext)
         .unwrap();
     let pt = p
         .symmetric()
-        .aes_cbc_decrypt(AesKeySize::Aes256, &key, &iv, &ct, Padding::None)
+        .aes_cbc_decrypt(AesKeySize::Aes256, &key, &iv, &ct)
         .unwrap();
     assert_eq!(pt, plaintext);
 }
@@ -117,13 +100,9 @@ fn aes_cbc_no_pad_rejects_unaligned_input() {
     let p = provider();
     let key = [0u8; 16];
     let iv = [0u8; 16];
-    let result = p.symmetric().aes_cbc_encrypt(
-        AesKeySize::Aes128,
-        &key,
-        &iv,
-        b"15 bytes only..",
-        Padding::None,
-    );
+    let result = p
+        .symmetric()
+        .aes_cbc_encrypt(AesKeySize::Aes128, &key, &iv, b"15 bytes only..");
     assert!(matches!(result, Err(Error::InvalidInput(_))));
 }
 
@@ -135,7 +114,6 @@ fn aes_rejects_wrong_key_length() {
         &[0u8; 8], // too short
         &[0u8; 16],
         b"data1234data1234",
-        Padding::None,
     );
     assert!(matches!(result, Err(Error::InvalidInput(_))));
 }

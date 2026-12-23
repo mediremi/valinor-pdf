@@ -31,21 +31,6 @@ pub enum HashAlgorithm {
     Sha512,
 }
 
-/// Padding mode for AES-CBC.
-///
-/// PDF stream/string encryption (V≥4) uses PKCS#7 padding. Algorithm
-/// 2.B inner encryption and the V=5 R=5/6 key-wrap (UE/OE entries)
-/// require **no padding** — the caller pre-pads to a 16-byte multiple
-/// or supplies exactly two blocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Padding {
-    /// PKCS#7 padding (PDF V≥4 stream/string encryption).
-    Pkcs7,
-    /// No padding — input must be a 16-byte multiple. PDF Algorithm
-    /// 2.B and V=5 R=5/6 UE/OE key wrap.
-    None,
-}
-
 /// AES key size in bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AesKeySize {

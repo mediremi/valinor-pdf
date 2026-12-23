@@ -17,7 +17,7 @@
 //!
 //! [`SymmetricCipher`]: crate::crypto::SymmetricCipher
 
-use crate::crypto::{active, AesKeySize, Padding};
+use crate::crypto::{active, AesKeySize};
 
 fn map_err(e: crate::crypto::Error) -> &'static str {
     // Preserve the actionable distinction between provider variants
@@ -50,7 +50,7 @@ pub fn aes128_encrypt_no_padding(
     }
     active()
         .symmetric()
-        .aes_cbc_encrypt(AesKeySize::Aes128, key, iv, data, Padding::None)
+        .aes_cbc_encrypt(AesKeySize::Aes128, key, iv, data)
         .map_err(map_err)
 }
 
@@ -68,38 +68,50 @@ pub fn aes256_decrypt_no_padding(
     }
     active()
         .symmetric()
-        .aes_cbc_decrypt(AesKeySize::Aes256, key, iv, data, Padding::None)
+        .aes_cbc_decrypt(AesKeySize::Aes256, key, iv, data)
         .map_err(map_err)
 }
 
-/// Decrypt data using AES-128 in CBC mode and remove PKCS#7 padding.
+/// Decrypts a string's or a stream's data, which starts with its
+/// initialization vector (§7.6.2), with a key of 16 bytes or 32.
 ///
-/// # Arguments
-///
-/// * `key` - The 16-byte encryption key
-/// * `iv` - The 16-byte initialization vector
-/// * `data` - The encrypted data
-///
-/// # Returns
-///
-/// The decrypted data with padding removed, or an error if decryption fails
-pub fn aes128_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.is_empty() {
+/// What a file has can be a little longer or shorter than what was encrypted,
+/// as when a line end is counted in a stream's length. So bytes after the last
+/// whole block are left out, padding that isn't right is kept as data, and
+/// what's too short to have a block is empty.
+pub fn decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let size = match key.len() {
+        16 => AesKeySize::Aes128,
+        _ => AesKeySize::Aes256,
+    };
+    let Some((iv, blocks)) = data.split_at_checked(16) else {
+        return Ok(Vec::new());
+    };
+    let blocks = &blocks[..blocks.len() - blocks.len() % 16];
+    if blocks.is_empty() {
         return Ok(Vec::new());
     }
-    active()
+    let mut plain = active()
         .symmetric()
-        .aes_cbc_decrypt(AesKeySize::Aes128, key, iv, data, Padding::Pkcs7)
-        .map_err(map_err)
+        .aes_cbc_decrypt(size, key, iv, blocks)
+        .map_err(map_err)?;
+    let added = plain.last().map_or(0, |last| usize::from(*last));
+    let is_padding = |end: &[u8]| end.iter().all(|byte| usize::from(*byte) == added);
+    if (1..=16).contains(&added) && is_padding(&plain[plain.len() - added..]) {
+        plain.truncate(plain.len() - added);
+    }
+    Ok(plain)
 }
 
-/// Decrypt data using AES-256 in CBC mode and remove PKCS#7 padding.
-pub fn aes256_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.is_empty() {
-        return Ok(Vec::new());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_has_no_block_is_empty() {
+        for data in [&[][..], &[7; 5], &[7; 16], &[7; 31]] {
+            assert_eq!(decrypt(&[1; 16], data), Ok(Vec::new()), "{data:?}");
+            assert_eq!(decrypt(&[1; 32], data), Ok(Vec::new()), "{data:?}");
+        }
     }
-    active()
-        .symmetric()
-        .aes_cbc_decrypt(AesKeySize::Aes256, key, iv, data, Padding::Pkcs7)
-        .map_err(map_err)
 }

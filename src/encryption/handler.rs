@@ -288,16 +288,13 @@ impl EncryptionHandler {
         if algorithm == Algorithm::Rc4_128 {
             return super::rc4::rc4_crypt(key, data);
         }
-        if data.len() < 16 {
-            return Err(Error::InvalidPdf("AES encrypted data too short".to_string()));
-        }
-        let (iv, ciphertext) = data.split_at(16);
-        let result = if algorithm == Algorithm::Aes256 {
-            super::aes::aes256_decrypt(&key[..key.len().min(32)], iv, ciphertext)
+        let length = if algorithm == Algorithm::Aes256 {
+            32
         } else {
-            super::aes::aes128_decrypt(&key[..key.len().min(16)], iv, ciphertext)
+            16
         };
-        result.map_err(|e| Error::InvalidPdf(format!("crypt filter /{name}: {e}")))
+        super::aes::decrypt(&key[..key.len().min(length)], data)
+            .map_err(|e| Error::InvalidPdf(format!("crypt filter /{name}: {e}")))
     }
 
     /// Decrypt an embedded file stream with the crypt filter `/EFF` names,
@@ -339,11 +336,7 @@ impl EncryptionHandler {
                         key.len()
                     )));
                 }
-                if data.len() < 16 {
-                    return Err(Error::InvalidPdf("AES encrypted data too short".to_string()));
-                }
-                let (iv, ciphertext) = data.split_at(16);
-                return super::aes::aes256_decrypt(&key[..32], iv, ciphertext)
+                return super::aes::decrypt(&key[..32], data)
                     .map_err(|e| Error::InvalidPdf(format!("AES-256 decryption failed: {}", e)));
             },
             _ => {},
@@ -362,11 +355,7 @@ impl EncryptionHandler {
                         obj_key.len()
                     )));
                 }
-                if data.len() < 16 {
-                    return Err(Error::InvalidPdf("AES encrypted data too short".to_string()));
-                }
-                let (iv, ciphertext) = data.split_at(16);
-                super::aes::aes128_decrypt(&obj_key[..16], iv, ciphertext)
+                super::aes::decrypt(&obj_key[..16], data)
                     .map_err(|e| Error::InvalidPdf(format!("AES-128 decryption failed: {}", e)))
             },
             Algorithm::None | Algorithm::Aes256 => unreachable!("handled above"),

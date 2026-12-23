@@ -15,7 +15,7 @@
 //! Three sub-traits handle independent concerns:
 //!
 //! - [`Hasher`] — incremental hashing (`update` / `finalize`).
-//! - [`SymmetricCipher`] — AES-CBC (PKCS#7 and no-padding) and RC4.
+//! - [`SymmetricCipher`] — AES-CBC and RC4.
 //! - [`SignatureVerifier`] — RSA-PKCS#1-v1.5 / RSA-PSS / ECDSA verify.
 //! - [`Signer`] — opaque signing handle (decouples PEM/DER loading
 //!   from the call site so HSM / PKCS#11 providers can plug in).
@@ -33,7 +33,7 @@
 //! split happens in [`SignatureVerifier`] vs [`Signer`].
 
 use super::error::Result;
-use super::types::{AesKeySize, HashAlgorithm, Padding};
+use super::types::{AesKeySize, HashAlgorithm};
 
 /// Incremental hashing.
 ///
@@ -64,15 +64,14 @@ pub trait SymmetricCipher: Send + Sync {
     /// AES-CBC encrypt.
     ///
     /// `key.len()` must equal `key_size.key_bytes()`; `iv.len()` must
-    /// be 16. With [`Padding::None`], `data.len()` must be a multiple
-    /// of 16.
+    /// be 16. `data.len()` must be a multiple of 16:
+    /// padding is the caller's to add and remove.
     fn aes_cbc_encrypt(
         &self,
         key_size: AesKeySize,
         key: &[u8],
         iv: &[u8],
         data: &[u8],
-        padding: Padding,
     ) -> Result<Vec<u8>>;
 
     /// AES-CBC decrypt. Same argument constraints as
@@ -83,7 +82,6 @@ pub trait SymmetricCipher: Send + Sync {
         key: &[u8],
         iv: &[u8],
         data: &[u8],
-        padding: Padding,
     ) -> Result<Vec<u8>>;
 
     /// RC4 encrypt/decrypt (the operation is symmetric so one method

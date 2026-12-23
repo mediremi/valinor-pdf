@@ -690,10 +690,9 @@ impl Writer<'_> {
             let copied = match object.as_deref() {
                 Ok(Object::Stream { .. }) if !role.can_be_a_stream() => Object::Null,
                 Ok(Object::Stream { dict, data }) => {
-                    match self.document.decrypted_stream(dict, data, of) {
-                        Ok((dict, data)) => self.stream(&dict, data, role)?,
-                        Err(_) => Object::Null,
-                    }
+                    // Without it, a page would lose a drawing and not say so
+                    let (dict, data) = self.document.decrypted_stream(dict, data, of)?;
+                    self.stream(&dict, data, role)?
                 },
                 Ok(object) => self.copy(object, role, 0),
                 Err(_) => Object::Null,

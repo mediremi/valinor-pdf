@@ -18,7 +18,7 @@
 
 use super::error::{Error, Result};
 use super::provider::{CryptoProvider, Hasher, SymmetricCipher};
-use super::types::{AesKeySize, HashAlgorithm, Padding};
+use super::types::{AesKeySize, HashAlgorithm};
 
 /// The default Rust-only crypto provider.
 ///
@@ -111,7 +111,7 @@ sha2_hasher!(Sha384Hasher, sha2::Sha384, HashAlgorithm::Sha384);
 sha2_hasher!(Sha512Hasher, sha2::Sha512, HashAlgorithm::Sha512);
 
 // ---------------------------------------------------------------------------
-// Symmetric — AES-128/256-CBC (PKCS#7 + no-padding) and RC4.
+// Symmetric — AES-128/256-CBC (no padding) and RC4.
 // ---------------------------------------------------------------------------
 
 struct RustSymmetric;
@@ -123,27 +123,16 @@ impl SymmetricCipher for RustSymmetric {
         key: &[u8],
         iv: &[u8],
         data: &[u8],
-        padding: Padding,
     ) -> Result<Vec<u8>> {
         check_key_iv(key_size, key, iv)?;
-        if matches!(padding, Padding::None) && !data.len().is_multiple_of(16) {
+        if !data.len().is_multiple_of(16) {
             return Err(Error::InvalidInput(
                 "no-padding AES-CBC requires data length to be a 16-byte multiple",
             ));
         }
-        match (key_size, padding) {
-            (AesKeySize::Aes128, Padding::Pkcs7) => {
-                aes_cbc_encrypt_pkcs7::<aes::Aes128>(key, iv, data)
-            },
-            (AesKeySize::Aes128, Padding::None) => {
-                aes_cbc_encrypt_no_pad::<aes::Aes128>(key, iv, data)
-            },
-            (AesKeySize::Aes256, Padding::Pkcs7) => {
-                aes_cbc_encrypt_pkcs7::<aes::Aes256>(key, iv, data)
-            },
-            (AesKeySize::Aes256, Padding::None) => {
-                aes_cbc_encrypt_no_pad::<aes::Aes256>(key, iv, data)
-            },
+        match key_size {
+            AesKeySize::Aes128 => aes_cbc_encrypt_no_pad::<aes::Aes128>(key, iv, data),
+            AesKeySize::Aes256 => aes_cbc_encrypt_no_pad::<aes::Aes256>(key, iv, data),
         }
     }
 
@@ -153,25 +142,14 @@ impl SymmetricCipher for RustSymmetric {
         key: &[u8],
         iv: &[u8],
         data: &[u8],
-        padding: Padding,
     ) -> Result<Vec<u8>> {
         check_key_iv(key_size, key, iv)?;
         if !data.len().is_multiple_of(16) {
             return Err(Error::InvalidInput("AES-CBC ciphertext must be a 16-byte multiple"));
         }
-        match (key_size, padding) {
-            (AesKeySize::Aes128, Padding::Pkcs7) => {
-                aes_cbc_decrypt_pkcs7::<aes::Aes128>(key, iv, data)
-            },
-            (AesKeySize::Aes128, Padding::None) => {
-                aes_cbc_decrypt_no_pad::<aes::Aes128>(key, iv, data)
-            },
-            (AesKeySize::Aes256, Padding::Pkcs7) => {
-                aes_cbc_decrypt_pkcs7::<aes::Aes256>(key, iv, data)
-            },
-            (AesKeySize::Aes256, Padding::None) => {
-                aes_cbc_decrypt_no_pad::<aes::Aes256>(key, iv, data)
-            },
+        match key_size {
+            AesKeySize::Aes128 => aes_cbc_decrypt_no_pad::<aes::Aes128>(key, iv, data),
+            AesKeySize::Aes256 => aes_cbc_decrypt_no_pad::<aes::Aes256>(key, iv, data),
         }
     }
 
@@ -202,44 +180,6 @@ fn check_key_iv(key_size: AesKeySize, key: &[u8], iv: &[u8]) -> Result<()> {
 }
 
 // Generic over the block cipher so AES-128 and AES-256 share the body.
-
-fn aes_cbc_encrypt_pkcs7<C>(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>>
-where
-    C: aes::cipher::BlockCipherEncrypt + aes::cipher::KeyInit,
-{
-    use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
-    type Enc<C> = cbc::Encryptor<C>;
-    let cipher = <Enc<C> as KeyIvInit>::new_from_slices(key, iv)
-        .map_err(|_| Error::InvalidInput("AES-CBC key/iv length mismatch"))?;
-    // `encrypt_padded` writes from `buf[..msg_len]` and adds padding
-    // up to one extra block; size the buffer accordingly and copy the
-    // plaintext into the prefix region first.
-    let mut buf = vec![0u8; data.len() + 16];
-    buf[..data.len()].copy_from_slice(data);
-    let n = cipher
-        .encrypt_padded::<Pkcs7>(&mut buf, data.len())
-        .map_err(|_| Error::Backend("AES-CBC PKCS#7 encryption failed"))?
-        .len();
-    buf.truncate(n);
-    Ok(buf)
-}
-
-fn aes_cbc_decrypt_pkcs7<C>(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>>
-where
-    C: aes::cipher::BlockCipherDecrypt + aes::cipher::KeyInit,
-{
-    use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
-    type Dec<C> = cbc::Decryptor<C>;
-    let cipher = <Dec<C> as KeyIvInit>::new_from_slices(key, iv)
-        .map_err(|_| Error::InvalidInput("AES-CBC key/iv length mismatch"))?;
-    let mut buf = data.to_vec();
-    let n = cipher
-        .decrypt_padded::<Pkcs7>(&mut buf)
-        .map_err(|_| Error::Verification("AES-CBC PKCS#7 padding invalid"))?
-        .len();
-    buf.truncate(n);
-    Ok(buf)
-}
 
 fn aes_cbc_encrypt_no_pad<C>(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>>
 where
