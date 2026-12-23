@@ -2022,6 +2022,8 @@ struct TjBuffer {
     /// `TJ` adjustment (§9.4.4), and the whole of a space standing for a `Tm`
     /// skip. Kept per glyph because `Tc` may change while the run is open.
     char_extras: Vec<f32>,
+    /// How many characters the run held when `Tm` last placed a part of it.
+    placed_at: usize,
     /// Whether a show string of this run was declared reversed
     /// (`ReversedChars`, §14.8.2.3.3) and put back in order: its direction is
     /// settled, and no detector reorders it again.
@@ -2327,6 +2329,7 @@ impl TjBuffer {
             caps,
             char_widths: Vec::new(),
             char_extras: Vec::new(),
+            placed_at: 0,
             user_pos_x: user_pos.x,
             user_pos_y: user_pos.y,
             user_h_scale,
@@ -2918,6 +2921,16 @@ pub(crate) fn take_clipped_text_left_out() -> bool {
     CLIPPED_LEFT_OUT.with(|c| c.replace(false))
 }
 
+/// The least gap between two parts of a line that `Tm` placed, or that were
+/// shown apart, that can be a word's: a share of the font's size. Letters of a
+/// word are kerned by less.
+const PLACED_WORD_GAP_EM: f32 = 0.12;
+
+/// How much narrower than its font a run is drawn, by its horizontal scaling.
+fn narrowing(horizontal_scaling: f32) -> f32 {
+    (horizontal_scaling / 100.0).abs().min(1.0)
+}
+
 /// How many path operators' points a path holds unmeasured before they are
 /// folded into its clip box (see `extend_clip_path_bounds`).
 const CLIP_POINTS_HELD: usize = 4_096;
@@ -3202,6 +3215,8 @@ pub struct TextExtractor<'doc> {
     ///
     /// True when any ancestor in the marked_content_stack has is_excluded_layer=true.
     inside_excluded_layer: bool,
+    /// Whether `Tm` placed what's shown now a word's gap after what was.
+    placed_after_gap: bool,
     /// Clips this walk did not follow because their path was read from its
     /// middle (see [`Self::apply_clip_path`]), reported at the walk's end.
     clips_unfollowed: usize,
@@ -3534,6 +3549,7 @@ impl<'doc> TextExtractor<'doc> {
             excluded_layers: HashSet::new(),
             known_layers: Default::default(),
             inside_excluded_layer: false,
+            placed_after_gap: false,
             clips_unfollowed: 0,
             bbox_judged: Vec::new(),
             bbox_reported: HashSet::new(),
@@ -7846,6 +7862,16 @@ impl<'doc> TextExtractor<'doc> {
         let line_thresholds = Self::bimodal_line_gap_thresholds(&spans);
         let line_tracking = Self::letter_spaced_line_tracking(&spans);
         let line_draws_space = Self::lines_drawing_white_space(&spans);
+        let span_chars: Vec<usize> = spans.iter().map(|s| s.text.chars().count()).collect();
+        // A consonant on its own is a letter that was kerned, not a word
+        let lone_consonant: Vec<bool> = spans
+            .iter()
+            .map(|s| {
+                let mut chars = s.text.chars();
+                let first = chars.next().filter(char::is_ascii_alphabetic);
+                chars.next().is_none() && first.is_some_and(|c| !"aeiouyAEIOUY".contains(c))
+            })
+            .collect();
         // The run texts are kept aside only to re-join a right-to-left line
         // (`rejoin_rtl_pieces`), which leaves a line without a right-to-left
         // letter as it is: a page without one keeps none.
@@ -8422,6 +8448,33 @@ impl<'doc> TextExtractor<'doc> {
                                     SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
                             }
                         }
+                    }
+
+                    // A line that draws no spaces, in parts of more than a
+                    // letter, sets its words apart by the gaps between them:
+                    // the text that's hidden behind a scan is often written
+                    // word by word like that. The letters inside the parts are
+                    // as close as they're drawn, so a gap this wide isn't
+                    // theirs.
+                    let ends_word =
+                        |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{0590}');
+                    let (tail, head) = (current.text.chars().next_back(), span.text.chars().next());
+                    if !space_decision.insert_space
+                        && !line_draws_space.get(span_idx).copied().unwrap_or(true)
+                        && span_chars[span_idx].max(span_chars[span_idx - 1]) > 1
+                        && !lone_consonant[span_idx]
+                        && !lone_consonant[span_idx - 1]
+                        && ends_word(tail)
+                        && ends_word(head)
+                        && !(tail.is_some_and(char::is_numeric)
+                            && head.is_some_and(char::is_numeric))
+                        && space_gap
+                            > PLACED_WORD_GAP_EM
+                                * current.font_size
+                                * narrowing(current.horizontal_scaling)
+                        && !ink_index.gap_has_intervening_glyph(&current.bbox, &span.bbox)
+                    {
+                        space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.85);
                     }
 
                     // ReversedChars Arabic word-shatter guard (ISO 32000-1
@@ -9167,6 +9220,7 @@ impl<'doc> TextExtractor<'doc> {
                 // cannot disagree about what separates text.
                 // Text drawn invisibly (render mode 3 or 7, an OCR layer's).
                 let invisible = matches!(self.state_stack.current().render_mode, 3 | 7);
+                let mut after_gap = false;
                 let is_continuation = self.merging_config.merge_tm_tj_runs
                     && match self.tj_span_buffer {
                         Some(ref mut buffer)
@@ -9232,6 +9286,26 @@ impl<'doc> TextExtractor<'doc> {
                                                         * buffer.start_matrix.b)
                                                     .sqrt() =>
                                 {
+                                    false
+                                },
+                                // A word's gap: the merger judges it, which
+                                // sees the rest of the line.
+                                Some(along)
+                                    if buffer.wmode == 0
+                                        && (self.placed_after_gap
+                                            || buffer.char_widths.len() > buffer.placed_at + 1)
+                                        && !buffer.unicode.ends_with(char::is_whitespace)
+                                        && {
+                                            let m = &buffer.start_matrix;
+                                            let axis = (m.a * m.a + m.b * m.b).sqrt().max(1e-6);
+                                            along - buffer.accumulated_width * axis
+                                                > PLACED_WORD_GAP_EM
+                                                    * cur_font_size
+                                                    * narrowing(buffer.horizontal_scaling)
+                                                    * axis
+                                        } =>
+                                {
+                                    after_gap = true;
                                     false
                                 },
                                 // Same line, same transform, forward along the
@@ -9352,6 +9426,7 @@ impl<'doc> TextExtractor<'doc> {
                                     } else {
                                         -along
                                     };
+                                    buffer.placed_at = buffer.char_widths.len();
                                     true
                                 },
                                 None => false,
@@ -9363,6 +9438,7 @@ impl<'doc> TextExtractor<'doc> {
                 if !is_continuation {
                     self.flush_tj_span_buffer()?;
                 }
+                self.placed_after_gap = after_gap;
 
                 let state = self.state_stack.current_mut();
                 state.text_matrix = Matrix { a, b, c, d, e, f };

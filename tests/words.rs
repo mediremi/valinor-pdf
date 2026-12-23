@@ -112,3 +112,38 @@ fn a_glyph_that_is_clipped_to_its_ink_is_read() {
     assert_eq!(page("300 700 5 5"), "o");
     assert_eq!(page("138 700 0 0"), "o");
 }
+
+/// Programs that read a scan write its words behind it, each where it was
+/// found, with no spaces. The gap before a word is part of the font's size.
+#[test]
+fn words_that_are_placed_one_by_one_are_told_apart() {
+    // The widths of the letters in Helvetica
+    let width = |letter: char| match letter {
+        'c' | 's' | 'y' => 0.5,
+        'l' | 'i' => 0.222,
+        'r' => 0.333,
+        't' => 0.278,
+        'm' => 0.833,
+        _ => 0.556,
+    };
+    let line = "solo dato cierto y era modelo ante todo son amor a cero";
+    for gap in [0.14, 0.2, 0.25, 0.3] {
+        for (between, narrow) in [("", 100.0), ("ET BT", 100.0), ("", 80.0), ("ET BT", 80.0)] {
+            let mut x = 72.0;
+            let mut content = format!("BT /F1 10 Tf 3 Tr {narrow} Tz ");
+            for word in line.split(' ') {
+                content += &format!("{between} 1 0 0 1 {x} 700 Tm ({word}) Tj ");
+                x += (word.chars().map(width).sum::<f32>() + gap) * narrow / 10.0;
+            }
+            let read = words(pdf(&objects(&[&(content + "ET")])));
+            assert_eq!(read, line, "{gap} {between} {narrow}");
+        }
+    }
+}
+
+/// The parts of a word are closer than that.
+#[test]
+fn parts_of_a_word_that_are_placed_apart_are_joined() {
+    let content = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (so) Tj 1 0 0 1 83.1 700 Tm (lo) Tj ET";
+    assert_eq!(words(pdf(&objects(&[content]))), "solo");
+}
