@@ -34,3 +34,26 @@ jobs:
     # RUSTSEC-2026-0192 says that nobody maintains ttf-parser. It has no unsafe
     # code, so a damaged font can at most cost a page its text.
     - run: cargo audit --deny warnings --ignore RUSTSEC-2026-0192
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      with:
+        # Findings fail the job, rather than only being listed in the Security tab
+        advanced-security: false
+        persona: pedantic
+        # Otherwise a workflow that it can't parse is skipped with a warning
+        strict-collection: true
+        version: v1.33.1
