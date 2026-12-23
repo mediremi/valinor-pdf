@@ -47,7 +47,16 @@ jobs:
           cargo build --locked --profile dist --target "$target"
           cp "target/$target/dist/valinor-pdf" "programs/valinor-pdf-$target"
         done
-        cd programs && shasum -a 256 valinor-pdf-* > SHA256SUMS
+
+    # Whoever has the programs has what's in them, so they come with its licences
+    - name: Add the licences
+      run: |
+        cargo install --locked cargo-about --version 0.9.3 --features cli
+        cargo about generate --locked --fail about.hbs -o programs/THIRD-PARTY-LICENSES.txt
+        cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" programs/RUST-LICENSES.html
+        cp LICENSE-MIT LICENSE-APACHE NOTICE programs/
+        cd programs
+        shasum -a 256 -- * > ../SHA256SUMS && mv ../SHA256SUMS .
 
     - name: Upload the programs
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -64,6 +73,7 @@ jobs:
     timeout-minutes: 10
 
     permissions:
+      actions: read
       contents: write
 
     env:
@@ -75,6 +85,11 @@ jobs:
       with:
         name: programs
         path: programs/
+
+    - name: Wait for the checks of its commit
+      run: |
+        checks="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks.yml --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId')"
+        gh run watch "$checks" --repo "$GITHUB_REPOSITORY" --exit-status > /dev/null
 
     - name: Release
       run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" programs/*
