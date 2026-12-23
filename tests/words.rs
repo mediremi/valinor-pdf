@@ -141,6 +141,34 @@ fn words_that_are_placed_one_by_one_are_told_apart() {
     }
 }
 
+/// So are what isn't a word, and a word of one letter.
+#[test]
+fn numbers_and_marks_that_are_placed_one_by_one_are_told_apart() {
+    let width = |letter: char| match letter {
+        'c' | 'y' | 'k' => 0.5,
+        'i' | 'l' => 0.222,
+        ',' | '.' | ':' | 't' | 'I' => 0.278,
+        '(' | ')' | 'r' => 0.333,
+        'm' => 0.833,
+        _ => 0.556,
+    };
+    for line in [
+        "art. 12, y a (dos) por $450 en 2024",
+        "de 12 2024 a 5 7 mil",
+        "uno: dos o a menos I. tres",
+    ] {
+        for gap in [0.15, 0.2, 0.24, 0.3] {
+            let mut x = 72.0;
+            let mut content = String::from("BT /F1 10 Tf 3 Tr ");
+            for word in line.split(' ') {
+                content += &format!("1 0 0 1 {x} 700 Tm ({word}) Tj ");
+                x += (word.chars().map(width).sum::<f32>() + gap) * 10.0;
+            }
+            assert_eq!(words(pdf(&objects(&[&(content + "ET")]))), line, "{gap}");
+        }
+    }
+}
+
 /// The parts of a word are closer than that.
 #[test]
 fn parts_of_a_word_that_are_placed_apart_are_joined() {

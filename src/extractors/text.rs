@@ -2025,6 +2025,13 @@ struct TjBuffer {
     char_extras: Vec<f32>,
     /// How many characters the run held when `Tm` last placed a part of it.
     placed_at: usize,
+    /// Where `Tm` left what may be a word's gap that's too narrow to be one on
+    /// every line (see [`Self::part_placed_words`]).
+    gaps: Vec<PlacedGap>,
+    /// Whether the last part that `Tm` placed comes after such a gap.
+    after_gap: bool,
+    /// How many of the run's spaces stand for a gap, rather than being drawn.
+    placed_spaces: usize,
     /// Whether a show string of this run was declared reversed
     /// (`ReversedChars`, §14.8.2.3.3) and put back in order: its direction is
     /// settled, and no detector reorders it again.
@@ -2331,6 +2338,9 @@ impl TjBuffer {
             char_widths: Vec::new(),
             char_extras: Vec::new(),
             placed_at: 0,
+            gaps: Vec::new(),
+            after_gap: false,
+            placed_spaces: 0,
             user_pos_x: user_pos.x,
             user_pos_y: user_pos.y,
             user_h_scale,
@@ -2557,6 +2567,82 @@ impl TjBuffer {
         self.char_widths[n - 1] -= trail;
         self.char_extras[n - 1] = 0.0;
         self.accumulated_width -= trail;
+    }
+
+    /// Puts a space in each gap that `Tm` left between two words, if the run
+    /// draws none.
+    ///
+    /// The text that's hidden behind a scan is often written word by word like
+    /// that. The letters inside the words are as close as they're drawn, so a
+    /// gap of [`PLACED_WORD_GAP_EM`] isn't theirs.
+    fn part_placed_words(&mut self) {
+        let mut gaps = std::mem::take(&mut self.gaps);
+        if gaps.is_empty()
+            || self
+                .unicode
+                .chars()
+                .filter(|c| c.is_whitespace())
+                .nth(self.placed_spaces)
+                .is_some()
+        {
+            return;
+        }
+        let ends: Vec<usize> = gaps.iter().map(|gap| gap.byte).collect();
+        let mut i = 0;
+        let mut start = 0;
+        let mut has_word = false;
+        let mut has_words = false;
+        gaps.retain(|gap| {
+            i += 1;
+            let end = ends.get(i).copied().unwrap_or(self.unicode.len());
+            let before = &self.unicode[start..gap.byte];
+            let after = &self.unicode[gap.byte..end];
+            start = gap.byte;
+            let before = before.rsplit(' ').next().unwrap_or(before);
+            let after = after.split(' ').next().unwrap_or(after);
+            has_word |= [before, after]
+                .iter()
+                .any(|part| part.chars().nth(1).is_some());
+            let are_words = are_placed_words(before, after);
+            has_words |= are_words
+                && !(before.ends_with(char::is_numeric) && after.starts_with(char::is_numeric));
+            are_words
+        });
+        // Letters that are all placed one by one are only set apart, as a
+        // number's digits may be
+        if gaps.is_empty() || !has_word || !has_words {
+            return;
+        }
+
+        self.char_extras.resize(self.char_widths.len(), 0.0);
+        let mut unicode = String::with_capacity(self.unicode.len() + gaps.len());
+        let mut widths = Vec::with_capacity(self.char_widths.len() + gaps.len());
+        let mut extras = Vec::with_capacity(widths.capacity());
+        let (mut byte, mut glyph) = (0, 0);
+        for gap in &gaps {
+            unicode.push_str(&self.unicode[byte..gap.byte]);
+            unicode.push(' ');
+            // All of it is spacing: no glyph
+            widths.extend_from_slice(&self.char_widths[glyph..gap.glyph]);
+            widths.push(gap.width);
+            extras.extend_from_slice(&self.char_extras[glyph..gap.glyph]);
+            extras.push(gap.width);
+            (byte, glyph) = (gap.byte, gap.glyph);
+        }
+        unicode.push_str(&self.unicode[byte..]);
+        widths.extend_from_slice(&self.char_widths[glyph..]);
+        extras.extend_from_slice(&self.char_extras[glyph..]);
+        let mut before = gaps.iter().enumerate().peekable();
+        let mut spaces = 0;
+        for (at, _) in &mut self.folded_offsets {
+            while let Some((i, _)) = before.next_if(|(_, gap)| gap.glyph <= *at) {
+                spaces = i + 1;
+            }
+            *at += spaces;
+        }
+        self.unicode = unicode;
+        self.char_widths = widths;
+        self.char_extras = extras;
     }
 
     /// Leaves out each letter that's drawn over the same one before it, a hair
@@ -2976,6 +3062,33 @@ pub(crate) fn take_clipped_text_left_out() -> bool {
 /// word are kerned by less.
 const PLACED_WORD_GAP_EM: f32 = 0.12;
 
+/// A gap that `Tm` left in a run (see [`TjBuffer::part_placed_words`]).
+#[derive(Clone, Debug)]
+struct PlacedGap {
+    /// Where it is in the run's text.
+    byte: usize,
+    /// How many glyphs are before it.
+    glyph: usize,
+    width: f32,
+}
+
+/// Whether two parts of a line that draws no spaces, with a word's gap between
+/// them, are words. A consonant on its own is a letter that was kerned.
+fn are_placed_words(before: &str, after: &str) -> bool {
+    let is_lone_consonant = |part: &str| {
+        let mut chars = part.chars();
+        let first = chars.next().filter(char::is_ascii_alphabetic);
+        chars.next().is_none() && first.is_some_and(|c| !"aeiouyAEIOUY".contains(c))
+    };
+    let (Some(tail), Some(head)) = (before.chars().next_back(), after.chars().next()) else {
+        return false;
+    };
+    // What a word may end or start with, rather than a part of one
+    let ends_word = |c: char| (c.is_alphanumeric() && c < '\u{0590}') || ".,;:)]?!%»”".contains(c);
+    let starts_word = |c: char| (c.is_alphanumeric() && c < '\u{0590}') || "($[¿¡«“".contains(c);
+    !is_lone_consonant(before) && !is_lone_consonant(after) && ends_word(tail) && starts_word(head)
+}
+
 /// How much narrower than its font a run is drawn, by its horizontal scaling.
 fn narrowing(horizontal_scaling: f32) -> f32 {
     (horizontal_scaling / 100.0).abs().min(1.0)
@@ -3230,8 +3343,6 @@ pub struct TextExtractor<'doc> {
     ///
     /// True when any ancestor in the marked_content_stack has is_excluded_layer=true.
     inside_excluded_layer: bool,
-    /// Whether `Tm` placed what's shown now a word's gap after what was.
-    placed_after_gap: bool,
     /// Clips this walk did not follow because their path was read from its
     /// middle (see [`Self::apply_clip_path`]), reported at the walk's end.
     clips_unfollowed: usize,
@@ -3554,7 +3665,6 @@ impl<'doc> TextExtractor<'doc> {
             excluded_layers: HashSet::new(),
             known_layers: Default::default(),
             inside_excluded_layer: false,
-            placed_after_gap: false,
             clips_unfollowed: 0,
             bbox_judged: Vec::new(),
             bbox_reported: HashSet::new(),
@@ -9229,7 +9339,6 @@ impl<'doc> TextExtractor<'doc> {
                 // cannot disagree about what separates text.
                 // Text drawn invisibly (render mode 3 or 7, an OCR layer's).
                 let invisible = matches!(self.state_stack.current().render_mode, 3 | 7);
-                let mut after_gap = false;
                 let is_continuation = self.merging_config.merge_tm_tj_runs
                     && match self.tj_span_buffer {
                         Some(ref mut buffer)
@@ -9295,26 +9404,6 @@ impl<'doc> TextExtractor<'doc> {
                                                         * buffer.start_matrix.b)
                                                     .sqrt() =>
                                 {
-                                    false
-                                },
-                                // A word's gap: the merger judges it, which
-                                // sees the rest of the line.
-                                Some(along)
-                                    if buffer.wmode == 0
-                                        && (self.placed_after_gap
-                                            || buffer.char_widths.len() > buffer.placed_at + 1)
-                                        && !buffer.unicode.ends_with(char::is_whitespace)
-                                        && {
-                                            let m = &buffer.start_matrix;
-                                            let axis = (m.a * m.a + m.b * m.b).sqrt().max(1e-6);
-                                            along - buffer.accumulated_width * axis
-                                                > PLACED_WORD_GAP_EM
-                                                    * cur_font_size
-                                                    * narrowing(buffer.horizontal_scaling)
-                                                    * axis
-                                        } =>
-                                {
-                                    after_gap = true;
                                     false
                                 },
                                 // Same line, same transform, forward along the
@@ -9426,6 +9515,25 @@ impl<'doc> TextExtractor<'doc> {
                                             .char_extras
                                             .resize(buffer.char_widths.len() - 1, 0.0);
                                         buffer.char_extras.push(skipped / axis);
+                                        buffer.placed_spaces += 1;
+                                        buffer.after_gap = true;
+                                    } else {
+                                        buffer.after_gap = buffer.wmode == 0
+                                            && (buffer.after_gap
+                                                || buffer.char_widths.len() > buffer.placed_at + 1)
+                                            && skipped
+                                                > PLACED_WORD_GAP_EM
+                                                    * cur_font_size
+                                                    * narrowing(buffer.horizontal_scaling)
+                                                    * axis
+                                            && !buffer.unicode.ends_with(char::is_whitespace);
+                                        if buffer.after_gap {
+                                            buffer.gaps.push(PlacedGap {
+                                                byte: buffer.unicode.len(),
+                                                glyph: buffer.char_widths.len(),
+                                                width: skipped / axis,
+                                            });
+                                        }
                                     }
                                     // A vertical run's extent runs down the
                                     // column and is negative, as the glyph
@@ -9447,7 +9555,6 @@ impl<'doc> TextExtractor<'doc> {
                 if !is_continuation {
                     self.flush_tj_span_buffer()?;
                 }
-                self.placed_after_gap = after_gap;
 
                 let state = self.state_stack.current_mut();
                 state.text_matrix = Matrix { a, b, c, d, e, f };
@@ -14994,6 +15101,9 @@ impl<'doc> TextExtractor<'doc> {
     /// which accumulates consecutive Tj operators.
     fn flush_tj_span_buffer(&mut self) -> Result<()> {
         self.actual_text_run_depth = None;
+        if let Some(buffer) = &mut self.tj_span_buffer {
+            buffer.part_placed_words();
+        }
         if let Some(parts) = self
             .tj_span_buffer
             .as_mut()

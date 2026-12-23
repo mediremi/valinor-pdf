@@ -38955,6 +38955,29 @@ mod tests {
         }
     }
 
+    /// The text behind a scan is often written word by word, in very many
+    /// pages, and each run takes far longer than its letters do.
+    #[test]
+    fn test_words_that_are_placed_one_by_one_are_one_run() {
+        let mut content = String::from("BT /F1 10 Tf ");
+        for y in [700, 680] {
+            for i in 0..9 {
+                let x = 50.0 + 17.6 * i as f32;
+                content += &format!("1 0 0 1 {x} {y} Tm (abc) Tj ");
+            }
+        }
+        let pdf = build_minimal_pdf_with_font((content + "ET").as_bytes());
+        let document = PdfDocument::from_bytes(pdf).unwrap();
+        let spans = document.extract_spans_raw(0).unwrap();
+        assert_eq!(spans.len(), 2);
+        for (i, span) in spans.iter().enumerate() {
+            assert_eq!(span.text, ["abc"; 9].join(" "));
+            assert_eq!(span.char_widths.len(), span.text.len());
+            // It counts the runs, before any are joined
+            assert_eq!(span.sequence, i);
+        }
+    }
+
     /// Each run carries the origins of its glyphs from the moment it is read:
     /// the text position advanced by each glyph's displacement (§9.4.4),
     /// character spacing, word spacing on a space, horizontal scaling and a
