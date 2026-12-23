@@ -154,6 +154,7 @@ mod made;
 mod tests {
     use super::made::{objects, pdf, stream, text};
     use super::*;
+    use crate::work;
 
     /// A PDF whose pages draw one form, of a million spaces, `times` in all.
     fn drawing(times: usize) -> Vec<u8> {
@@ -200,6 +201,27 @@ mod tests {
         let read = |times| budget::within(5_000_000, || pages_within(pdf(times)));
         assert_eq!(read(100).map(|pages| pages.unwrap().len()), Some(100));
         assert_eq!(read(1000), None);
+    }
+
+    #[test]
+    fn a_document_with_too_many_pages_is_refused_before_they_are_counted() {
+        // Each list has the next one, or the page, 30 times
+        let listed = |levels: usize| {
+            let mut objects = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
+            for level in 0..levels {
+                let kids = format!("{} 0 R ", level + 3).repeat(30);
+                let count = 30usize.pow((levels - level) as u32);
+                let list = format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>");
+                objects.push(list.into_bytes());
+            }
+            objects.push(b"<< /Type /Page /MediaBox [0 0 9 9] >>".to_vec());
+            pdf(&objects)
+        };
+        assert!(range(listed(2), 1, 1).is_ok());
+        work::reset();
+        assert_eq!(range(listed(4), 1, 1), Err(Refusal::TooMuch));
+        let looked_at = work::count(work::Work::PageTreeNodeLoads);
+        assert!(looked_at < 25_000, "{looked_at}");
     }
 
     #[test]

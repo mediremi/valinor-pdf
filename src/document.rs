@@ -977,6 +977,9 @@ const SCRIPT_SEARCH_RUNS: usize = 30;
 /// again. The byte budget keeps a book of thousands of pages from retaining
 /// all of them, as the running-artifact pass bounds its own copy.
 const PAGE_RESULT_CACHE_MAX_PAGES: usize = 4096;
+/// The most pages that a document can have. A kilobyte can list a page a million
+/// times, and a document with more is refused before the rest are counted.
+const MAX_PAGES: usize = 20_000;
 const PAGE_RESULT_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Pages whose converter layouts are kept, the most recent one: enough for a
@@ -7707,6 +7710,9 @@ impl PdfDocument {
         let mut walk = PageTreeWalk::new();
         let mut steps = vec![Step::Visit(Some(root), None, 0)];
         while let Some(step) = steps.pop() {
+            if table.slots.len().max(table.nodes.len()) > MAX_PAGES {
+                crate::budget::spend(usize::MAX);
+            }
             let (page, node, depth) = match step {
                 Step::Visit(page, node, depth) => (page, node, depth),
                 Step::Leave(node) => {

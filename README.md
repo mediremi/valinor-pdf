@@ -116,7 +116,8 @@ and limit its time and memory.
 - The work that a document takes has a limit, which ends the ones made to take
   long after three to five seconds on a fast computer. Of 1,900 documents, the one
   that takes most takes 21% of it, and 8,768 pages of text take 60%. By that, one
-  of some 15,000 pages of text would be refused, though none has been tried.
+  of some 15,000 pages of text would be refused, though none has been tried. One
+  of more than 20,000 pages is always refused.
 - Within that, some things have limits of their own, and what's past one is left
   out without a word: the text after the first million instructions of a page,
   that of a page whose content is over 64 MB, that of forms more than 100 deep in
