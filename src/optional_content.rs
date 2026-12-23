@@ -1,22 +1,6 @@
-//! Shared Optional Content (OCG / OCMD) helpers.
-//!
-//! Both the text-extraction path (`extractors::text`) and the rendering
-//! pipeline (`rendering::page_renderer`) need to decide whether a BDC scope
-//! tagged `/OC` belongs to an excluded layer. This module owns the logic so
-//! the two callers cannot drift apart (a previous duplication caused a real
-//! correctness bug where the renderer failed to decode UTF-16LE / PDFDocEncoding
-//! layer names that the extractor handled correctly).
-//!
-//! NOTE — the two callers apply different *default* policies, by design.
-//! `render_page` honours the PDF's own default configuration `/OCProperties/D`
-//! (so an OCG marked off in `/D/OFF`, or off under `/D/BaseState /OFF`, is hidden
-//! even when the caller passes no layer filter). `extract_text` instead treats
-//! all content as visible unless the caller explicitly names layers to exclude,
-//! and skips OCG evaluation entirely when that set is empty. Both are spec-
-//! defensible — §8.11.3 NOTE 4 leaves it to the consumer whether optional content
-//! is processed for a non-interactive (e.g. text-extraction) purpose — but it
-//! means the two surfaces can legitimately disagree on visibility for the same
-//! PDF. Callers wanting render/extract parity should pass matching `excluded_layers`.
+//! What a layer hides (optional content, OCG and OCMD): the text and the
+//! ranges of pages leave out what a document's default configuration
+//! (`/OCProperties /D`) turns off, as a reader on a screen does.
 //!
 //! References:
 //!  - ISO 32000-1:2008 §8.11.2 — Optional Content
