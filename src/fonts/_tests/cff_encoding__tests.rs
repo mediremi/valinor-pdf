@@ -319,7 +319,7 @@ fn test_parse_dict_operand_with_offset() {
 
 #[test]
 fn test_parse_top_dict_empty() {
-    let (enc, charset) = parse_top_dict(&[]);
+    let (_, enc, charset) = parse_top_dict(&[]);
     assert_eq!(enc, 0);
     assert_eq!(charset, 0);
 }
@@ -328,7 +328,7 @@ fn test_parse_top_dict_empty() {
 fn test_parse_top_dict_encoding_offset() {
     // Push operand 42 (139+42=181), then operator 16 (encoding)
     let data = [181, 16];
-    let (enc, charset) = parse_top_dict(&data);
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 42);
     assert_eq!(charset, 0); // default
 }
@@ -337,7 +337,7 @@ fn test_parse_top_dict_encoding_offset() {
 fn test_parse_top_dict_charset_offset() {
     // Push operand 99 (139+99=238), then operator 15 (charset)
     let data = [238, 15];
-    let (enc, charset) = parse_top_dict(&data);
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 0); // default
     assert_eq!(charset, 99);
 }
@@ -346,7 +346,7 @@ fn test_parse_top_dict_charset_offset() {
 fn test_parse_top_dict_both_offsets() {
     // encoding=50 (189), op 16, charset=100 (239), op 15
     let data = [189, 16, 239, 15];
-    let (enc, charset) = parse_top_dict(&data);
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 50);
     assert_eq!(charset, 100);
 }
@@ -356,16 +356,16 @@ fn test_parse_top_dict_two_byte_operator() {
     // b0=12 signals two-byte operator; b0=12, b1=X => operator (12<<8)|X
     // e.g. operator 12, sub 0 => (3072) => not encoding/charset, should be ignored
     let data = [139, 12, 0]; // push 0, then op 12.0
-    let (enc, charset) = parse_top_dict(&data);
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 0);
     assert_eq!(charset, 0);
 }
 
 #[test]
 fn test_parse_top_dict_unknown_operator() {
-    // Unknown operator 17 (not encoding=16 or charset=15)
-    let data = [181, 17]; // push 42, operator 17
-    let (enc, charset) = parse_top_dict(&data);
+    // Neither encoding=16 nor charset=15
+    let data = [181, 5]; // push 42, operator 5
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 0); // not set
     assert_eq!(charset, 0); // not set
 }
@@ -375,7 +375,7 @@ fn test_parse_top_dict_skip_unparseable() {
     // If operand parse fails, we just skip the byte
     // Use byte 255 which is not a valid operand (nor operator)
     let data = [255, 181, 16]; // 255 skipped, then 42 + encoding op
-    let (enc, charset) = parse_top_dict(&data);
+    let (_, enc, charset) = parse_top_dict(&data);
     assert_eq!(enc, 42);
     assert_eq!(charset, 0);
 }
@@ -493,7 +493,7 @@ fn test_parse_charset_format1_limits_to_num_glyphs() {
 
 #[test]
 fn test_parse_encoding_table_out_of_bounds() {
-    assert_eq!(parse_encoding_table(&[0x00], 5), None);
+    assert_eq!(parse_encoding_table(&[0x00], 5, &[]), None);
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn test_parse_encoding_table_format0() {
         0x42, // code 0x42 => GID 2
         0x43, // code 0x43 => GID 3
     ];
-    let result = parse_encoding_table(&data, 0);
+    let result = parse_encoding_table(&data, 0, &[]);
     assert!(result.is_some());
     let map = result.unwrap();
     assert_eq!(map.get(&0x41), Some(&1));
@@ -521,7 +521,7 @@ fn test_parse_encoding_table_format1() {
         0x41, // first = 0x41
         0x02, // n_left = 2 (codes 0x41, 0x42, 0x43)
     ];
-    let result = parse_encoding_table(&data, 0);
+    let result = parse_encoding_table(&data, 0, &[]);
     assert!(result.is_some());
     let map = result.unwrap();
     assert_eq!(map.get(&0x41), Some(&1));
@@ -533,7 +533,7 @@ fn test_parse_encoding_table_format1() {
 fn test_parse_encoding_table_unknown_format() {
     let data = vec![0x02]; // format 2 doesn't exist for encoding
                            // 0x02 & 0x7F = 2
-    assert_eq!(parse_encoding_table(&data, 0), None);
+    assert_eq!(parse_encoding_table(&data, 0, &[]), None);
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn test_parse_encoding_table_format0_truncated() {
         0x05, // n_codes = 5 but only 2 bytes of data follow
         0x41, 0x42,
     ];
-    let result = parse_encoding_table(&data, 0);
+    let result = parse_encoding_table(&data, 0, &[]);
     assert!(result.is_some());
     let map = result.unwrap();
     assert_eq!(map.len(), 2);
@@ -559,11 +559,12 @@ fn test_parse_encoding_table_with_supplement() {
         0x42, // supplement code = 0x42
         0x00, 0x22, // supplement SID = 34
     ];
-    let result = parse_encoding_table(&data, 0);
+    // Glyph 1 is "B" (SID 35), and glyph 2 is "A" (SID 34)
+    let result = parse_encoding_table(&data, 0, &[0, 35, 34]);
     assert!(result.is_some());
     let map = result.unwrap();
     assert_eq!(map.get(&0x41), Some(&1));
-    assert_eq!(map.get(&0x42), Some(&34)); // supplement
+    assert_eq!(map.get(&0x42), Some(&2)); // the glyph with that name
 }
 
 #[test]
@@ -573,7 +574,7 @@ fn test_parse_encoding_table_format1_truncated() {
         0x02, // n_ranges = 2, but only 1 range of data follows
         0x41, 0x01, // range 1: first=0x41, n_left=1
     ];
-    let result = parse_encoding_table(&data, 0);
+    let result = parse_encoding_table(&data, 0, &[]);
     assert!(result.is_some());
     let map = result.unwrap();
     assert_eq!(map.len(), 2); // Only first range parsed
@@ -583,13 +584,13 @@ fn test_parse_encoding_table_format1_truncated() {
 fn test_parse_encoding_table_format0_empty_pos() {
     // format 0, but pos after format byte is at end
     let data = vec![0x00];
-    assert_eq!(parse_encoding_table(&data, 0), None);
+    assert_eq!(parse_encoding_table(&data, 0, &[]), None);
 }
 
 #[test]
 fn test_parse_encoding_table_format1_empty_pos() {
     let data = vec![0x01];
-    assert_eq!(parse_encoding_table(&data, 0), None);
+    assert_eq!(parse_encoding_table(&data, 0, &[]), None);
 }
 
 // ==========================================
@@ -1113,7 +1114,7 @@ fn parse_top_dict_surfaces_charstrings_offset() {
     dict.extend_from_slice(&1234i16.to_be_bytes());
     dict.push(17u8); // op 17 = CharStrings
 
-    let (charstrings_offset, _enc, _charset) = parse_top_dict_with_charstrings(&dict);
+    let (charstrings_offset, _enc, _charset) = parse_top_dict(&dict);
     assert_eq!(charstrings_offset, 1234, "Top DICT op 17 → CharStrings offset");
 }
 

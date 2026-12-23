@@ -1,0 +1,88 @@
+//! Words that a page shows, but whose letters take some finding.
+
+mod made;
+
+use made::{objects, pdf, stream};
+use valinor_pdf::pages;
+
+fn words(pdf: Vec<u8>) -> String {
+    let pages = pages(pdf).unwrap();
+    let words: Vec<&str> = pages
+        .iter()
+        .flat_map(|page| page.split_whitespace())
+        .collect();
+    words.join(" ")
+}
+
+/// An index of a CFF program, whose offsets are of two bytes.
+fn index(entries: &[&[u8]]) -> Vec<u8> {
+    let mut index = (entries.len() as u16).to_be_bytes().to_vec();
+    if entries.is_empty() {
+        return index;
+    }
+    index.push(2);
+    let mut offset = 1u16;
+    index.extend(offset.to_be_bytes());
+    for entry in entries {
+        offset += entry.len() as u16;
+        index.extend(offset.to_be_bytes());
+    }
+    index.extend(entries.concat());
+    index
+}
+
+/// A CFF program with an encoding of its own. Its glyphs are named by
+/// `names`, which are numbers of the names that every program shares.
+fn program(names: &[u16], encoding: &[u8]) -> Vec<u8> {
+    let mut charset = vec![0];
+    charset.extend(names.iter().flat_map(|name| name.to_be_bytes()));
+    let blank: &[u8] = &[14];
+    let glyphs = index(&vec![blank; names.len() + 1]);
+    // Numbers in the program's dictionary take three bytes, whatever they are
+    let top = |offsets: [usize; 3]| {
+        let mut top = Vec::new();
+        for (offset, operator) in offsets.into_iter().zip([15, 16, 17]) {
+            top.push(28);
+            top.extend((offset as u16).to_be_bytes());
+            top.push(operator);
+        }
+        index(&[&top])
+    };
+    let mut program = vec![1, 0, 4, 2];
+    program.extend(index(&[b"Made"]));
+    let start = program.len() + top([0; 3]).len() + 2 * index(&[]).len();
+    let encoding_at = start + charset.len();
+    program.extend(top([start, encoding_at, encoding_at + encoding.len()]));
+    for part in [index(&[]), index(&[]), charset, encoding.to_vec(), glyphs] {
+        program.extend(part);
+    }
+    program
+}
+
+/// A page that writes `codes` with a font that has `program` and `encoding`.
+fn with_program(codes: &str, encoding: &str, program: &[u8]) -> Vec<u8> {
+    let mut objects = objects(&[&made::text(codes)]);
+    objects[2] = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Made /FirstChar 0 /LastChar 5 \
+         /Widths [500 500 500 500 500 500] {encoding} /FontDescriptor 6 0 R >>"
+    )
+    .into_bytes();
+    objects.push(b"<< /Type /FontDescriptor /FontName /Made /Flags 4 /FontFile3 7 0 R >>".to_vec());
+    objects.push(stream("/Subtype /Type1C", program));
+    pdf(&objects)
+}
+
+/// Names that every program shares: "a" is 66, and "z" is 91.
+const LETTERS: [u16; 5] = [66 + 14, 66 + 18, 66, 66 + 11, 66 + 4];
+
+/// The codes from 1 are the glyphs from 1.
+const IN_ORDER: &[u8] = &[0, 5, 1, 2, 3, 4, 5];
+
+/// An encoding gives most codes a glyph's number, but the extra ones that
+/// it ends with a glyph's name.
+#[test]
+fn extra_codes_of_a_programs_encoding_name_their_glyphs() {
+    let encoding = [0x80, 2, 1, 2, 3, 3, 0, 66, 4, 0, 66 + 11, 5, 0, 66 + 4];
+    let program = program(&LETTERS, &encoding);
+    assert_eq!(words(with_program(r"\001\002\003\004\005", "", &program)), "osale");
+}

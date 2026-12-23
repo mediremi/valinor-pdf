@@ -744,8 +744,7 @@ pub(crate) fn parse_cff_cid_to_gid(font_data: &[u8]) -> Option<HashMap<u16, u16>
     }
 
     // Returns (charstrings, encoding, charset) — in that order.
-    let (charstrings_offset, _encoding_offset, charset_offset) =
-        parse_top_dict_with_charstrings(dict);
+    let (charstrings_offset, _encoding_offset, charset_offset) = parse_top_dict(dict);
     if charstrings_offset <= 0 {
         return None;
     }
@@ -799,64 +798,13 @@ fn top_dict_has_ros(dict: &[u8]) -> bool {
     false
 }
 
-/// Parse a CFF Top DICT to extract encoding and charset offsets.
-fn parse_top_dict(dict_data: &[u8]) -> (i32, i32) {
-    let mut encoding_offset: i32 = 0; // Default: StandardEncoding
-    let mut charset_offset: i32 = 0; // Default: ISOAdobe charset
-
-    let mut pos = 0;
-    let mut operand_stack: Vec<i32> = Vec::new();
-
-    while pos < dict_data.len() {
-        let b0 = dict_data[pos];
-        if b0 <= 21 {
-            // Operator
-            let op = if b0 == 12 {
-                pos += 1;
-                if pos >= dict_data.len() {
-                    break;
-                }
-                (12u16 << 8) | dict_data[pos] as u16
-            } else {
-                b0 as u16
-            };
-
-            match op {
-                16 => {
-                    // Encoding (operator 16)
-                    if let Some(&val) = operand_stack.last() {
-                        encoding_offset = val;
-                    }
-                },
-                15 => {
-                    // charset (operator 15)
-                    if let Some(&val) = operand_stack.last() {
-                        charset_offset = val;
-                    }
-                },
-                _ => {},
-            }
-
-            operand_stack.clear();
-            pos += 1;
-        } else if let Some((val, consumed)) = parse_dict_operand(dict_data, pos) {
-            operand_stack.push(val);
-            pos += consumed;
-        } else {
-            pos += 1;
-        }
-    }
-
-    (encoding_offset, charset_offset)
-}
-
 /// Parse the CFF Top DICT and surface (CharStrings, Encoding, charset)
 /// offsets. CharStrings (op 17) points at the CharStrings INDEX whose count
 /// field is the real `nGlyphs` for the font — needed to parse the full
 /// Charset for subsets enumerating >256 glyphs.
 ///
 /// Returns `(charstrings_offset, encoding_offset, charset_offset)`.
-fn parse_top_dict_with_charstrings(dict_data: &[u8]) -> (i32, i32, i32) {
+fn parse_top_dict(dict_data: &[u8]) -> (i32, i32, i32) {
     let mut charstrings_offset: i32 = 0;
     let mut encoding_offset: i32 = 0;
     let mut charset_offset: i32 = 0;
@@ -987,9 +935,25 @@ fn parse_charset(data: &[u8], offset: usize, num_glyphs: usize) -> Option<Vec<u1
     Some(sids)
 }
 
-/// Parse the CFF encoding table.
-/// Returns character code → GID mapping.
-fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> {
+/// The names of a program's glyphs, by number. An encoding gives numbers to
+/// 256 glyphs at most, but a supplement can name any. `None` if it has one of
+/// the predefined charsets for experts.
+fn program_charset(cff_data: &[u8], charstrings: i32, charset: i32) -> Option<Vec<u16>> {
+    let glyphs = usize::try_from(charstrings)
+        .ok()
+        .filter(|&offset| offset > 0)
+        .and_then(|offset| read_index_count(cff_data, offset))
+        .map_or(256, |count| count as usize);
+    match charset {
+        0 => Some((0..=228).collect()),
+        1 | 2 => None,
+        _ => parse_charset(cff_data, usize::try_from(charset).ok()?, glyphs),
+    }
+}
+
+/// Parse the CFF encoding table, of a program whose glyphs have the names
+/// that `charset` numbers. Returns character code → GID mapping.
+fn parse_encoding_table(data: &[u8], offset: usize, charset: &[u16]) -> Option<HashMap<u8, u16>> {
     if offset >= data.len() {
         return None;
     }
@@ -1052,9 +1016,10 @@ fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> 
             let code = data[pos];
             let sid = u16::from_be_bytes([data[pos + 1], data[pos + 2]]);
             pos += 3;
-            // For supplements, we use SID directly as a pseudo-GID
-            // The caller will need to handle this via the charset
-            code_to_gid.insert(code, sid);
+            // A supplement gives a glyph's name, not its number.
+            if let Some(gid) = charset.iter().position(|&named| named == sid) {
+                code_to_gid.insert(code, gid as u16);
+            }
         }
     }
 
@@ -1160,7 +1125,7 @@ pub(crate) fn parse_cff_encoding_text(font_data: &[u8]) -> Option<HashMap<u8, St
     let (string_index, _after_string) = parse_index(cff_data, after_top_dict)?;
 
     // Parse Top DICT to get encoding and charset offsets
-    let (encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
+    let (charstrings_offset, encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
 
     if encoding_offset == 1 {
         // ExpertEncoding — rarely used for text
@@ -1202,20 +1167,8 @@ pub(crate) fn parse_cff_encoding_text(font_data: &[u8]) -> Option<HashMap<u8, St
     }
 
     // Custom encoding (encoding_offset > 1): parse it
-    let code_to_gid = parse_encoding_table(cff_data, encoding_offset as usize)?;
-
-    let max_gid = code_to_gid.values().max().copied().unwrap_or(0) as usize;
-    let num_glyphs = max_gid + 10;
-
-    // Parse charset (GID → SID mapping)
-    let charset_sids = if charset_offset == 0 {
-        (0..num_glyphs as u16).collect()
-    } else if charset_offset == 1 || charset_offset == 2 {
-        log::debug!("CFF uses predefined charset {}", charset_offset);
-        return None;
-    } else {
-        parse_charset(cff_data, charset_offset as usize, num_glyphs)?
-    };
+    let charset_sids = program_charset(cff_data, charstrings_offset, charset_offset)?;
+    let code_to_gid = parse_encoding_table(cff_data, encoding_offset as usize, &charset_sids)?;
 
     // Build the final encoding map: code → Unicode
     let mut encoding_map = HashMap::new();
@@ -1273,8 +1226,7 @@ pub(crate) fn parse_cff_builtin_encoding(font_data: &[u8]) -> Option<HashMap<u8,
     if top_dict_has_ros(top) {
         return None;
     }
-    let (charstrings_offset, encoding_offset, charset_offset) =
-        parse_top_dict_with_charstrings(top);
+    let (charstrings_offset, encoding_offset, charset_offset) = parse_top_dict(top);
     if encoding_offset != 0 {
         return parse_cff_encoding_text(font_data);
     }
@@ -1343,7 +1295,7 @@ pub fn parse_cff_gid_mapping(font_data: &[u8]) -> Option<HashMap<u8, u16>> {
     }
 
     let (_string_index, _after_string) = parse_index(cff_data, after_top_dict)?;
-    let (encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
+    let (charstrings_offset, encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
 
     if encoding_offset == 0 && charset_offset > 2 {
         // StandardEncoding + custom charset:
@@ -1385,7 +1337,8 @@ pub fn parse_cff_gid_mapping(font_data: &[u8]) -> Option<HashMap<u8, u16>> {
     }
 
     // Custom encoding: parse byte_code → GID mapping directly
-    parse_encoding_table(cff_data, encoding_offset as usize)
+    let charset = program_charset(cff_data, charstrings_offset, charset_offset).unwrap_or_default();
+    parse_encoding_table(cff_data, encoding_offset as usize, &charset)
 }
 
 /// Build the byte → GID map for a simple CFF font using the PDF font
@@ -1440,8 +1393,7 @@ pub fn parse_cff_gid_mapping_with_pdf_encoding(
         return None;
     }
     let (string_index, _after_string) = parse_index(cff_data, after_top_dict)?;
-    let (charstrings_offset, _encoding_offset, charset_offset) =
-        parse_top_dict_with_charstrings(top_dicts[0]);
+    let (charstrings_offset, _encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
 
     // §9.6.6 path: build name→GID from the Charset (which always enumerates
     // every subset glyph), then key bytes through the PDF /Encoding +
@@ -1655,7 +1607,7 @@ impl<'a> CffGlyphNames<'a> {
             return None;
         }
         let (strings, _) = parse_index(cff_data, after_top_dict)?;
-        let (charstrings_offset, _, charset_offset) = parse_top_dict_with_charstrings(top_dict);
+        let (charstrings_offset, _, charset_offset) = parse_top_dict(top_dict);
         let charstrings_offset = usize::try_from(charstrings_offset)
             .ok()
             .filter(|&o| o > 0)?;
