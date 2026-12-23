@@ -4,15 +4,16 @@
     cargo build --release
     python3 -I compare/compare.py --seconds 60 --seed 1 [folders of PDFs]
 
-It needs `pdfinfo`, `pdftotext` and `qpdf`, which nothing else here does. The
-same seed and folders give the same files in the same order; how many of them
-fit in the time depends on the computer.
+It needs `pdfinfo`, `pdftotext`, `pdftoppm` and `qpdf`, which nothing else here
+does. The same seed and folders give the same files in the same order; how many
+of them fit in the time depends on the computer.
 
 It fails if valinor-pdf crashes, runs out of time or memory, writes something
 broken, gives pages in another order than Poppler or a range of other pages than
-those asked for, or misreads a PDF that was made up here. Any other difference is
-counted, by kind, and `--keep` saves the files. Poppler and qpdf are something to
-compare with, not what's right.
+those asked for, misreads a PDF that was made up here, or makes a range of one
+that Poppler draws otherwise than its pages. Any other difference is counted, by
+kind, and `--keep` saves the files. Poppler and qpdf are something to compare
+with, not what's right.
 """
 
 import argparse
@@ -24,6 +25,7 @@ import os
 import pathlib
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +41,8 @@ MORE_THAN_PAGES = rb"stream\nan attached file|app\.alert|an outline|/Type /(Acti
 NAMES = "A AA AF EF F JS JavaScript Length Metadata Names Next OC S Type".split()
 # Drawn by the notes that show, by those that don't, and in a layer that doesn't
 SHOWN, HIDDEN, LAYERED = "0 0 11 11 re f", "0 0 13 13 re f", "0 0 17 17 re f"
+# How many of the PDFs that are made up are drawn, as that takes longest
+DRAWN = 0.5
 WORDS = "acuerdo actor audiencia artículo demanda expediente fracción juicio notifíquese oficio pagaré resolución sentencia término tribunal vista".split()
 
 
@@ -59,7 +63,7 @@ class MadeUp:
         # For each page, its words, or `None` if it's lost, and what else it has
         self.pages = []
         self.notes = []
-        # And whether it has its image
+        # And how many images
         self.images = []
 
 
@@ -70,33 +74,42 @@ def made_up(random):
     number = itertools.count(6)
     kids = []
     shared = random.random() < 0.3
-    images = {}
+    shared_lists = collections.defaultdict(dict)
     font_name = random.choice(["F1", "F1", *NAMES])
     layer_name = random.choice(["L1", *NAMES])
     # Any page can use the font's and the layer's names, and `/OC` to say that
     # it's in one, and would keep an image with the same
     names = [name for name in random.sample(NAMES, len(NAMES)) if name not in ("OC", font_name, layer_name)]
     names = names if random.random() < 0.3 else []
+    common = {"Font": {font_name: font}, "Properties": {layer_name: layer}}
     damage, lost_page = random.random() < 0.2, False
     for index in range(count):
         words = [random.choice(WORDS) for _ in range(random.choice([0, 5, 30, 150]))]
         lines = [words[i : i + 8] for i in range(0, len(words), 8)]
         text = " ".join(f"0 -14 Td ({' '.join(line)}) Tj" for line in lines)
-        name = f"/{names.pop()}" if names else f"/Im{index}"
+        name = names.pop() if names else f"Im{index}"
         image = next(number)
-        images[name] = image
+        lists = {"XObject": {name: image}}
         objects[image] = stream(
             random,
             random.randbytes(3000),
             b"/Type /XObject /Subtype /Image /Width 50 /Height 20 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
         )
-        draw, form = f"{name} Do", None
+        draw = f"/{name} Do"
         # In a form that takes the image from the page, as it has none itself
         if random.random() < 0.2:
             form = next(number)
             objects[form] = stream(random, draw.encode(), b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]")
-            images[f"/Fx{index}"], draw = form, f"/Fx{index} Do"
+            lists["XObject"][f"Fx{index}"], draw = form, f"/Fx{index} Do"
         draw = f"q 40 0 0 40 500 40 cm {draw} Q"
+        more = Drawings(random, number, f"G{index}x")
+        # A page that loses something must have nothing else that shows
+        if not damage and random.random() < 0.5:
+            more.add(with_text=bool(words))
+        draw += more.content
+        objects.update(more.objects)
+        for kind, those in more.lists.items():
+            lists.setdefault(kind, {}).update(those)
         if words:
             draw += f" BT /{font_name} 11 Tf 60 750 Td {text} ET"
         if words and random.random() < 0.2:
@@ -105,8 +118,8 @@ def made_up(random):
         objects[content] = stream(random, draw.encode("cp1252"))
         page = next(number)
         kids.append(page)
-        own = f"{name} {image} 0 R" + (f" /Fx{index} {form} 0 R" if form else "")
-        resources = f"/Resources << {common(font_name, font, layer_name, layer)} /XObject << {own} >> >>"
+        for kind, those in lists.items():
+            shared_lists[kind].update(those)
         action = "/AA << /O << /S /JavaScript /JS (app.alert\\(1\\)) >> >>" if random.random() < 0.2 else ""
         notes = [random.choice(["", "/F 4", "/F 2", "/F 32", f"/OC {layer} 0 R"]) for _ in range(random.choice([0, 0, 1, 3]))]
         annotations = []
@@ -120,9 +133,9 @@ def made_up(random):
         made.notes.append(sum(note in seen for note in notes))
         objects[page] = (
             f"<< /Type /Page /Parent PARENT /Contents {content} 0 R /Annots [{' '.join(annotations)}] "
-            f"{'' if shared else resources} {action} >>"
+            f"{'' if shared else resources(common, lists)} {action} >>"
         )
-        made.images.append(True)
+        made.images.append(1 + more.images)
         # What a page can lose, after which it's not a blank one
         if damage and random.random() < 0.3:
             lose = random.choice([page, content, "noise", *([] if words else [image])])
@@ -133,13 +146,10 @@ def made_up(random):
                 lost_page = lost_page or lose == page
             # A page with a stamp still shows something without its image
             keeps_a_note = lose == image and made.notes[-1] > 0
-            made.images[-1] = lose != image
+            made.images[-1] = int(lose != image)
             made.is_whole, words = False, [] if keeps_a_note else None
-        made.pages.append(words)
-    top = " ".join(f"{name} {image} 0 R" for name, image in images.items())
-    inherited = (
-        f"/MediaBox [0 0 612 792] /Resources << {common(font_name, font, layer_name, layer)} /XObject << {top} >> >>"
-    )
+        made.pages.append(words and words + more.words)
+    inherited = f"/MediaBox [0 0 612 792] {resources(common, shared_lists)}"
     wrong = random.random() < 0.2
 
     def said(count):
@@ -189,21 +199,240 @@ def made_up(random):
     return made
 
 
-def common(font_name, font, layer_name, layer):
-    """The resources that every page has."""
-    return f"/Font << /{font_name} {font} 0 R >> /Properties << /{layer_name} {layer} 0 R >>"
+def resources(*several):
+    """A page's resources, from lists of the number of what each name is."""
+    lists = collections.defaultdict(dict)
+    for some in several:
+        for kind, those in some.items():
+            lists[kind].update(those)
+    entries = (f"/{kind} << {' '.join(f'/{name} {n} 0 R' for name, n in those.items())} >>" for kind, those in lists.items())
+    return f"/Resources << {' '.join(entries)} >>"
+
+
+class Drawings:
+    """More that a page draws, each with something that changes how it looks and
+    that a range could lose."""
+
+    def __init__(self, random, number, name):
+        self.random, self.number, self.name = random, number, name
+        self.content, self.objects = "", {}
+        self.lists = collections.defaultdict(dict)
+        self.words, self.images = [], 0
+
+    def add(self, with_text):
+        random = self.random
+        kinds = [
+            self.soft_mask,
+            self.matte,
+            self.mask,
+            self.masked_colours,
+            self.decode,
+            self.fax,
+            self.jbig2,
+            self.transfer,
+            self.separation,
+            self.device_n,
+            self.default_gray,
+            self.default_rgb,
+        ]
+        for place, kind in enumerate(random.sample(kinds, random.choice([1, 3, 6]))):
+            self.content += f" q 40 0 0 40 {60 + 50 * place} 300 cm "
+            kind()
+            self.content += " Q"
+        # Under the page's words, one below another, as that's how they're read
+        if with_text:
+            for place, kind in enumerate([self.widths, self.composite]):
+                if random.random() < 0.5:
+                    word = random.choice([word for word in WORDS if word.isascii()])
+                    self.words.append(word)
+                    self.content += f" BT 60 {440 - 40 * place} Td "
+                    kind(word)
+                    self.content += " ET"
+
+    def object(self, content):
+        number = next(self.number)
+        self.objects[number] = content
+        return number
+
+    def stream(self, data, entries="", coding=None):
+        return self.object(stream(self.random, data, entries.encode(), coding))
+
+    def named(self, kind, content):
+        """The name of a new thing in one of the page's lists."""
+        name = f"{self.name}{len(self.lists[kind])}"
+        self.lists[kind][name] = content if isinstance(content, int) else self.object(content)
+        return name
+
+    def image(self, entries, data, coding=None):
+        self.images += 1
+        entries = f"/Type /XObject /Subtype /Image /Width 16 /Height 16 {entries}"
+        return self.stream(data, entries, coding)
+
+    def draw(self, *image):
+        self.content += f"/{self.named('XObject', self.image(*image))} Do"
+
+    def noise(self, channels=1):
+        return self.random.randbytes(16 * 16 * channels)
+
+    # Images
+
+    def soft_mask(self):
+        mask = self.image(GRAY, self.noise())
+        self.draw(f"{RGB} /SMask {mask} 0 R", self.noise(3))
+
+    def matte(self):
+        mask = self.image(f"{GRAY} /Matte [1 0 0]", b"\x60" * 256)
+        self.draw(f"{RGB} /SMask {mask} 0 R", b"\xc0" * 768)
+
+    def mask(self):
+        mask = self.image("/ImageMask true /BitsPerComponent 1", self.random.randbytes(32))
+        self.draw(f"{RGB} /Mask {mask} 0 R", self.noise(3))
+
+    def masked_colours(self):
+        self.draw(f"{GRAY} /Mask [0 160]", self.noise())
+
+    def decode(self):
+        self.draw(f"{GRAY} /Decode [1 0]", bytes(range(256)))
+
+    def fax(self):
+        coding = ("CCITTFaxDecode", "/K -1 /Columns 16 /Rows 16 /BlackIs1 true")
+        self.draw("/ColorSpace /DeviceGray /BitsPerComponent 1", HALF_BLACK, coding)
+
+    def jbig2(self):
+        def segment(number, kind, data):
+            return struct.pack(">IBBBI", number, kind, 0, 1, len(data)) + data
+
+        # What says how big the image is, which isn't usual to share but is simplest
+        size = self.stream(segment(0, 48, struct.pack(">IIIIBH", 16, 16, 0, 0, 0, 0)))
+        lines = segment(1, 38, struct.pack(">IIIIBB", 16, 16, 0, 0, 0, 1) + HALF_BLACK)
+        coding = ("JBIG2Decode", f"/JBIG2Globals {size} 0 R")
+        self.draw("/ColorSpace /DeviceGray /BitsPerComponent 1", lines, coding)
+
+    # Colours
+
+    def transfer(self):
+        invert = self.object("<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>")
+        self.content += f"/{self.named('ExtGState', f'<< /TR {invert} 0 R >>')} gs 0.9 g 0 0 1 1 re f"
+
+    def separation(self):
+        self.content += f"/{self.named('ColorSpace', self.spot())} cs 0.7 scn 0 0 1 1 re f"
+
+    def spot(self):
+        ink = self.object("<< /FunctionType 2 /Domain [0 1] /C0 [1 0.9 0] /C1 [0 0.2 0.8] /N 1 >>")
+        return f"[/Separation /Tinta /DeviceRGB {ink} 0 R]"
+
+    def device_n(self):
+        self.content += f"/{self.named('ColorSpace', self.inks())} cs 0.9 0.5 0.1 scn 0 0 1 1 re f"
+
+    def inks(self):
+        ink = self.stream(b"{ exch }", "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]")
+        # Not `/DeviceRGB`, which would be itself for `default_rgb`
+        return f"[/DeviceN [/Uno /Dos /Tres] [/CalRGB << /WhitePoint [1 1 1] >>] {ink} 0 R]"
+
+    # Nothing names these where they're used
+
+    def default_gray(self):
+        self.lists["ColorSpace"]["DefaultGray"] = self.object(self.spot())
+        self.content += "0.4 g 0 0 1 1 re f"
+
+    def default_rgb(self):
+        self.lists["ColorSpace"]["DefaultRGB"] = self.object(self.inks())
+        self.content += "0.9 0.5 0.1 rg 0 0 1 1 re f"
+
+    # Fonts
+
+    def widths(self, word):
+        widths = " ".join(str(self.random.randrange(600, 900)) for _ in range(256))
+        font = (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding "
+            f"/FirstChar 0 /LastChar 255 /Widths [{widths}] >>"
+        )
+        self.content += f"/{self.named('Font', font)} 20 Tf ({word}) Tj"
+
+    def composite(self, word):
+        """A font that has a box for each letter. The word's bytes are its letters',
+        half of them put one further by its encoding and half by the one that it
+        uses, and each of these is a glyph."""
+        system = "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
+        entries = "/Type /CMap /CMapName /{} " + system
+        used = self.stream(character_map("<0061> <006D> 98", "cid"), entries.format("Usado"))
+        encoding = self.stream(character_map("<006E> <007A> 111", "cid"), f"{entries.format('Propio')} /UseCMap {used} 0 R")
+        # The glyphs are in the other order than the alphabet
+        glyphs = b"".join(struct.pack(">H", max(0, 27 - (n - 97)) if n > 97 else 0) for n in range(124))
+        file = self.stream(BOXES, f"/Length1 {len(BOXES)}")
+        descriptor = self.object(
+            "<< /Type /FontDescriptor /FontName /Cajas /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 "
+            f"/Ascent 1000 /Descent 0 /CapHeight 700 /StemV 80 /FontFile2 {file} 0 R >>"
+        )
+        # Not those of the last letters, which have the usual one
+        widths = " ".join(str(self.random.randrange(600, 900)) for _ in range(8))
+        descendant = self.object(
+            f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Cajas {system} /FontDescriptor {descriptor} 0 R "
+            f"/DW 750 /W [98 [{widths}]] /CIDToGIDMap {self.stream(glyphs)} 0 R >>"
+        )
+        letters = self.stream(character_map("<0061> <007A> <0061>", "bf"))
+        font = (
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /Cajas /Encoding {encoding} 0 R "
+            f"/DescendantFonts [{descendant} 0 R] /ToUnicode {letters} 0 R >>"
+        )
+        self.content += f"/{self.named('Font', font)} 20 Tf <{word.encode('utf-16-be').hex()}> Tj"
+
+
+GRAY, RGB = (f"/ColorSpace /Device{colours} /BitsPerComponent 8" for colours in ("Gray", "RGB"))
+# 16 lines of 8 white pixels and 8 black, as a fax has them (ITU-T T.6): the first
+# says so, and each of the others that it's like the one above
+HALF_BLACK = int("001" "10011" "000101" + "11" * 15 + "000000000001" * 2 + "0" * 4, 2).to_bytes(9, "big")
+
+
+def character_map(line, kind):
+    return (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"1 begin{kind}range\n{line}\nend{kind}range\nendcmap end end\n"
+    ).encode()
+
+
+def boxes(count):
+    """A TrueType font of boxes, each taller than the one before."""
+    glyphs, places = b"", [0, 0]
+    for index in range(1, count):
+        top = 100 + 30 * index
+        glyphs += struct.pack(">hhhhh", 1, 50, 0, 550, top) + struct.pack(">HH", 3, 0) + b"\x01" * 4
+        glyphs += struct.pack(">4h", 50, 0, 500, 0) + struct.pack(">4h", 0, top, 0, -top) + bytes(2)
+        places.append(len(glyphs))
+    tables = {
+        b"glyf": glyphs,
+        b"head": struct.pack(">IIIIHHQQhhhhHHhhh", 0x10000, 0, 0, 0x5F0F3CF5, 0, 1000, 0, 0, 0, 0, 1000, 1000, 0, 8, 2, 1, 0),
+        b"hhea": struct.pack(">IhhhHhhh8hhH", 0x10000, 1000, 0, 0, 600, 0, 0, 550, *[0] * 9, count),
+        b"hmtx": struct.pack(">Hh", 600, 50) * count,
+        b"loca": struct.pack(f">{count + 1}I", *places),
+        b"maxp": struct.pack(">IHHHHHHHHHHHHHH", 0x10000, count, 4, 1, 0, 0, 1, *[0] * 8),
+    }
+    font, at = struct.pack(">IHHHH", 0x10000, len(tables), 64, 2, 32), 12 + 16 * len(tables)
+    for name, table in tables.items():
+        font += struct.pack(">4sIII", name, 0, at, len(table))
+        at += len(table) + -len(table) % 4
+    return font + b"".join(table + bytes(-len(table) % 4) for table in tables.values())
+
+
+BOXES = boxes(28)
 
 
 def refs(numbers):
     return " ".join(f"{number} 0 R" for number in numbers)
 
 
-def stream(random, data, entries=b""):
+def stream(random, data, entries=b"", coding=None):
+    """`coding` is the name of a filter that the data is already in, and its parameters."""
     filters = []
+    if coding:
+        filters.append(f"/{coding[0]}")
     for _ in range(random.choice([0, 1, 1, 2])):
         kind = random.choice(["FlateDecode", "FlateDecode", "ASCIIHexDecode"])
         data = zlib.compress(data) if kind == "FlateDecode" else data.hex().encode() + b">"
         filters.insert(0, "/" + kind)
+    if coding:
+        entries += f" /DecodeParms [{'null ' * (len(filters) - 1)}<< {coding[1]} >>]".encode()
     filters = f"/Filter [{' '.join(filters)}]".encode() if filters else b""
     return b"<< %s %s /Length %d >>\nstream\n%s\nendstream" % (entries, filters, len(data), data)
 
@@ -265,7 +494,7 @@ def misread(ours, made, pages, folder, random):
     path.write_bytes(out)
     _, plain, _ = run(["qpdf", "--qdf", "--object-streams=disable", str(path), "-"])
     found = []
-    # Each page draws an image of its own
+    # Each page draws an image of its own, and can have others
     if len(re.findall(rb"/Subtype /Image\b", plain)) != sum(made.images[first - 1 : last]):
         found.append("a range has other images than its pages")
     if any(made.pages[first - 1 : last]) and b"/Subtype /Type1" not in plain:
@@ -276,7 +505,18 @@ def misread(ours, made, pages, folder, random):
         found.append("a range says who made a layer")
     if LAYERED.encode() in plain and not re.search(rb"/OFF \[\s*\d+ 0 R", plain):
         found.append("a range shows a hidden layer")
+    if made.is_whole and random.random() < DRAWN:
+        whole = folder / "whole.pdf"
+        whole.write_bytes(made.pdf)
+        status, pictures = drawn(whole, first, last)
+        if status != 0 or drawn(path, 1, last - first + 1) != (0, pictures):
+            found.append("a range looks different from its pages")
     return found
+
+
+def drawn(path, first, last):
+    """Pictures of the pages, small ones, one after another."""
+    return run(["pdftoppm", "-r", "50", "-f", str(first), "-l", str(last), str(path)])[:2]
 
 
 # Damage

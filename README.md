@@ -143,9 +143,13 @@ install poppler qpdf`, or `apt install poppler-utils qpdf`):
     cargo build --release
     python3 -I compare/compare.py --seconds 60 --seed 1 ~/some/pdfs
 
-It fails if valinor-pdf crashes, hangs, takes too much memory, misreads a PDF
-that it made up, or numbers pages otherwise than both of the others do. The rest
-it counts, as they aren't always right.
+It fails if valinor-pdf crashes, hangs, takes too much memory, or numbers pages
+otherwise than both of the others do. It also fails if several pages are other
+ones than Poppler's, if a range has other pages than those that were asked for or
+more than what draws them, or if a PDF that it made up is misread. It has Poppler
+draw half of those, and fails if a range doesn't look the same as its pages. The
+rest it counts, as they aren't always right, and it doesn't draw the PDFs that
+it's given or that it damages.
 `--keep folder` saves the files that differ. Those of the PDFs in Mozilla's
 [pdf.js](https://github.com/mozilla/pdf.js/tree/master/test/pdfs) and
 [qpdf](https://github.com/qpdf/qpdf/tree/main/qpdf/qtest/qpdf) are good ones to
