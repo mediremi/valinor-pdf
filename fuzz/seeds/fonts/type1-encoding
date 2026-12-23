@@ -1,0 +1,5 @@
+2%!PS-AdobeFont-1.0: Made
+/FontMatrix [0.001 0 0 0.001 0 0] readonly def
+/Encoding 256 array 0 1 255 {1 index exch /.notdef put} for
+dup 97 /a put dup 98 /eacute put readonly def
+currentfile eexec

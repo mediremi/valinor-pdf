@@ -11,6 +11,10 @@ publish = false
 [lib]
 doctest = false
 
+# `cargo fuzz` sets it (see fuzz/)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"

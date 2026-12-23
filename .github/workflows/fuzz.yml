@@ -1,0 +1,84 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 3 * * 6"
+
+# Jobs get no permissions unless they ask for them
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether a change breaks what the seeds have
+  short:
+    name: A few seconds each
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+
+    - run: cargo install --locked cargo-fuzz --version 0.13.2
+    - run: fuzz/run all 20
+
+    - name: Keep what it found
+      if: failure()
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: found
+        path: fuzz/artifacts/
+        if-no-files-found: ignore
+
+  # Goes on from what the last ones learnt
+  long:
+    name: Twenty minutes each
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Get the corpus
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: fuzz/corpus
+        key: corpus-${{ github.run_id }}
+        restore-keys: corpus-
+
+    - run: cargo install --locked cargo-fuzz --version 0.13.2
+    - run: fuzz/run all 1200
+
+    - name: Keep the corpus
+      if: always()
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: fuzz/corpus
+        key: corpus-${{ github.run_id }}
+
+    - name: Keep what it found
+      if: failure()
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: found
+        path: fuzz/artifacts/
+        if-no-files-found: ignore

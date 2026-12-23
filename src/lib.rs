@@ -108,9 +108,12 @@ mod letter_spacing;
 mod lost;
 mod notes;
 mod range;
-mod sideways;
 mod read;
+mod sideways;
 pub use read::{pages, range, Refusal};
 
 // Internal utilities
 mod utils;
+
+#[cfg(fuzzing)]
+pub mod fuzzing;

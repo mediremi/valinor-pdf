@@ -162,6 +162,29 @@ impl EncryptionHandler {
         Ok(false)
     }
 
+    /// Derives the key as if the password were right, so that the fuzzer gets
+    /// past it. For R5 and R6, whose key is in the file, it's any 32 bytes.
+    #[cfg(fuzzing)]
+    pub(crate) fn unlock(&mut self) {
+        let dict = &self.dict;
+        self.encryption_key = if dict.revision >= 5 {
+            let mut key = dict.owner_password.clone();
+            key.resize(32, 0);
+            Some(key)
+        } else {
+            algorithms::compute_encryption_key(
+                b"",
+                &dict.owner_password,
+                dict.permissions,
+                &self.file_id,
+                dict.revision,
+                dict.key_length_bytes(),
+                dict.encrypt_metadata,
+            )
+            .ok()
+        };
+    }
+
     /// Whether an authenticated R6 document's `/Perms` disagrees with its
     /// `/P` (ISO 32000-2 Algorithm 13): the permissions were changed after
     /// the file was encrypted, or the entry is damaged. `/P` is what

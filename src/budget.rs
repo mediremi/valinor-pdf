@@ -10,7 +10,12 @@ use std::cell::Cell;
 /// How much a document can take, in units that are about a nanosecond on a fast
 /// computer. Of 1,900 documents, the one that takes most takes 13% of it, and
 /// 8,768 pages of text take 37%.
-pub(crate) const MOST: u64 = 5_000_000_000;
+pub(crate) const MOST: u64 = if cfg!(fuzzing) {
+    // As it takes ten times as long there
+    500_000_000
+} else {
+    5_000_000_000
+};
 
 thread_local! {
     /// What's left for the document that this thread reads, if it's limited.

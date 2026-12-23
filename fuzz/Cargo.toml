@@ -1,0 +1,66 @@
+[package]
+name = "valinor-pdf-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+libfuzzer-sys = "0.4"
+valinor-pdf = { path = ".." }
+
+# A workspace of its own, with its own Cargo.lock, so that nothing here
+# changes what valinor-pdf is built from
+[workspace]
+
+[[bin]]
+name = "pages"
+path = "targets/pages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "range"
+path = "targets/range.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content"
+path = "targets/content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fonts"
+path = "targets/fonts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decoders"
+path = "targets/decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encryption"
+path = "targets/encryption.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "same"
+path = "targets/same.rs"
+test = false
+doc = false
+bench = false

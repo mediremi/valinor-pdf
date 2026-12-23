@@ -1,0 +1,6 @@
+0/CIDInit /ProcSet findresource begin
+begincmap
+1 begincodespacerange <00> <FFFF> endcodespacerange
+2 beginbfchar <0001> <0061> <0002> <00660069> endbfchar
+2 beginbfrange <0010> <0020> <0041> <0030> <0031> [<0062> <0063>] endbfrange
+endcmap

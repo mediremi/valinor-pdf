@@ -1,0 +1,6 @@
+1begincmap /WMode 0 def /H usecmap
+2 begincodespacerange <00> <80> <8140> <FEFE> endcodespacerange
+1 begincidrange <8140> <817E> 633 endcidrange
+1 begincidchar <20> 1 endcidchar
+1 beginnotdefrange <00> <1F> 1 endnotdefrange
+endcmap

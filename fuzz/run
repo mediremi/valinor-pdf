@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs a target, or all of them: fuzz/run [target|all] [seconds each]
+#
+# What it finds goes in fuzz/artifacts, and what it learns in fuzz/corpus. An
+# input that takes 20 seconds is a finding, as is one that takes a gigabyte at
+# once, or four in all with what AddressSanitizer keeps. A document has a tenth of
+# the program's budget, as it's read ten times as slowly.
+set -euo pipefail
+# So that rustup takes the toolchain that's named here
+cd "$(dirname "$0")"
+
+target=${1:-all}
+seconds=${2:-60}
+
+targets=(decoders encryption content fonts pages range same)
+if [ "$target" != all ]; then
+  targets=("$target")
+fi
+
+failed=0
+for target in "${targets[@]}"; do
+  mkdir -p "corpus/$target"
+  seeds=("seeds/$target")
+  if [[ "$target" =~ ^(pages|range|same)$ ]]; then
+    # They read the same
+    seeds=(seeds/pages ../tests/files)
+  fi
+  cargo fuzz run "$target" "corpus/$target" "${seeds[@]}" -- \
+    -dict=pdf.dict -max_total_time="$seconds" -max_len=16384 -timeout=20 \
+    -malloc_limit_mb=1024 -rss_limit_mb=4096 -print_final_stats=1 || failed=1
+done
+exit "$failed"
