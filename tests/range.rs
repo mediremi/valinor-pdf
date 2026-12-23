@@ -1342,3 +1342,232 @@ fn all_that_draws_is_kept() {
     }
     assert!(has(&made, "/Gamma 4001") && has(&made, "/Gamma 4002"));
 }
+
+/// A form's font that can't be read isn't there, so the page's is used.
+#[test]
+fn a_form_has_the_font_of_its_page_when_its_own_is_damaged() {
+    let font = |letter: &str| {
+        let letter = format!("/Encoding << /Differences [97 /{letter}] >>");
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {letter} >>").into_bytes()
+    };
+    let mut objects = objects(&[""]);
+    objects[2] = font("x");
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources \
+        << /Font << /F1 3 0 R >> /XObject << /X 6 0 R >> >> >>"
+        .to_vec();
+    objects[4] = stream("", b"/X Do");
+    let own = "/Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >>";
+    objects.push(stream(own, b"BT /F1 12 Tf 72 700 Td (a) Tj ET"));
+    objects.push(font("y"));
+    let mut whole = pdf(&objects);
+    assert_eq!(texts(range(whole.clone(), 1, 1).unwrap()), ["y"]);
+
+    let start = memchr::memmem::find(&whole, b"7 0 obj").unwrap();
+    whole[start + 3] = b'$';
+    assert_eq!(texts(whole.clone()), ["x"]);
+    assert_eq!(texts(range(whole, 1, 1).unwrap()), ["x"]);
+}
+
+/// A form that a font's glyphs can draw is drawn by the page too, each with what
+/// it finds there.
+#[test]
+fn a_form_that_a_font_has_too_has_what_its_page_does() {
+    let mut objects = objects(&[""]);
+    objects[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \
+        << /Differences [97 /x] >> >>"
+        .to_vec();
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources \
+        << /Font << /F1 3 0 R /F0 7 0 R >> /XObject << /X 6 0 R >> >> >>"
+        .to_vec();
+    objects[4] = stream("", b"/X Do BT /F0 12 Tf 72 600 Td (b) Tj ET");
+    let form = "/Subtype /Form /BBox [0 0 612 792]";
+    objects.push(stream(form, b"BT /F1 12 Tf 72 700 Td (a) Tj ET"));
+    objects.push(
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] \
+          /FirstChar 98 /LastChar 98 /Widths [1] /Encoding << /Differences [98 /b] >> \
+          /CharProcs << /b 8 0 R >> /Resources << /XObject << /X 6 0 R >> >> >>"
+            .to_vec(),
+    );
+    objects.push(stream("", b"1 0 d0 /X Do"));
+    let whole = pdf(&objects);
+    let read = texts(whole.clone());
+    assert!(read[0].contains('x'), "{read:?}");
+    assert_eq!(texts(range(whole, 1, 1).unwrap()), read);
+}
+
+/// A form without what it uses finds it in what draws it, from the nearest, so
+/// the same one can say something else each time.
+#[test]
+fn a_form_has_what_it_finds_where_it_is_drawn() {
+    let font = |letter: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \
+             << /Differences [97 /{letter}] >> >>"
+        )
+    };
+    let word = "BT /F1 12 Tf 72 700 Td (a) Tj ET";
+    let form = "/Subtype /Form /BBox [0 0 612 792]";
+    let read = |content: &str, first: &str, second: &str, within: &str| {
+        let resources =
+            "/Resources << /Font << /F1 8 0 R >> /XObject << /A 10 0 R /B 11 0 R /W 12 \
+                         0 R /V 13 0 R >> /Properties << /P 14 0 R >> >>";
+        let mut objects = objects(&[content, content]);
+        objects[0] = b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [14 0 R 15 0 R] \
+            /D << /OFF [15 0 R] >> >> >>"
+            .to_vec();
+        for (page, content, f1) in [(3, 5, 8), (5, 7, 9)] {
+            let resources = resources.replace("8 0 R", &format!("{f1} 0 R"));
+            objects[page] =
+                format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R {resources} >>")
+                    .into_bytes();
+        }
+        objects.push(font("x").into_bytes());
+        objects.push(font("y").into_bytes());
+        objects.push(stream(&format!("{form} {first}"), b"/W Do"));
+        objects.push(stream(&format!("{form} {second}"), b"/W Do"));
+        objects.push(stream(&format!("{form} {within}"), word.as_bytes()));
+        objects.push(stream(form, word.replace('a', "aa").as_bytes()));
+        objects.push(b"<< /Type /OCG /Name (Una) >>".to_vec());
+        objects.push(b"<< /Type /OCG /Name (Otra) >>".to_vec());
+        objects.push(stream(&format!("{form} /OC 15 0 R"), word.as_bytes()));
+        let whole = pdf(&objects);
+        let read = texts(whole.clone());
+        assert_eq!(texts(range(whole.clone(), 1, 2).unwrap()), read, "{first} {within}");
+        assert_eq!(texts(range(whole, 2, 2).unwrap()), read[1..], "{first} {within}");
+        let letters = |text: &String| text.split_whitespace().collect::<String>();
+        read.iter().map(letters).collect::<Vec<_>>()
+    };
+    let both = "/A Do 1 0 0 1 0 -50 cm /B Do 1 0 0 1 0 -50 cm /W Do";
+    let has = |entries: &str| format!("/Resources << {entries} >>");
+    let y = has("/Font << /F1 9 0 R >>");
+    for within in [
+        "",
+        "/Resources << >>",
+        "/Resources << /Font << /F1 99 0 R >> >>",
+    ] {
+        assert_eq!(read(both, "", &y, within), ["xyx", "yyy"]);
+        assert_eq!(read(both, &y, "/Resources << >>", within), ["yxx", "yyy"]);
+        let other = has("/XObject << /W 13 0 R >>");
+        assert_eq!(read(both, &other, &y, within), ["xxyx", "yyyy"]);
+        // Nothing is seen of the nearest, so it's not the page's that is
+        let hidden = has("/XObject << /W 16 0 R >>");
+        assert_eq!(read(both, &hidden, &y, within), ["yx", "yy"]);
+        let not_one = has("/XObject << /W 8 0 R >>");
+        assert_eq!(read(both, &not_one, &y, within), ["yx", "yy"]);
+    }
+    let itself = "/A Do /B Do";
+    let again = has("/Font << /F1 9 0 R >> /XObject << /W 10 0 R >>");
+    assert_eq!(read(itself, &again, "", ""), ["x", "y"]);
+}
+
+/// A PDF of two pages that draw the same forms, some of which have some of the
+/// fonts, forms and layers that they use, or list nothing for them. Each piece
+/// of text has a number of its own and an `a`, which each font reads as another
+/// letter.
+fn forms_within_forms(seed: u64) -> Vec<u8> {
+    const LEVELS: u64 = 4;
+    let mut state = seed;
+    let mut below = |most: u64| {
+        // SplitMix64
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut n = state;
+        n = (n ^ (n >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        n = (n ^ (n >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (n ^ (n >> 31)) % most
+    };
+    let mut texts = 0;
+    // The form /Xi is one of two of its level, and draws those of the next ones
+    let mut content = |below: &mut dyn FnMut(u64) -> u64, level: u64| {
+        let mut content = String::new();
+        for _ in 0..=below(3) {
+            texts += 1;
+            let mut drawn = if level == LEVELS || below(2) == 0 {
+                let x = 20 + 60 * below(9);
+                format!("BT /F{} 9 Tf {x} 700 Td ({texts}a) Tj ET", below(3))
+            } else {
+                format!("/X{} Do", level + below(LEVELS - level))
+            };
+            if below(5) == 0 {
+                drawn = format!("/OC /P{} BDC {drawn} EMC", below(2));
+            }
+            // Not where another way to draw the same form has it
+            let (right, down) = (below(50), 12 * texts);
+            content += &format!("q 1 0 0 1 {right} -{down} cm {drawn} Q ");
+        }
+        content
+    };
+    let resources = |below: &mut dyn FnMut(u64) -> u64, has_all: bool| {
+        let mut lists = String::new();
+        for (list, name, count, first, of_each) in [
+            ("Font", "F", 3, 10, 3),
+            ("XObject", "X", LEVELS, 20, 2),
+            ("Properties", "P", 2, 13, 2),
+        ] {
+            if !has_all && below(4) == 0 {
+                continue;
+            }
+            lists += &format!("/{list} << ");
+            for i in 0..count {
+                let of = match list {
+                    "XObject" => first + 2 * i + below(of_each),
+                    _ => first + below(of_each),
+                };
+                match below(10) {
+                    _ if has_all => lists += &format!("/{name}{i} {of} 0 R "),
+                    0 => lists += &format!("/{name}{i} 99 0 R "),
+                    1..=4 => lists += &format!("/{name}{i} {of} 0 R "),
+                    _ => {},
+                }
+            }
+            lists += ">> ";
+        }
+        format!("/Resources << {lists} >>")
+    };
+    let mut objects = objects(&["", "", ""]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [13 0 R 14 0 R] \
+        /D << /OFF [13 0 R] >> >> >>"
+        .to_vec();
+    objects[4] = stream("", content(&mut below, 0).as_bytes());
+    for page in [3, 5, 7] {
+        let resources = resources(&mut below, true);
+        objects[page] =
+            format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {resources} >>").into_bytes();
+    }
+    for letter in ["x", "y", "z"] {
+        let font = "/Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding";
+        objects.push(format!("<< {font} << /Differences [97 /{letter}] >> >>").into_bytes());
+    }
+    objects.push(b"<< /Type /OCG /Name (Una) >>".to_vec());
+    objects.push(b"<< /Type /OCG /Name (Otra) >>".to_vec());
+    objects.resize(19, b"null".to_vec());
+    for level in 0..LEVELS {
+        for _ in 0..2 {
+            let own = match below(3) {
+                0 => String::new(),
+                _ => resources(&mut below, false),
+            };
+            let form = format!("/Subtype /Form /BBox [0 0 612 792] {own}");
+            objects.push(stream(&form, content(&mut below, level + 1).as_bytes()));
+        }
+    }
+    pdf(&objects)
+}
+
+#[test]
+fn a_range_says_what_its_pages_do_however_forms_are_nested() {
+    let start = std::time::Instant::now();
+    let mut said = 0;
+    for seed in 0..1000 {
+        if start.elapsed().as_secs() >= 3 {
+            break;
+        }
+        let whole = forms_within_forms(seed);
+        let read = texts(whole.clone());
+        for (first, last) in [(1, 3), (2, 2)] {
+            let made = range(whole.clone(), first, last).unwrap();
+            assert_eq!(texts(made), read[first - 1..last], "seed {seed}, from {first} to {last}");
+        }
+        said += read.iter().filter(|page| !page.is_empty()).count();
+    }
+    assert!(said > 20, "{said}");
+}

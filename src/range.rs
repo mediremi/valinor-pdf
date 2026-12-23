@@ -5,13 +5,15 @@
 //! known to draw, not by leaving out what's known to do something else.
 
 mod roles;
+mod scopes;
 
 use crate::extractors::forms::field_flags;
 use crate::notes::{self, Notes};
 use crate::object::{Object, ObjectRef};
 use crate::optional_content::KnownLayers;
 use crate::{budget, Error, PdfDocument, Result};
-use roles::{Role, LISTS};
+use roles::Role;
+use scopes::{Drawings, Names};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
@@ -51,9 +53,6 @@ const MAX_DEPTH: usize = 64;
 /// anything that's shared can be written for each that uses it.
 const BYTE_BUDGET_UNITS: usize = 50;
 
-/// What it takes to look at a drawing once more.
-const DRAWING_BUDGET_UNITS: usize = 200;
-
 /// The pages from `first` to `last`, counting from 0.
 pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result<Vec<u8>> {
     let mut writer = Writer {
@@ -69,8 +68,10 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         makes_drawings: document.acroform_needs_appearances(),
         fields: Vec::new(),
         unwritten_fields: Vec::new(),
-        borrowed: HashMap::new(),
+        drawings: Drawings::default(),
         names: HashMap::new(),
+        nothing: None,
+        failure: None,
     };
     // Readers take four bytes that aren't ASCII as a sign that it isn't text
     writer
@@ -93,6 +94,9 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         }
         kids.push(reference(number));
         writer.write_queued()?;
+        if let Some(failure) = writer.failure.take() {
+            return Err(failure);
+        }
     }
 
     let count = Object::Integer(kids.len() as i64);
@@ -105,12 +109,16 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         ]),
     )?;
     let mut entries = vec![("Type", name("Catalog")), ("Pages", reference(tree))];
+    writer.begin_page(None);
     if let Some(form) = writer.form() {
         entries.push(("AcroForm", form));
     }
     writer.write_queued()?;
     if let Some(layers) = writer.write_layers()? {
         entries.push(("OCProperties", layers));
+    }
+    if let Some(failure) = writer.failure.take() {
+        return Err(failure);
     }
     writer.object(catalog, &dictionary(entries))?;
     writer.finish(catalog)
@@ -122,7 +130,7 @@ struct Writer<'a> {
     /// Where each object starts, from object 1.
     offsets: Vec<Option<usize>>,
     /// The number here of each object of the document that's needed, as each
-    /// of the things that it is.
+    /// of the things that it is, but for what draws.
     numbers: HashMap<(ObjectRef, Role), usize>,
     /// Those of them that aren't written yet.
     queue: VecDeque<(ObjectRef, Role, usize)>,
@@ -138,31 +146,15 @@ struct Writer<'a> {
     /// The numbers of the pages' form fields.
     fields: Vec<usize>,
     unwritten_fields: Vec<(usize, Object)>,
-    /// What each form, font, pattern or mask seen so far takes from the
-    /// resources of what draws it, as a document's pages can share many.
-    borrowed: HashMap<ObjectRef, Option<Rc<Borrowed>>>,
+    /// What draws, which is written for each way that it's drawn.
+    drawings: Drawings,
     /// The names in the content of each form and glyph seen so far, if it can be
     /// read.
-    names: HashMap<ObjectRef, Option<Rc<HashSet<String>>>>,
-}
-
-/// A name in one of the lists in [`LISTS`]: each can have its own.
-type Named = (&'static str, String);
-
-/// `names`, each of which can be in any of the lists.
-fn in_any_list(names: &HashSet<String>) -> impl Iterator<Item = Named> + '_ {
-    names
-        .iter()
-        .flat_map(|name| LISTS.map(|(list, _)| (list, name.clone())))
-}
-
-/// What draws with resources that aren't its own needs from its user's.
-#[derive(Default)]
-struct Borrowed {
-    /// What it names and doesn't have.
-    names: HashSet<Named>,
-    /// What it draws with, which can take others.
-    drawings: Vec<Object>,
+    names: HashMap<ObjectRef, Option<Rc<Names>>>,
+    /// The number of a form that draws nothing.
+    nothing: Option<usize>,
+    /// Why something that draws couldn't be written.
+    failure: Option<Error>,
 }
 
 impl Writer<'_> {
@@ -174,25 +166,17 @@ impl Writer<'_> {
     /// `page` with only what draws it.
     fn page(&mut self, index: usize, page: &Dictionary, tree: usize) -> Object {
         let mut kept = self.only(page, &PAGE_KEYS);
-        let notes: Vec<Dictionary> = self.notes(index, page);
-        if let Some(resources) = self.resolved(page.get("Resources")) {
-            let names = self.names_of_page(index, page);
-            let drawings = notes
-                .iter()
-                .filter_map(|note| notes::drawing(self.document, note))
-                .map(Object::Reference)
-                .collect();
-            let resources = self.resources(&resources, names.as_ref(), drawings);
-            kept.insert("Resources".into(), resources);
-        }
+        let names = self.names_of_page(index, page);
+        self.begin_page(page.get("Resources"));
+        let resources = self.resources(names.as_ref());
+        // Required, but a reader does without them, as the one that made
+        // the file may have
+        kept.insert("Resources".into(), Object::Dictionary(resources));
+        let notes = self.notes(index, page);
         let notes: Vec<Object> = notes.iter().map(|note| self.annotation(note)).collect();
         if !notes.is_empty() {
             kept.insert("Annots".into(), Object::Array(notes));
         }
-        // Required, but a reader does without them, as the one that made
-        // the file may have
-        kept.entry("Resources".into())
-            .or_insert_with(|| dictionary([]));
         if !self.document.has_media_box(page) {
             let letter = Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec());
             kept.insert("MediaBox".into(), letter);
@@ -220,84 +204,6 @@ impl Writer<'_> {
             .collect()
     }
 
-    /// `resources` with only what's used of them: by a content that has `names`,
-    /// or by what's drawn with it, which should have all that it draws with, but
-    /// readers look here for what it doesn't. The pages and forms of a document
-    /// can share a list of everything in it, and one page would bring the
-    /// images of all. It keeps them all if some of what may use them can't be
-    /// read, as when it's too long.
-    fn resources(
-        &mut self,
-        resources: &Object,
-        names: Option<&HashSet<String>>,
-        drawings: Vec<Object>,
-    ) -> Object {
-        let Some(resources) = resources.as_dict() else {
-            return dictionary([]);
-        };
-        let lists: Vec<(&'static str, Role, Arc<Object>)> = LISTS
-            .into_iter()
-            .filter_map(|(kind, role)| {
-                let list = self.shared(resources.get(kind)?)?;
-                list.as_dict()?;
-                Some((kind, role, list))
-            })
-            .collect();
-        let used = names.and_then(|names| self.used(&lists, names, drawings));
-        let mut kept = Dictionary::new();
-        for (kind, role, list) in &lists {
-            let list = list.as_dict().unwrap();
-            budget::spend(2 * DRAWING_BUDGET_UNITS * list.len());
-            let list = in_order(list);
-            let list: Vec<(&String, &Object)> = list
-                .filter(|(name, _)| {
-                    let used = used.as_ref();
-                    // Used in place of the plain ones, without being named
-                    let is_default = *kind == "ColorSpace" && name.starts_with("Default");
-                    is_default || used.is_none_or(|used| used.contains(&(*kind, (*name).clone())))
-                })
-                .collect();
-            let mut entries = Dictionary::new();
-            for (name, value) in list {
-                if let Some(value) = self.resource(*role, value) {
-                    entries.insert(name.clone(), value);
-                }
-            }
-            if !entries.is_empty() {
-                kept.insert(kind.to_string(), Object::Dictionary(entries));
-            }
-        }
-        Object::Dictionary(kept)
-    }
-
-    /// Something in a list of resources, or `None` if it's not seen.
-    fn resource(&mut self, role: Role, value: &Object) -> Option<Object> {
-        match role {
-            Role::Drawing => {
-                let drawing = self.shared(value)?;
-                let layer = drawing.as_dict().and_then(|drawing| drawing.get("OC"));
-                let is_hidden = layer.is_some_and(|layer| self.hides(layer));
-                (!is_hidden).then(|| self.copy(value, role, 0))
-            },
-            Role::Properties => {
-                let properties = self.shared(value)?;
-                let properties = properties.as_dict()?;
-                if self.hides(value) {
-                    let number = self.hidden_layer.unwrap_or_else(|| self.reserve());
-                    self.hidden_layer = Some(number);
-                    return Some(reference(number));
-                }
-                if properties.contains_key("ActualText") {
-                    return Some(self.copy(value, role, 0));
-                }
-                let number = self.shown_layer.unwrap_or_else(|| self.reserve());
-                self.shown_layer = Some(number);
-                Some(reference(number))
-            },
-            _ => Some(self.copy(value, role, 0)),
-        }
-    }
-
     /// Whether something in a layer, or a list of them, isn't seen.
     fn hides(&mut self, layer: &Object) -> bool {
         self.layers
@@ -305,104 +211,8 @@ impl Writer<'_> {
             .is_hidden
     }
 
-    /// What's used of `lists` by a content that has `names`, and by `drawings`,
-    /// if all of them can be read.
-    fn used(
-        &mut self,
-        lists: &[(&'static str, Role, Arc<Object>)],
-        names: &HashSet<String>,
-        drawings: Vec<Object>,
-    ) -> Option<HashSet<Named>> {
-        let listed = |(kind, name): &Named| {
-            let (.., list) = lists.iter().find(|(list, ..)| list == kind)?;
-            Some((*kind, list.as_dict()?.get(name)?.clone()))
-        };
-        let mut to_see = drawings;
-        let mut used = HashSet::new();
-        let mut names: Vec<Named> = in_any_list(names).collect();
-        let mut seen = HashSet::new();
-        loop {
-            for name in names.drain(..) {
-                if let Some((kind, value)) = listed(&name) {
-                    to_see.extend(self.drawing_in(kind, &value));
-                    used.insert(name);
-                }
-            }
-            let Some(drawing) = to_see.pop() else { break };
-            budget::spend(DRAWING_BUDGET_UNITS);
-            let borrowed: Option<Rc<Borrowed>> = match drawing {
-                Object::Reference(of) if !seen.insert(of) => continue,
-                Object::Reference(of) => match self.borrowed.get(&of) {
-                    Some(borrowed) => borrowed.clone(),
-                    None => {
-                        let borrowed = self.borrowed_by(&drawing).map(Rc::new);
-                        self.borrowed.insert(of, borrowed.clone());
-                        borrowed
-                    },
-                },
-                drawing => self.borrowed_by(&drawing).map(Rc::new),
-            };
-            let borrowed = borrowed?;
-            budget::spend(DRAWING_BUDGET_UNITS * borrowed.names.len());
-            to_see.extend(borrowed.drawings.iter().cloned());
-            names.extend(borrowed.names.difference(&used).cloned());
-        }
-        Some(used)
-    }
-
-    /// What a form, font, pattern or mask may take from what draws it, if it
-    /// can be read.
-    fn borrowed_by(&mut self, drawing: &Object) -> Option<Borrowed> {
-        let mut borrowed = Borrowed::default();
-        let (names, resources) = self.drawn_with(drawing);
-        let resources = resources.and_then(|resources| self.shared(&resources));
-        let own: HashMap<&str, Arc<Object>> = LISTS
-            .into_iter()
-            .filter_map(|(kind, _)| {
-                let list = resources.as_ref()?.as_dict()?.get(kind)?;
-                Some((kind, self.shared(list)?))
-            })
-            .collect();
-        for (kind, name) in in_any_list(&names?) {
-            let list = own.get(kind).and_then(|list| list.as_dict());
-            match list.and_then(|list| list.get(&name)) {
-                Some(value) => borrowed.drawings.extend(self.drawing_in(kind, value)),
-                None => {
-                    borrowed.names.insert((kind, name));
-                },
-            }
-        }
-        Some(borrowed)
-    }
-
-    /// The names that a form, pattern or font draws with, if all of it can be
-    /// read, and its resources.
-    fn drawn_with(&mut self, drawing: &Object) -> (Option<HashSet<String>>, Option<Object>) {
-        let nothing = (Some(HashSet::new()), None);
-        let of = drawing.as_reference();
-        let Some(drawing) = self.shared(drawing) else {
-            return nothing;
-        };
-        let Some(dict) = drawing.as_dict() else {
-            return nothing;
-        };
-        let subtype = self.document.entry_name(dict, "Subtype");
-        let resources = dict.get("Resources").cloned();
-        match (&*drawing, subtype.as_deref(), of) {
-            (Object::Stream { .. }, None | Some("Form"), Some(of)) => {
-                (self.names_of(of).as_deref().cloned(), resources)
-            },
-            (Object::Dictionary(_), Some("Type3"), _) => {
-                let glyphs = self.resolved(dict.get("CharProcs"));
-                let glyphs = glyphs.iter().filter_map(Object::as_dict);
-                (self.names_of_all(glyphs.flat_map(|glyphs| glyphs.values())), resources)
-            },
-            _ => nothing,
-        }
-    }
-
     /// The names in a page's content, if all of it can be read.
-    fn names_of_page(&mut self, index: usize, page: &Dictionary) -> Option<HashSet<String>> {
+    fn names_of_page(&mut self, index: usize, page: &Dictionary) -> Option<Names> {
         let content = self.document.cached_page_content(index).ok()?;
         let mut names = names_in(&content);
         // It's without the parts that can't be read
@@ -412,11 +222,8 @@ impl Writer<'_> {
         Some(names)
     }
 
-    fn names_of_all<'a>(
-        &mut self,
-        streams: impl Iterator<Item = &'a Object>,
-    ) -> Option<HashSet<String>> {
-        let mut names = HashSet::new();
+    fn names_of_all<'a>(&mut self, streams: impl Iterator<Item = &'a Object>) -> Option<Names> {
+        let mut names = Names::new();
         for of in streams.filter_map(Object::as_reference) {
             names.extend(self.names_of(of)?.iter().cloned());
         }
@@ -425,7 +232,7 @@ impl Writer<'_> {
 
     /// The names in a form's content, or a glyph's, if it can be read. One that
     /// isn't there has none.
-    fn names_of(&mut self, of: ObjectRef) -> Option<Rc<HashSet<String>>> {
+    fn names_of(&mut self, of: ObjectRef) -> Option<Rc<Names>> {
         if let Some(names) = self.names.get(&of) {
             return names.clone();
         }
@@ -434,28 +241,11 @@ impl Writer<'_> {
                 let content = self.document.decode_stream_with_encryption(&stream, of);
                 content.ok().map(|content| names_in(&content))
             },
-            _ => Some(HashSet::new()),
+            _ => Some(Names::new()),
         };
         let names = names.map(Rc::new);
         self.names.insert(of, names.clone());
         names
-    }
-
-    /// What can draw with resources in something that a list has.
-    fn drawing_in(&self, list: &str, value: &Object) -> Vec<Object> {
-        match list {
-            "Font" | "Pattern" | "XObject" => vec![value.clone()],
-            "ExtGState" => {
-                let Some(state) = self.shared(value) else {
-                    return Vec::new();
-                };
-                let entry = |key: &str| self.shared(state.as_dict()?.get(key)?);
-                let mask = entry("SMask").and_then(|mask| mask.as_dict()?.get("G").cloned());
-                let font = entry("Font").and_then(|font| font.as_array()?.first().cloned());
-                mask.into_iter().chain(font).collect()
-            },
-            _ => Vec::new(),
-        }
     }
 
     fn annotation(&mut self, note: &Dictionary) -> Object {
@@ -661,6 +451,9 @@ impl Writer<'_> {
         }
         match object {
             Object::Reference(of) => {
+                if let Some(number) = self.drawing(*of, role) {
+                    return reference(number);
+                }
                 if let Some(number) = self.numbers.get(&(*of, role)) {
                     return reference(*number);
                 }
@@ -717,26 +510,29 @@ impl Writer<'_> {
             let object = self.document.load_object_shared(of);
             let copied = match object.as_deref() {
                 Ok(Object::Stream { .. }) if !role.can_be_a_stream() => Object::Null,
-                Ok(Object::Stream { dict, data }) => {
-                    // Without it, a page would lose a drawing and not say so
-                    let (dict, data) = self.document.decrypted_stream(dict, data, of)?;
-                    self.stream(&dict, data, role)?
-                },
+                Ok(Object::Stream { dict, data }) => self.stream(dict, data, of, role)?,
                 Ok(object) => self.copy(object, role, 0),
                 Err(_) => Object::Null,
             };
-            let copied = self.with_resources(copied, of, role);
             self.object(number, &copied)?;
         }
         Ok(())
     }
 
-    fn stream(&mut self, dict: &Dictionary, mut data: Vec<u8>, role: Role) -> Result<Object> {
-        let Object::Dictionary(mut kept) = self.dictionary(dict, role, 0) else {
+    fn stream(
+        &mut self,
+        dict: &Dictionary,
+        data: &bytes::Bytes,
+        of: ObjectRef,
+        role: Role,
+    ) -> Result<Object> {
+        // Without it, a page would lose a drawing and not say so
+        let (dict, mut data) = self.document.decrypted_stream(dict, data, of)?;
+        let Object::Dictionary(mut kept) = self.dictionary(&dict, role, 0) else {
             return Ok(Object::Null);
         };
         let filters = [("Filter", Role::Plain), ("DecodeParms", Role::DecodeParms)];
-        kept.extend(self.only(dict, &filters));
+        kept.extend(self.only(&dict, &filters));
         if !kept.contains_key("Filter") && data.len() >= LEAST_COMPRESSED {
             data = compressed(&data)?;
             kept.insert("Filter".into(), name("FlateDecode"));
@@ -745,23 +541,6 @@ impl Writer<'_> {
             dict: kept,
             data: data.into(),
         })
-    }
-
-    /// A form, pattern or font `of` the document with the resources that it
-    /// draws with, as a page has.
-    fn with_resources(&mut self, mut copied: Object, of: ObjectRef, role: Role) -> Object {
-        if !matches!(role, Role::Drawing | Role::Pattern | Role::Font) {
-            return copied;
-        }
-        let (Object::Stream { dict, .. } | Object::Dictionary(dict)) = &mut copied else {
-            return copied;
-        };
-        let (names, resources) = self.drawn_with(&Object::Reference(of));
-        if let Some(resources) = resources.and_then(|resources| self.shared(&resources)) {
-            let resources = self.resources(&resources, names.as_ref(), Vec::new());
-            dict.insert("Resources".into(), resources);
-        }
-        copied
     }
 
     fn object(&mut self, number: usize, object: &Object) -> Result<()> {
@@ -872,7 +651,7 @@ fn compressed(data: &[u8]) -> Result<Vec<u8>> {
 
 /// The names in a page's content, which are what it uses, and others that
 /// look like one in its strings and images.
-fn names_in(content: &[u8]) -> HashSet<String> {
+fn names_in(content: &[u8]) -> Names {
     content
         .split(|byte| *byte == b'/')
         .skip(1)
@@ -882,7 +661,7 @@ fn names_in(content: &[u8]) -> HashSet<String> {
                 .iter()
                 .position(|byte| !regular(byte))
                 .unwrap_or(after.len());
-            crate::lexer::decode_name_bytes(&after[..end])
+            crate::lexer::decode_name_bytes(&after[..end]).into()
         })
         .collect()
 }

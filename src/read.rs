@@ -314,9 +314,10 @@ mod tests {
         }
     }
 
-    /// The resources that forms share are looked through for each of them.
+    /// Only the names that a form draws are looked for in the resources that it
+    /// shares with others.
     #[test]
-    fn a_list_that_forms_share_takes_its_size_for_each() {
+    fn a_list_that_forms_share_takes_what_they_draw() {
         let forms = |names: usize| {
             let list = |of: &dyn Fn(usize) -> String| (0..100).map(of).collect::<String>();
             let mut objects = objects(&[&list(&|i| format!("/Y{i} Do "))]);
@@ -334,7 +335,7 @@ mod tests {
             budget::within(budget::MOST / 100, || range_within(pdf(&objects), 1, 1))
         };
         assert!(forms(100).unwrap().is_ok());
-        assert_eq!(forms(5_000), None);
+        assert!(forms(5_000).unwrap().is_ok());
     }
 
     /// Each letter is looked for among the others on its line.
