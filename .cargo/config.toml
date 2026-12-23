@@ -1,13 +1,23 @@
+# The flags of the releases, the comparison in CI and any build here. Cargo adds
+# those of a target to those of all, but uses RUSTFLAGS instead of either if
+# it's set.
+
 # The ciphers and hashes that are only Rust, rather than each processor's own
-# instructions, which take unsafe code. release.yml sets them again, as its
-# flags are used instead of these.
-[build]
+# instructions, which take unsafe code.
+[target.'cfg(all())']
 rustflags = ['--cfg=aes_backend="soft"', '--cfg=sha2_backend="soft"']
 
 # With Rust's own linker, the programs for Linux can be built anywhere. They
 # have the C library in them, so they run on any Linux.
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
+# With AVX2: Intel's since Haswell, and AMD's since Zen
+rustflags = ["-Ctarget-cpu=x86-64-v3"]
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+# Servers' since Ampere Altra and Graviton2
+rustflags = ["-Ctarget-cpu=neoverse-n1"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["-Ctarget-cpu=apple-m1"]

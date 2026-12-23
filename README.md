@@ -73,6 +73,20 @@ document. Its exit status says what happened:
 
 Anything else, such as being stopped by a signal, is a bug.
 
+### The processor it needs
+
+The released programs are for recent processors:
+
+| Program | |
+|---|---|
+| `x86_64-unknown-linux-musl` | One with AVX2 (`x86-64-v3`): Intel's since Haswell, and AMD's since Zen |
+| `aarch64-unknown-linux-musl` | A server's, Neoverse N1 or later, such as Ampere Altra or Graviton2. Not a Raspberry Pi 4 |
+| `aarch64-apple-darwin` | Any Apple M |
+
+An older one ends the program with an illegal instruction (`SIGILL`). For those,
+build it with another `target-cpu` in `.cargo/config.toml`, which is where the
+releases and CI have theirs.
+
 ## How it's safe
 
 It's made to be safe with a damaged or malicious PDF: it opens no files, starts

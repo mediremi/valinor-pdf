@@ -24,11 +24,6 @@ jobs:
     permissions:
       contents: read
 
-    env:
-      # The program doesn't say where it was built, and has the ciphers that
-      # .cargo/config.toml chooses. A flag ends where the next one's \x1f is.
-      CARGO_ENCODED_RUSTFLAGS: "--remap-path-prefix=/Users/runner=/build\x1f--cfg=aes_backend=\"soft\"\x1f--cfg=sha2_backend=\"soft\""
-
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
@@ -46,11 +41,14 @@ jobs:
     - name: Test
       run: cargo test --locked
 
+    # For the processors in .cargo/config.toml, to whose flags it adds one: the
+    # programs don't say where they were built
     - name: Build
       run: |
         mkdir programs
         for target in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
-          cargo build --locked --profile dist --target "$target"
+          cargo build --locked --profile dist --target "$target" \
+            --config "target.$target.rustflags=['--remap-path-prefix=$HOME=/build']"
           cp "target/$target/dist/valinor-pdf" "programs/valinor-pdf-$target"
         done
 
