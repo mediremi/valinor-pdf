@@ -681,3 +681,38 @@ fn a_form_uses_the_fonts_of_the_page_that_draws_it() {
         assert_eq!(pages_with_a_form("aab", own, &hidden), ["", "", ""], "{own}");
     }
 }
+
+/// Other readers don't draw a form within itself, wherever it's found. Each of
+/// these moves a little, so it would be another drawing each time.
+#[test]
+fn a_form_is_not_drawn_within_itself() {
+    let form = |own: &str, word: &str, drawn: &str| {
+        let content =
+            format!("BT /F1 12 Tf 72 700 Td ({word}) Tj ET q 1 0 0 1 9 -30 cm {drawn} Do Q");
+        stream(&format!("/Subtype /Form /BBox [0 0 612 792] {own}"), content.as_bytes())
+    };
+    let itself = "/Resources << /Font << /F1 3 0 R >> /XObject << /X 18 0 R /Y 19 0 R >> >>";
+    for own in ["", "/Resources << >>", itself] {
+        for (within_x, xs, ys) in [("/X", "uno", "dosuno"), ("/Y", "unodos", "dosuno")] {
+            // Those that come first aren't kept for the others
+            let drawn = [
+                "/X Do", "/Y Do", "/X Do", "/Y Do", "/X Do", "/Y Do", "/X Do",
+            ];
+            let mut objects = objects(&drawn);
+            objects[1] = format!(
+                "<< /Type /Pages /Kids [{}] /Count 7 /MediaBox [0 0 612 792] {itself} >>",
+                (0..7)
+                    .map(|i| format!("{} 0 R ", 4 + 2 * i))
+                    .collect::<String>()
+            )
+            .into_bytes();
+            objects.push(form(own, "uno", within_x));
+            objects.push(form(own, "dos", "/X"));
+            let whole = pdf(&objects);
+            for (page, drawn) in pages(whole).unwrap().iter().zip(drawn) {
+                let page: String = page.split_whitespace().collect();
+                assert_eq!(page, if drawn == "/X Do" { xs } else { ys }, "{own} {within_x}");
+            }
+        }
+    }
+}

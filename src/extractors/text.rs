@@ -3122,8 +3122,7 @@ pub struct TextExtractor<'doc> {
     /// the `Do` operator call, encoded as 6 millipoint-rounded i64 values.
     /// Using the CTM as part of the key allows the same Form XObject to be
     /// processed multiple times when invoked with different transformation
-    /// matrices (e.g., the same XObject stamped at different positions on a page),
-    /// while still preventing infinite recursion (same ref + same CTM).
+    /// matrices (e.g., the same XObject stamped at different positions on a page).
     /// Each (XObject, CTM) drawn on this page, with the order it was first
     /// drawn in.
     processed_xobjects: HashMap<(ObjectRef, [i64; 6]), usize>,
@@ -3139,6 +3138,10 @@ pub struct TextExtractor<'doc> {
     /// for other pages; a skip of what the form itself drew first is the same
     /// on every page.
     xobject_skips: Vec<usize>,
+    /// The forms being drawn, from the outermost, each with its draw order. One
+    /// isn't drawn within itself, wherever it's found: other readers don't, and
+    /// it would be drawn again and again if it moves each time.
+    open_forms: Vec<(ObjectRef, usize)>,
     /// Cached XObject name → ObjectRef mapping for current resources context.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
     cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
@@ -3552,6 +3555,7 @@ impl<'doc> TextExtractor<'doc> {
             warned_cap_families: std::collections::HashSet::new(),
             xobject_draw_order: Vec::new(),
             xobject_skips: Vec::new(),
+            open_forms: Vec::new(),
             cached_xobject_refs: HashMap::new(),
             xobject_limit_reported: false,
             unresolved_fonts_reported: HashSet::new(),
@@ -11058,9 +11062,7 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// How deep forms draw each other at most, which is as deep as Poppler
-    /// draws them. One that draws itself is stopped before, unless it moves
-    /// each time, and [`Self::MAX_XOBJECT_DECODES`] limits what all of them
-    /// take.
+    /// draws them. [`Self::MAX_XOBJECT_DECODES`] limits what all of them take.
     const MAX_XOBJECT_DEPTH: u32 = 100;
 
     const MAX_XOBJECT_DECODES: u32 = 500;
@@ -12300,6 +12302,13 @@ impl<'doc> TextExtractor<'doc> {
             None => return Ok(()),
         };
 
+        if let Some(&(_, drawn_at)) = self.open_forms.iter().find(|(of, _)| *of == xobject_ref) {
+            // It would be drawn in the forms after it if they were drawn alone,
+            // so they lack it here
+            self.xobject_skips.push(drawn_at + 1);
+            return Ok(());
+        }
+
         // Build a CTM-aware deduplication key.
         //
         // Using just `xobject_ref` as the key incorrectly blocked re-processing
@@ -12310,10 +12319,6 @@ impl<'doc> TextExtractor<'doc> {
         //
         // The CTM is encoded as 6 millipoint-rounded i64 values so it can be
         // stored in a HashSet without floating-point equality hazards.
-        // Infinite-recursion cycles are still prevented because a truly recursive
-        // call re-enters with the *same* XObject ref AND the same CTM at that
-        // nesting depth; the depth limiter (MAX_XOBJECT_DEPTH) provides a
-        // second backstop.
         let current_ctm = self.state_stack.current().ctm;
         // Round to nearest millipoint instead of truncating with `as i64`,
         // so floating-point noise in the same logical CTM produces a
@@ -12390,11 +12395,13 @@ impl<'doc> TextExtractor<'doc> {
             // A walk recording glyphs replays only an entry that kept the
             // form's characters; it reads the form again otherwise. Nor is an
             // entry replayed when this page already drew one of the forms it
-            // holds at the same place: read again, the form skips it.
+            // holds at the same place, or is drawing one: read again, the form
+            // skips it.
             let replayable = |c: &std::sync::Arc<CachedFormSpans>| {
-                !c.nested
-                    .iter()
-                    .any(|k| self.processed_xobjects.contains_key(k))
+                !c.nested.iter().any(|k| {
+                    self.processed_xobjects.contains_key(k)
+                        || self.open_forms.iter().any(|(of, _)| *of == k.0)
+                })
             };
             if let Some(cached) = cached_spans.filter(replayable) {
                 for key in &cached.nested {
@@ -12719,7 +12726,9 @@ impl<'doc> TextExtractor<'doc> {
                 let mcid_before_form = self.current_mcid;
 
                 self.xobject_depth += 1;
+                self.open_forms.push((xobject_ref, drawn_at));
                 let parse_result = self.run_content_stream(&stream_data);
+                self.open_forms.pop();
                 // A run the form left open in its text object is the form's
                 // (§8.10.1: the form's content stream is a self-contained
                 // unit): emit it while the form's clip, marked-content scope
