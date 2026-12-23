@@ -185,3 +185,23 @@ fn letters_drawn_over_themselves_are_read_once() {
     let content = "BT /F1 16 Tf 50 700 Td [(cal) 60 (le Anna)] TJ ET";
     assert_eq!(words(pdf(&objects(&[content]))), "calle Anna");
 }
+
+/// A line that's a letter or a digit, and one below it at the same margin.
+#[test]
+fn a_line_of_one_letter_is_a_word_of_its_own() {
+    for (first, next) in [
+        ("5", "de enero"),
+        ("1", "Uno"),
+        ("I", "Datos"),
+        ("A", "quien"),
+        ("$", "Pesos"),
+    ] {
+        for leading in [0.9, 1.0, 1.1, 1.15, 1.2, 1.5] {
+            let content = format!(
+                "BT /F1 12 Tf 72 700 Td ({first}) Tj 0 -{:.2} Td ({next}) Tj ET",
+                12.0 * leading
+            );
+            assert_eq!(words(pdf(&objects(&[&content]))), format!("{first} {next}"), "{leading}");
+        }
+    }
+}

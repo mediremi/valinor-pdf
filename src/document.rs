@@ -10774,6 +10774,19 @@ impl PdfDocument {
                         if !text.ends_with(' ') && !text.ends_with('\n') {
                             text.push(' ');
                         }
+                    } else if both_carry_ink
+                        && !same_row
+                        && !hangul_midword_wrap
+                        && y_diff > 0.8 * prev.font_size.max(span.font_size)
+                        && delta_x.abs() <= 0.5 * prev.font_size.max(span.font_size)
+                    {
+                        // A line as short as a letter, and the next one, which
+                        // starts at the same margin. The rules below tell a new
+                        // line by how far it goes back, which is no more here
+                        // than a kern might.
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
                     } else if is_widget_span(prev)
                         && is_widget_span(span)
                         && prev.sequence != span.sequence
