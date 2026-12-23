@@ -48,7 +48,8 @@ document aren't in it.
 
 Where readers disagree on what's shown, `pages` and `range` do the same as each
 other, and mostly what Poppler does. The text of a page can come in another order
-from its range, as the document's tags, which can say the order, aren't in it.
+from its range, as the document's tags, which can say the order, aren't in it. Nor
+are the pages that show that a line of it is a running head, as three have it.
 
 `range` refuses the whole range if one of its pages has lost what draws it, as it
 would pass for a blank one: the page is missing, none of its content can be read,

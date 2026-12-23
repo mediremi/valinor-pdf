@@ -9,6 +9,10 @@ use valinor_pdf_fuzz::{pdf, with_stack};
 /// range, as it doesn't draw.
 const LEFT_OUT: [&[u8]; 2] = [b"Struct", b"MCID"];
 
+/// How many pages repeat a line that's taken for their running head. It's read
+/// apart from the rest, so its place can be another in a range with fewer pages.
+const RUNNING_HEAD_PAGES: usize = 3;
+
 fuzz_target!(|input: &[u8]| {
     let has = |word: &[u8]| input.windows(word.len()).any(|part| part == word);
     if LEFT_OUT.into_iter().any(has) {
@@ -19,7 +23,14 @@ fuzz_target!(|input: &[u8]| {
         let Ok(pages) = valinor_pdf::pages(pdf.clone()) else {
             return;
         };
-        let letters = |text: &str| text.split_whitespace().collect::<String>();
+        let may_have_heads = pages.len() >= RUNNING_HEAD_PAGES;
+        let letters = |text: &str| {
+            let mut letters: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+            if may_have_heads {
+                letters.sort_unstable();
+            }
+            letters.into_iter().collect::<String>()
+        };
         for (i, page) in pages.iter().enumerate().take(4) {
             let Ok(range) = valinor_pdf::range(pdf.clone(), i + 1, i + 1) else {
                 continue;
