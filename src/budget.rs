@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 /// How much a document can take, in units that are about a nanosecond on a fast
-/// computer. Of 1,900 documents, the one that takes most takes 14% of it, and
-/// 8,768 pages of text take 40%.
+/// computer. Of 1,900 documents, the one that takes most takes 21% of it, and
+/// 8,768 pages of text take 60%.
 pub(crate) const MOST: u64 = if cfg!(fuzzing) {
     // As it takes ten times as long there
     500_000_000

@@ -338,6 +338,24 @@ mod tests {
         assert!(forms(5_000).unwrap().is_ok());
     }
 
+    /// Its lines are looked for wherever a form is drawn, as they can be a table's.
+    #[test]
+    fn a_form_takes_its_size_wherever_it_is_drawn() {
+        let drawn = |times: usize| {
+            let draw = |i| format!("q 1 0 0 1 {i} 0 cm /X Do Q ");
+            let content: String = (0..times).map(draw).collect();
+            let mut objects = objects(&[&content]);
+            objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R \
+                           /Resources << /XObject << /X 6 0 R >> >> >>"
+                .to_vec();
+            let form = " 0 0 m".repeat(9_000);
+            objects.push(stream("/Subtype /Form /BBox [0 0 9 9]", form.as_bytes()));
+            takes(&objects)
+        };
+        assert!(drawn(50).unwrap().is_ok());
+        assert_eq!(drawn(500), None);
+    }
+
     /// Each letter is looked for among the others on its line.
     #[test]
     fn a_line_of_many_letters_takes_what_they_do() {

@@ -32,6 +32,13 @@ const ANNOTATION_BUDGET_UNITS: usize = 700;
 /// What reading each of the names or values of a shared list takes.
 const ENTRY_BUDGET_UNITS: usize = 120;
 
+/// What each font that a page or a form names takes to find.
+const NAMED_FONT_BUDGET_UNITS: usize = 250;
+
+/// What a byte of a form takes when its lines are looked for, which is each time
+/// that it's drawn.
+const FORM_PATH_BUDGET_UNITS: usize = 2;
+
 /// Maximum recursion depth for object resolution
 const MAX_RECURSION_DEPTH: u32 = 100;
 
@@ -33960,6 +33967,7 @@ impl PdfDocument {
 
         // The reader borrows the decoded bytes for the walk below. It yields
         // one token at a time, so a form of curves is never a vec of operators.
+        crate::budget::spend(FORM_PATH_BUDGET_UNITS * stream_data.len());
         let mut path_reader = crate::content::parser::PathOpReader::new(&stream_data);
 
         // Get transformation matrix (default to identity)
@@ -35181,7 +35189,7 @@ impl PdfDocument {
             };
 
             if let Some(font_dict) = font_dict_obj.as_dict() {
-                crate::budget::spend(ENTRY_BUDGET_UNITS * font_dict.len());
+                crate::budget::spend(NAMED_FONT_BUDGET_UNITS * font_dict.len());
                 // Sort font entries by name for deterministic processing order.
                 // HashMap iteration order is randomized per-process, which causes
                 // non-deterministic text extraction when font CMap sharing depends
