@@ -739,6 +739,9 @@ def compare(ours, pdf, folder, random):
         def is_same(a, b):
             if not a or not b or a == b:
                 return True
+            # Read up to where it's damaged, which can be in the middle of a word
+            if len(a) >= 5 and a[:-1] == b[: len(a) - 1]:
+                return True
             share, order = in_common(a, b)
             return (share if order is None else order) >= 0.6
 
