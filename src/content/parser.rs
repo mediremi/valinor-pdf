@@ -16,7 +16,7 @@
 use crate::content::operators::{Operator, TextElement};
 use crate::error::Result;
 use crate::object::Object;
-use crate::parser::parse_object;
+use crate::parser::parse_operand;
 use nom::bytes::complete::take_while1;
 use nom::character::complete::multispace0;
 use nom::IResult;
@@ -591,7 +591,7 @@ pub(crate) fn for_each_wanted_operator(
                     },
                 }
             },
-            b'[' | b'<' => match crate::parser::parse_object(&data[i..]) {
+            b'[' | b'<' => match parse_operand(&data[i..]) {
                 // An array or a dictionary, read as the full parser reads
                 // its operands: their syntax errors are recovered from in
                 // ways a skip would not reproduce.
@@ -3390,7 +3390,7 @@ fn parse_operator_with_operands(input: &[u8]) -> IResult<&[u8], Operator> {
         }
 
         // Otherwise, try to parse an operand (PDF object)
-        let (inp, obj) = match parse_object(remaining) {
+        let (inp, obj) = match parse_operand(remaining) {
             Ok(parsed) => parsed,
             // An operand that cannot be read after others were: the operands
             // read so far belong to no operator. The failure is reported where
@@ -4134,7 +4134,7 @@ fn inline_image_extent(
         }
 
         // Parse a key (name object, often abbreviated)
-        let (inp, key_obj) = parse_object(remaining)?;
+        let (inp, key_obj) = parse_operand(remaining)?;
         remaining = inp;
 
         // Skip whitespace after key
@@ -4142,7 +4142,7 @@ fn inline_image_extent(
         remaining = inp;
 
         // Parse the corresponding value
-        let (inp, value_obj) = parse_object(remaining)?;
+        let (inp, value_obj) = parse_operand(remaining)?;
         remaining = inp;
 
         // Add to dictionary, folding the two spellings of one key together, so

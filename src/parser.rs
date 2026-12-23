@@ -186,6 +186,16 @@ pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
     parse_object_at_depth(input, 0)
 }
 
+/// Parses an operand of a content stream, which can't be a stream (§7.8.2): a
+/// stray `stream` after a dictionary would take the rest of the page as its
+/// data.
+pub(crate) fn parse_operand(input: &[u8]) -> IResult<&[u8], Object> {
+    match token(input) {
+        Ok((rest, Token::DictStart)) => parse_dictionary(rest, 0),
+        _ => parse_object(input),
+    }
+}
+
 /// How deep `[` and `<<` may nest before the parse is refused.
 ///
 /// Object parsing is recursive descent: `parse_object` → `parse_array` →
