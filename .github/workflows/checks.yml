@@ -55,7 +55,7 @@ jobs:
 
     # As it's released, to run it on Linux too
     - run: cargo build --locked --release --target x86_64-unknown-linux-musl
-    # With the limit on its memory that we start it with
+    # With a limit on its memory from outside, which leaves room for its own
     - run: |
         ulimit -v 2000000
         python3 -I compare/compare.py --seconds 60 --program target/x86_64-unknown-linux-musl/release/valinor-pdf
