@@ -7849,7 +7849,20 @@ impl PdfDocument {
             };
             is_lost = memchr::memmem::rfind(bytes, b"%%EOF").is_some_and(|end| {
                 let change = &bytes[end..];
-                let object = memchr::memmem::rfind(change, b" obj");
+                // `4 0 obj` starts a line. What comes after the end may be
+                // something else, such as a web page.
+                let starts = |at: usize| {
+                    let line = change[..at]
+                        .iter()
+                        .rposition(|b| matches!(b, b'\r' | b'\n'));
+                    let mut numbers =
+                        change[line.map_or(0, |end| end + 1)..at].split(|b| *b == b' ');
+                    let is_number = |n: &[u8]| !n.is_empty() && n.iter().all(u8::is_ascii_digit);
+                    numbers.next().is_some_and(is_number)
+                        && numbers.next().is_some_and(is_number)
+                        && numbers.next().is_none()
+                };
+                let object = memchr::memmem::rfind_iter(change, b" obj").find(|at| starts(*at));
                 object > memchr::memmem::rfind(change, b"startxref") && !is_linearized()
             });
             false

@@ -235,7 +235,14 @@ fn a_file_cut_short_in_a_change_to_it_is_refused() {
         let cut = cut(lost);
         assert_eq!(pages(cut), Err(Refusal::Unreadable), "{lost}");
     }
-    assert_eq!(trimmed([&whole, &b"\0\0\0"[..]].concat()), ["uno", "dos"]);
+    for other in [
+        &b"\0\0\0"[..],
+        b"some obj text",
+        b"<p>5 obj ok</p>\n<p>\n15 obj and 7 8 obj\n6 7 8 obj</p>",
+        b"\nx1 0 obj\n",
+    ] {
+        assert_eq!(trimmed([&whole, other].concat()), ["uno", "dos"]);
+    }
 }
 
 /// What a page inherits is looked for in what it says lists it.
