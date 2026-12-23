@@ -246,7 +246,9 @@ impl Writer<'_> {
         let used = names.and_then(|names| self.used(&lists, names, drawings));
         let mut kept = Dictionary::new();
         for (kind, role, list) in &lists {
-            let list = in_order(list.as_dict().unwrap());
+            let list = list.as_dict().unwrap();
+            budget::spend(2 * DRAWING_BUDGET_UNITS * list.len());
+            let list = in_order(list);
             let list: Vec<(&String, &Object)> = list
                 .filter(|(name, _)| {
                     let used = used.as_ref();

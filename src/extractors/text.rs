@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::budget;
 use crate::cache::MutexExt;
 use crate::color::cmyk_to_rgb;
 use crate::config::ExtractionProfile;
@@ -53,6 +54,12 @@ use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDe
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// What each name in a list of resources takes (see [`budget`]).
+const NAME_BUDGET_UNITS: usize = 100;
+
+/// What comparing something with another near it takes.
+const NEAR_BUDGET_UNITS: usize = 5;
 
 /// Global flag controlling whether glyph-decode sites emit `U+FFFD`
 /// (REPLACEMENT CHARACTER) into `extract_text` / `extract_words` /
@@ -7272,6 +7279,7 @@ impl<'doc> TextExtractor<'doc> {
                     return false;
                 }
                 inked.iter().all(|&(c, x)| {
+                    budget::spend(NEAR_BUDGET_UNITS * theirs.len());
                     theirs.iter().enumerate().any(|(k, &(d, y))| {
                         // Within a quarter of the glyph's own advance: a
                         // glyph drawn again lies on itself, while the next
@@ -7281,10 +7289,13 @@ impl<'doc> TextExtractor<'doc> {
                     })
                 })
             };
+            let mut compared = 0;
             let found = (key - 1..=key + 1)
                 .filter_map(|k| by_band.get(&k))
                 .flatten()
+                .inspect(|_| compared += 1)
                 .any(|&j| covered_by(j));
+            budget::spend(NEAR_BUDGET_UNITS * compared);
             if found {
                 drop[i] = true;
             }
@@ -7355,14 +7366,18 @@ impl<'doc> TextExtractor<'doc> {
             let b = sp.page_bbox();
             let (cx, cy) = (cell(b.x + b.width * 0.5), cell(b.y + b.height * 0.5));
             drop[k] = grid.get(&(cx, cy)).is_some_and(|near| {
-                near.iter().any(|&o| {
+                let mut compared = 0;
+                let is_copy = near.iter().any(|&o| {
+                    compared += 1;
                     let other = &self.spans[o];
                     // One turn to within half a degree: a matrix product rounds.
                     // Measured around the circle, so a half turn and a run a
                     // hair short of it (180 and -179.9) are one turn.
                     let apart = (other.rotation_degrees - sp.rotation_degrees).rem_euclid(360.0);
                     apart.min(360.0 - apart) < 0.5 && lies_mostly_inside(&b, &other.page_bbox())
-                })
+                });
+                budget::spend(NEAR_BUDGET_UNITS * compared);
+                is_copy
             });
         }
         if drop.iter().any(|&d| d) {
@@ -8099,6 +8114,7 @@ impl<'doc> TextExtractor<'doc> {
                     // Measured on the neighbours' baselines (the bottom of
                     // their boxes): a run on the cap's own baseline, a little
                     // raised or drifted, is no line beside it.
+                    budget::spend(NEAR_BUDGET_UNITS * ink_boxes.len());
                     ink_boxes.iter().any(|b| {
                         b.y > base + 0.5 * em
                             && b.y < top
@@ -10963,6 +10979,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Populate the entire cache for this resources context
+        budget::spend(NAME_BUDGET_UNITS * xobject_dict.len());
         #[expect(
             clippy::iter_over_hash_type,
             reason = "each entry is cached under its own name"

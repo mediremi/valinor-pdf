@@ -147,7 +147,12 @@ fn without_ligatures(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/made/mod.rs"]
+mod made;
+
+#[cfg(test)]
 mod tests {
+    use super::made::{objects, pdf, stream, text};
     use super::*;
 
     /// A PDF whose pages draw one form, of a million spaces, `times` in all.
@@ -207,5 +212,127 @@ mod tests {
             let range = budget::within(50_000_000, || range_within(pdf, 1, 1));
             assert_eq!(range.is_some(), is_read, "{times}");
         }
+    }
+
+    /// The pages of a PDF of `objects`, if they take less than a hundredth of
+    /// what one can.
+    fn takes(objects: &[Vec<u8>]) -> Option<Result<Vec<String>, Refusal>> {
+        budget::within(budget::MOST / 100, || pages_within(pdf(objects)))
+    }
+
+    /// The objects of a PDF of `count` pages that have the same `entries`.
+    fn like_each_other(count: usize, entries: &str) -> Vec<Vec<u8>> {
+        let mut objects = objects(&vec![""; count]);
+        for page in objects.iter_mut().skip(3).step_by(2) {
+            *page = format!("<< /Type /Page /Parent 2 0 R {entries} >>").into_bytes();
+        }
+        objects
+    }
+
+    /// What many pages, fonts or marks share is looked at for each of them.
+    #[test]
+    fn what_is_shared_by_many_takes_its_size_each_time() {
+        let pages = 500;
+        let shared = 4 + 2 * pages;
+        let list =
+            |count: usize, of: &dyn Fn(usize) -> String| (0..count).map(of).collect::<String>();
+
+        let mut notes = like_each_other(pages, &format!("/Annots {shared} 0 R"));
+        notes
+            .push(format!("[{}]", list(500, &|i| format!("{} 0 R ", shared + 1 + i))).into_bytes());
+        for _ in 0..500 {
+            notes.push(b"<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] >>".to_vec());
+        }
+        assert_eq!(takes(&notes), None, "{}", "annotations");
+
+        let mut layers = like_each_other(pages, "/Annots []");
+        let groups = list(500, &|i| format!("{} 0 R ", shared + i));
+        layers[0] = format!(
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{groups}] /D << /OFF [{groups}] >> \
+         >> >>"
+    )
+        .into_bytes();
+        for i in 0..500 {
+            layers.push(format!("<< /Type /OCG /Name (capa{i}) >>").into_bytes());
+        }
+        assert_eq!(takes(&layers), None, "{}", "hidden layers");
+
+        for (kind, of) in [("Font", 3), ("XObject", 5)] {
+            let resources =
+                format!("/Contents {} 0 R /Resources << /{kind} {shared} 0 R >>", shared + 1);
+            let mut names = like_each_other(pages, &resources);
+            names.push(
+                format!("<< {} >>", list(2_000, &|i| format!("/N{i} {of} 0 R "))).into_bytes(),
+            );
+            names.push(stream("", b"/N1 Do BT /N1 9 Tf (a) Tj ET"));
+            assert_eq!(takes(&names), None, "{}", kind);
+        }
+
+        let marks = "/OC /P BDC EMC ".repeat(500) + &text("uno");
+        let mut members = objects(&[&marks]);
+        let groups = "6 0 R ".repeat(1_000);
+        members[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> \
+         /Properties << /P << /Type /OCMD /OCGs [{groups}] >> >> >> >>"
+        )
+        .into_bytes();
+        members.push(b"<< /Type /OCG /Name (capa) >>".to_vec());
+        assert_eq!(takes(&members), None, "{}", "groups of a layer");
+
+        for shared in [
+            format!("/Encoding << /Differences [{}] >>", "9 /a ".repeat(2500)),
+            format!("/Widths [{}]", "500 ".repeat(5_000)),
+        ] {
+            let (key, value) = shared.split_once(' ').unwrap();
+            let shown = list(300, &|i| format!("BT /N{i} 9 Tf (a) Tj ET "));
+            let mut fonts = objects(&[&shown]);
+            fonts[3] = format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << {} >> >> >>",
+                list(300, &|i| format!("/N{i} {} 0 R ", 7 + i))
+            )
+            .into_bytes();
+            fonts.push(value.as_bytes().to_vec());
+            for i in 0..300 {
+                let font = format!(
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /B{i} /FirstChar 0 {key} 6 0 R >>"
+                );
+                fonts.push(font.into_bytes());
+            }
+            assert_eq!(takes(&fonts), None, "{}", key);
+        }
+    }
+
+    /// The resources that forms share are looked through for each of them.
+    #[test]
+    fn a_list_that_forms_share_takes_its_size_for_each() {
+        let forms = |names: usize| {
+            let list = |of: &dyn Fn(usize) -> String| (0..100).map(of).collect::<String>();
+            let mut objects = objects(&[&list(&|i| format!("/Y{i} Do "))]);
+            objects[3] = format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << {} >> >> >>",
+                list(&|i| format!("/Y{i} {} 0 R ", 7 + i))
+            )
+            .into_bytes();
+            let shared: String = (0..names).map(|i| format!("/X{i} 3 0 R ")).collect();
+            objects.push(format!("<< {shared} >>").into_bytes());
+            for _ in 0..100 {
+                let form = "/Subtype /Form /BBox [0 0 9 9] /Resources << /XObject 6 0 R >>";
+                objects.push(stream(form, b"0 0 9 9 re f"));
+            }
+            budget::within(budget::MOST / 100, || range_within(pdf(&objects), 1, 1))
+        };
+        assert!(forms(100).unwrap().is_ok());
+        assert_eq!(forms(5_000), None);
+    }
+
+    /// Each letter is looked for among the others on its line.
+    #[test]
+    fn a_line_of_many_letters_takes_what_they_do() {
+        let line = |letters: usize| {
+            let letters = "(A) Tj 12 0 Td ".repeat(letters);
+            objects(&[&format!("BT /F1 9 Tf 9 9 Td {letters} ET")])
+        };
+        assert_eq!(takes(&line(40)).unwrap().unwrap()[0].trim(), ["A"; 40].join(" "));
+        assert_eq!(takes(&line(20_000)), None);
     }
 }

@@ -26,6 +26,12 @@ pub(crate) use crate::cache::MutexExt;
 /// budget.
 const COPY_BUDGET_UNITS: usize = 30;
 
+/// What each annotation of a page takes to look at, as pages can share a list.
+const ANNOTATION_BUDGET_UNITS: usize = 700;
+
+/// What reading each of the names or values of a shared list takes.
+const ENTRY_BUDGET_UNITS: usize = 120;
+
 /// Maximum recursion depth for object resolution
 const MAX_RECURSION_DEPTH: u32 = 100;
 
@@ -15293,6 +15299,7 @@ impl PdfDocument {
             },
             _ => return None,
         };
+        crate::budget::spend(ANNOTATION_BUDGET_UNITS * array.len());
         // One that's listed again is drawn over itself
         let mut listed = std::collections::HashSet::new();
         let mut notes = crate::notes::Notes::of(self, page_index);
@@ -31829,13 +31836,14 @@ impl PdfDocument {
         // By identity, as the renderer holds them, so a group sharing its
         // name with one turned off stays on; with the View usage
         // applications applied, as for a page shown on screen.
-        self.default_off_ocgs_cache
-            .get_or_init(|| {
-                let mut off = crate::optional_content::default_off_groups(self);
-                crate::optional_content::apply_view_usage(self, &mut off);
-                off
-            })
-            .clone()
+        let off = self.default_off_ocgs_cache.get_or_init(|| {
+            let mut off = crate::optional_content::default_off_groups(self);
+            crate::optional_content::apply_view_usage(self, &mut off);
+            off
+        });
+        // For each page, which then sorts them
+        crate::budget::spend(ENTRY_BUDGET_UNITS * off.len());
+        off.clone()
     }
 
     fn extract_spans_impl(
@@ -34486,6 +34494,8 @@ impl PdfDocument {
         if depth > Self::FONT_HASH_MAX_DEPTH {
             return Err(FontGraphTooDeep);
         }
+        // Many fonts can share a long list
+        crate::budget::spend(ENTRY_BUDGET_UNITS);
         match obj {
             Object::Reference(r) => {
                 if let Some(&ordinal) = seen.get(r) {
@@ -35248,6 +35258,7 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
+                    crate::budget::spend(ENTRY_BUDGET_UNITS * cached_set.len());
                     extractor.add_font_slots(&cached_set)?;
                     extractor.share_truetype_cmaps();
                     return Ok(());
@@ -35255,6 +35266,7 @@ impl PdfDocument {
             }
 
             if let Some(font_dict) = font_dict_obj.as_dict() {
+                crate::budget::spend(ENTRY_BUDGET_UNITS * font_dict.len());
                 // Layer 3: the font set keyed by its (name → ObjectRef)
                 // pairs. A set holding a direct font dictionary has no such
                 // key and skips this layer.

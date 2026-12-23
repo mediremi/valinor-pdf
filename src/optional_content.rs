@@ -28,6 +28,9 @@ use std::collections::{HashMap, HashSet};
 use crate::document::PdfDocument;
 use crate::object::{Object, ObjectRef};
 
+/// What each group of a membership dictionary takes (see [`crate::budget`]).
+const GROUP_BUDGET_UNITS: usize = 700;
+
 /// The entry under which [`default_off_groups`] holds a group: its object
 /// identity. /D lists group *dictionaries* (§8.11.4.3); a group's /Name is a
 /// label for a user interface (§8.11.2.1), and two groups may share one. The
@@ -554,6 +557,7 @@ fn collect_ocmd_ocg_names(
         Some(arr) => arr.iter().collect(),
         None => vec![ocgs_obj],
     };
+    crate::budget::spend(GROUP_BUDGET_UNITS * refs.len());
     refs.into_iter()
         .filter_map(|obj| {
             let d = resolve_indirect(Some(obj), doc)?.as_dict()?.clone();
