@@ -3789,6 +3789,23 @@ impl<'doc> TextExtractor<'doc> {
             .map_or(Ok(()), |doc| doc.load_fonts(&resources, self))
     }
 
+    /// Sets up for the drawing `of` an annotation, which has its `own` resources
+    /// and is drawn on a page that has others.
+    pub(crate) fn begin_annotation(
+        &mut self,
+        of: ObjectRef,
+        page: Option<Arc<Object>>,
+        own: Option<Arc<Object>>,
+    ) -> Result<()> {
+        self.scope = Scope {
+            resources: page,
+            has_unread_fonts: true,
+            ..Scope::default()
+        };
+        self.open_forms.push((of, 0));
+        own.map_or(Ok(()), |own| self.open_scope(own, "of an annotation"))
+    }
+
     fn close_scope(&mut self) {
         if let Some(outer) = self.outer_scopes.pop() {
             self.scope = outer;
@@ -5093,6 +5110,12 @@ impl<'doc> TextExtractor<'doc> {
     /// and not yet built, which is built now (through the document's font
     /// caches) and kept.
     fn own_font(&mut self, name: &str) -> Option<Arc<FontInfo>> {
+        if std::mem::take(&mut self.scope.has_unread_fonts) {
+            let (doc, resources) = (self.document?, self.scope.resources.clone()?);
+            if let Err(e) = doc.load_fonts(&resources, self) {
+                log::warn!("the fonts of an annotation's page could not be read: {e}");
+            }
+        }
         if let Some(font) = self.scope.fonts.get(name) {
             return Some(Arc::clone(font));
         }

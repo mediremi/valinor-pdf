@@ -872,3 +872,39 @@ fn a_form_uses_what_its_page_has_for_a_name_of_nothing() {
         assert_eq!(pages_with_a_form("ab", &own, &hidden), ["", ""], "{own}");
     }
 }
+
+/// A stamp is drawn on its page as a form is, whatever it has itself.
+#[test]
+fn a_stamp_uses_what_its_page_has() {
+    let form = "/Subtype /Form /BBox [0 0 200 50]";
+    let word = "BT /F1 12 Tf 5 5 Td (a) Tj ET";
+    let within = format!("{word} q 1 0 0 1 9 9 cm /X Do Q");
+    for own in [
+        "",
+        "/Resources << >>",
+        "/Resources << /Font << /F9 3 0 R >> >>",
+        "/Resources << /Font << /F1 null >> /XObject << /Y 99 0 R >> >>",
+    ] {
+        for (content, wanted) in [(word, "x"), ("/Y Do", "x"), (&within, "x")] {
+            let mut objects = objects(&["", ""]);
+            for (page, font) in [(3, 8), (5, 9)] {
+                objects[page] = format!(
+                    "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 {font} 0 R >> \
+                     /XObject << /X 10 0 R /Y 11 0 R >> >> /Annots [<< /Type /Annot /Subtype \
+                     /Stamp /Rect [100 100 300 150] /AP << /N 10 0 R >> >>] >>"
+                )
+                .into_bytes();
+            }
+            for letter in ["x", "y"] {
+                let font = format!(
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding \
+                     << /Differences [97 /{letter}] >> >>"
+                );
+                objects.push(font.into_bytes());
+            }
+            objects.push(stream(&format!("{form} {own}"), content.as_bytes()));
+            objects.push(stream(form, word.as_bytes()));
+            assert_eq!(trimmed(pdf(&objects)), [wanted, "y"], "{own} {content}");
+        }
+    }
+}

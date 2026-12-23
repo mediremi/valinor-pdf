@@ -1533,6 +1533,8 @@ pub struct PdfDocument {
     /// The last page's `/Annots` entries resolved (`page_annotation_objects`),
     /// shared by the readers of one extraction.
     annotation_objects_memo: Mutex<Option<(usize, PageAnnotationObjects)>>,
+    /// See [`Self::page_resources`].
+    last_page_resources: Mutex<Option<(usize, Option<Arc<Object>>)>>,
     /// Annotations that a structure element owns through an object reference
     /// (ISO 32000-1:2008 §14.7.4.3). `None` = not yet built.
     object_owned_annotations_cache: Mutex<Option<Arc<HashSet<ObjectRef>>>>,
@@ -2881,6 +2883,7 @@ impl PdfDocument {
             external_stream_resolver: Mutex::new(None),
             structure_content_cache: Mutex::new(None),
             annotation_objects_memo: Mutex::new(None),
+            last_page_resources: Mutex::new(None),
             object_owned_annotations_cache: Mutex::new(None),
             object_owned_forms_cache: Mutex::new(None),
             actualtext_index_cache: Mutex::new(None),
@@ -8387,6 +8390,22 @@ impl PdfDocument {
     #[cfg(test)]
     pub(crate) fn cache_xobject_stream(&self, xobject_ref: ObjectRef, data: &[u8]) {
         self.keep_xobject_stream(xobject_ref, &std::sync::Arc::new(data.to_vec()));
+    }
+
+    /// A page's resources, kept while the same page is asked for, as each of its
+    /// annotations does.
+    fn page_resources(&self, page_index: usize) -> Option<Arc<Object>> {
+        let mut last = self.last_page_resources.lock_or_recover();
+        if let Some((_, resources)) = last.as_ref().filter(|(page, _)| *page == page_index) {
+            return resources.clone();
+        }
+        let page = self.page_object(page_index).ok()?;
+        let resources = match page.as_dict()?.get("Resources") {
+            Some(Object::Reference(resources)) => self.load_object_shared(*resources).ok(),
+            resources => resources.cloned().map(Arc::new),
+        };
+        *last = Some((page_index, resources.clone()));
+        resources
     }
 
     /// `entry`, the `/Resources` the form XObject `form` writes in its own
@@ -16515,27 +16534,19 @@ impl PdfDocument {
         let mut extractor = TextExtractor::new();
 
         // A reader looks for what its own resources don't have in its page's
-        let own = n_dict
-            .get("Resources")
-            .and_then(|own| self.resolve_object(own).ok())
-            .filter(|own| own.as_dict().is_some());
-        let has_fonts = |own: &Object| own.as_dict().is_some_and(|own| own.contains_key("Font"));
         let page = self
             .annotation_objects_memo
             .lock_or_reset()
             .as_ref()
             .map(|(page, _)| *page);
-        let page = page
-            .filter(|_| !own.as_ref().is_some_and(has_fonts))
-            .and_then(|page| {
-                let page = self.page_object(page).ok()?;
-                self.resolve_object(page.as_dict()?.get("Resources")?).ok()
-            });
+        let page = page.and_then(|page| self.page_resources(page));
+        let own = n_dict.get("Resources").and_then(|own| match own {
+            Object::Reference(own) => self.load_object_shared(*own).ok(),
+            own => Some(self.inline_resources_of(n_ref, own)),
+        });
+        let own = own.filter(|own| own.as_dict().is_some());
         extractor.set_document(self);
-        for resources in [page, own].into_iter().flatten() {
-            let _ = self.load_fonts(&resources, &mut extractor);
-            extractor.set_resources(resources);
-        }
+        let _ = extractor.begin_annotation(n_ref, page, own);
         let bbox = n_dict
             .get("BBox")
             .and_then(|b| self.resolve_object(b).ok())

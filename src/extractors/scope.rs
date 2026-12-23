@@ -20,6 +20,9 @@ pub(super) struct Scope {
     /// The form whose resources they are, by the name it's drawn by, for what's
     /// said of a font that can't be read.
     pub(super) form: Option<String>,
+    /// Whether their fonts are still to be read, as what's drawn in it may not
+    /// use any.
+    pub(super) has_unread_fonts: bool,
     /// The fonts that are built, by name.
     pub(super) fonts: HashMap<String, Arc<FontInfo>>,
     /// Fonts that no content has selected yet: each is built when one first
