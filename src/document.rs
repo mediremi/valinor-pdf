@@ -8025,7 +8025,9 @@ impl PdfDocument {
         page_dict: &HashMap<String, Object>,
         page_index: usize,
     ) -> (f32, f32, f32, f32) {
-        if let Some(rect) = self.page_box(page_dict, "MediaBox") {
+        let media = self.page_box(page_dict, "MediaBox");
+        // One without a size is as good as none
+        if let Some(rect) = media.filter(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0) {
             return rect;
         }
         let msg = format!(
@@ -8039,6 +8041,12 @@ impl PdfDocument {
             message: msg,
         });
         (0.0, 0.0, 612.0, 792.0)
+    }
+
+    /// Whether a page says how large it is.
+    pub(crate) fn has_media_box(&self, page: &HashMap<String, Object>) -> bool {
+        self.page_box(page, "MediaBox")
+            .is_some_and(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
     }
 
     /// A page boundary `key` (`/MediaBox`, `/CropBox`, …) as normalised
@@ -15259,7 +15267,8 @@ impl PdfDocument {
         spans
     }
 
-    /// Page `page_index`'s `/Annots` entries, each resolved to its object
+    /// Page `page_index`'s `/Annots` entries, each resolved to its object if
+    /// it's one that is seen on the page
     /// (§12.5.2; an entry written inline in the array is taken as it is),
     /// `None` when the page has no annotation array. Resolved once for the
     /// readers of one extraction (the field values, the text appearances
@@ -15285,10 +15294,11 @@ impl PdfDocument {
             _ => return None,
         };
         // One that's listed again is drawn over itself
-        let mut seen = std::collections::HashSet::new();
+        let mut listed = std::collections::HashSet::new();
+        let mut notes = crate::notes::Notes::of(self, page_index);
         let objects: PageAnnotationObjects = array
             .iter()
-            .filter(|entry| entry.as_reference().is_none_or(|of| seen.insert(of)))
+            .filter(|entry| entry.as_reference().is_none_or(|of| listed.insert(of)))
             .map(|entry| match entry {
                 Object::Reference(r) => (
                     Some(*r),
@@ -15298,6 +15308,13 @@ impl PdfDocument {
                 ),
                 Object::Dictionary(_) => (None, Some(Arc::new(entry.clone()))),
                 _ => (None, None),
+            })
+            .map(|(of, note)| {
+                let is_seen = |note: &Arc<Object>| {
+                    note.as_dict()
+                        .is_some_and(|note| notes.seen(note).is_some())
+                };
+                (of, note.filter(is_seen))
             })
             .collect();
         *self.annotation_objects_memo.lock_or_reset() = Some((page_index, Arc::clone(&objects)));
@@ -15335,16 +15352,8 @@ impl PdfDocument {
             };
 
             // Only process Widget annotations
-            let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
+            let subtype = self.entry_name(dict, "Subtype").unwrap_or_default();
             if !subtype.eq_ignore_ascii_case("widget") {
-                continue;
-            }
-
-            // Table 165: skip what the screen does not show.
-            if !annotation_is_displayed(dict) {
                 continue;
             }
 
@@ -15627,7 +15636,7 @@ impl PdfDocument {
                     // the choice-field entry.
                     // §7.3.10 lets any value be an indirect reference, and /Opt
                     // routinely is — matching it unresolved is the reported shape.
-                    let opt = dict.get("Opt").and_then(|o| self.resolve_object(o).ok());
+                    let opt = self.inherited_field_entry(dict, "Opt");
                     let display_for = |export: &str| -> Option<String> {
                         let Some(Object::Array(entries)) = opt.as_ref() else {
                             return None;
@@ -15943,12 +15952,8 @@ impl PdfDocument {
         spans
     }
 
-    /// Build TextSpan objects from the /Contents field of content-bearing annotations.
-    ///
-    /// Sticky note (/Subtype/Text), FreeText, Stamp, and markup annotations carry
-    /// human-readable text in their /Contents field. Widget annotations are already
-    /// handled by `extract_widget_spans`; Popup annotations hold no independent
-    /// content (their text belongs to the parent annotation).
+    /// Build TextSpan objects from what a page's annotations show, but for
+    /// Widgets, which `extract_widget_spans` handles.
     fn annotation_content_spans(&self, page_index: usize) -> Vec<TextSpan> {
         use crate::geometry::Rect;
 
@@ -15966,72 +15971,32 @@ impl PdfDocument {
                 continue;
             };
 
-            let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
-                Some(s) => s.to_string(),
-                None => continue,
+            let kind = self.entry_name(dict, "Subtype").unwrap_or_default();
+            if kind.eq_ignore_ascii_case("widget") {
+                continue;
+            }
+            // What a note says beside its drawing is a comment on it, which
+            // opens apart from the page
+            let text = if crate::notes::drawing(self, dict).is_some() {
+                self.drawn_appearance_lines(dict)
+            } else if crate::notes::is_written(self, dict, &kind) {
+                let contents = dict
+                    .get("Contents")
+                    .and_then(|o| self.resolve_object(o).ok());
+                Self::parse_string_value_static(contents.as_ref())
+            } else if kind == "Stamp" && !dict.contains_key("AP") {
+                // Table 181: it shows its named stamp, Draft by default. A name
+                // that isn't a standard one has no look to show.
+                let name = self.entry_name(dict, "Name");
+                crate::annotations::stamp_label(name.as_deref().unwrap_or("Draft"))
+                    .map(str::to_string)
+            } else {
+                None
             };
-            let subtype_lc = subtype.to_ascii_lowercase();
-
-            // Skip Widget (handled by extract_widget_spans) and Popup (no independent content).
-            if subtype_lc == "widget" || subtype_lc == "popup" {
+            let text = text.unwrap_or_default().trim().to_string();
+            if text.is_empty() {
                 continue;
             }
-
-            // Table 165: skip what the screen does not show.
-            if !annotation_is_displayed(dict) {
-                continue;
-            }
-            // §13.6.6: a 3D markup is not on the page while its 3D view is
-            // not current, which it never is on a static page.
-            if crate::annotations::markup_3d(dict, &|o| self.resolve_object(o).ok()).is_some() {
-                continue;
-            }
-
-            // Only FreeText and Stamp have /Contents representing visible page text.
-            // Text (sticky-note) /Contents is reviewer comment text shown in a pop-up
-            // window, not rendered on the page — exclude it to avoid injecting popup
-            // notes into the body text stream.
-            // For FreeText/Stamp: try /Contents first; fall back to AP stream so that
-            // Stamp annotations with empty /Contents but a rendered AP stream are included.
-            let is_visible = matches!(subtype_lc.as_str(), "freetext" | "stamp");
-            if !is_visible {
-                continue;
-            }
-
-            let text = {
-                let from_contents = if let Some(Object::String(s)) = dict.get("Contents") {
-                    let decoded = Self::decode_pdf_text_string(s).trim().to_string();
-                    if decoded.is_empty() {
-                        None
-                    } else {
-                        Some(decoded)
-                    }
-                } else {
-                    None
-                };
-                if let Some(t) = from_contents {
-                    t
-                } else {
-                    match self.extract_text_from_ap_stream(dict) {
-                        Some(ap_text) if !ap_text.trim().is_empty() => ap_text.trim().to_string(),
-                        // Table 181: a stamp with no appearance shows its named
-                        // stamp (Draft by default), as the renderer draws it.
-                        // A name that is not a standard one has no appearance
-                        // to show, and no text.
-                        _ if subtype_lc == "stamp" && !dict.contains_key("AP") => {
-                            let name = dict
-                                .get("Name")
-                                .and_then(Object::as_name)
-                                .unwrap_or("Draft");
-                            match crate::annotations::stamp_label(name) {
-                                Some(label) => label.to_string(),
-                                None => continue,
-                            }
-                        },
-                        _ => continue,
-                    }
-                }
-            };
 
             // Use /Rect as the annotation's bounding box.
             // /Rect may be a direct array or an indirect reference to an array.
@@ -16214,151 +16179,13 @@ impl PdfDocument {
         None
     }
 
-    /// Append text from non-widget annotations on a page.
-    ///
-    /// Extracts text from FreeText annotations (text box contents), Stamp annotations
-    /// (appearance stream text) and Popups. Every other subtype's /Contents is a
-    /// description of the annotation (Table 164) and is skipped; its appearance
-    /// stream is still tried. Widget annotations are handled separately via
-    /// `extract_widget_spans()`.
-    /// Skips hidden and invisible annotations per PDF spec flags.
+    /// Append text from non-widget annotations on a page that has no other.
     fn append_non_widget_annotation_text(&self, page_index: usize, text: &mut String) {
-        // Lightweight annotation text extraction — avoids full get_annotations() overhead.
-        // Only reads /Subtype, /V, /Contents, /F, and /Parent (for field value inheritance).
-        // Uses get_page() which is cached after first access.
-
-        // Get /Annots array (may be direct or indirect)
-        let Some(annots) = self.page_annotation_objects(page_index) else {
-            return;
-        };
-
-        let mut annot_texts: Vec<String> = Vec::new();
-
-        for annot_obj in annots.iter() {
-            let len_before_annot = annot_texts.len();
-            // Table 30 asks for references, but an annotation written inline
-            // in /Annots is drawn by viewers and read here the same way.
-            let Some(dict) = annot_obj.1.as_deref().and_then(Object::as_dict) else {
-                continue;
-            };
-
-            // Table 165: skip what the screen does not show.
-            if !annotation_is_displayed(dict) {
-                continue;
-            }
-            // §13.6.6: a 3D markup is not on the page while its 3D view is
-            // not current, which it never is on a static page.
-            if crate::annotations::markup_3d(dict, &|o| self.resolve_object(o).ok()).is_some() {
-                continue;
-            }
-
-            let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
-            let subtype_lower = subtype.to_ascii_lowercase();
-
-            match subtype_lower.as_str() {
-                "widget" => {
-                    // Widgets are now handled by extract_widget_spans() as inline TextSpans.
-                    // Skip them here to avoid duplicate text at the end of output.
-                    continue;
-                },
-                "freetext" | "stamp" => {
-                    if let Some(Object::String(s)) = dict.get("Contents") {
-                        let decoded = Self::decode_pdf_text_string(s);
-                        let trimmed = decoded.trim().to_string();
-                        if !trimmed.is_empty() {
-                            annot_texts.push(trimmed);
-                        }
-                    }
-                },
-                // Text (sticky-note) /Contents is reviewer popup comment text, not
-                // visible page content — skip to avoid injecting popup notes.
-                "text" => {},
-                // Geometric shape annotations — per §12.5.6.2, their /Contents is
-                // also popup/comment text, same as the markup group below.
-                "line" | "circle" | "square" | "polygon" | "polyline" => {
-                    // Skip — /Contents is popup comment text, not page content.
-                },
-                // Markup/comment annotations — per ISO 32000-1 §12.5.6.2 (Table 166),
-                // the /Contents of all these subtypes is popup/comment text written
-                // by a reviewer, NOT text displayed on the page. Exclude to avoid
-                // injecting user annotation notes into the body text stream.
-                // Per §12.5.6.2, all of these annotations' /Contents is popup/comment
-                // text (displayed in a pop-up window), not rendered page content.
-                // FileAttachment is explicitly in this category per §12.5.6.2 even
-                // though §12.5.6.15 calls it "descriptive text" — the pop-up semantics
-                // take precedence.
-                "highlight" | "underline" | "strikeout" | "squiggly" | "caret"
-                | "fileattachment" | "redact" | "ink" => {
-                    // Skip — /Contents is popup comment text, not page content.
-                },
-                // A link displays no text — Table 173 gives it /A, /Dest, /H,
-                // /PA, /QuadPoints and /BS — so its /Contents is Table 164's
-                // second reading, an alternate description of the annotation,
-                // for the accessibility channel of §14.9.3 (`Annotation::
-                // contents`), not text the page shows. Emitting it made a
-                // page whose only text-bearing object was a link read `Launch
-                // action` where every reference engine reads nothing.
-                "link" => {},
-                // Popup annotations — per §12.5.6.14 Table 183, the parent
-                // annotation's /Contents overrides the popup's own /Contents.
-                "popup" => {
-                    // Try parent annotation's /Contents first (spec §12.5.6.14).
-                    let mut got_text = false;
-                    if let Some(parent_ref) = dict.get("Parent").and_then(|o| o.as_reference()) {
-                        if let Ok(parent_obj) = self.load_object(parent_ref) {
-                            if let Some(parent_dict) = parent_obj.as_dict() {
-                                if let Some(Object::String(s)) = parent_dict.get("Contents") {
-                                    let decoded = Self::decode_pdf_text_string(s);
-                                    let trimmed = decoded.trim().to_string();
-                                    if !trimmed.is_empty() {
-                                        annot_texts.push(trimmed);
-                                        got_text = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Fall back to the popup's own /Contents only when parent has none.
-                    if !got_text {
-                        if let Some(Object::String(s)) = dict.get("Contents") {
-                            let decoded = Self::decode_pdf_text_string(s);
-                            let trimmed = decoded.trim().to_string();
-                            if !trimmed.is_empty() {
-                                annot_texts.push(trimmed);
-                            }
-                        }
-                    }
-                },
-                // Any subtype not listed — Screen, Sound, Movie, 3D, Watermark,
-                // Projection, RichMedia — displays no text either, so its
-                // /Contents is a description too. An allowlist that ends in a
-                // permissive default is a list of exceptions; the default is
-                // to skip, and a subtype that displays its /Contents earns an
-                // arm above.
-                _ => {},
-            }
-
-            // Fallback: if no text was extracted from /V or /Contents,
-            // try extracting from the /AP/N (Normal Appearance) stream.
-            let text_before = annot_texts.len();
-            if text_before == len_before_annot {
-                if let Some(ap_text) = self.extract_text_from_ap_stream(dict) {
-                    let trimmed = ap_text.trim().to_string();
-                    if !trimmed.is_empty() {
-                        annot_texts.push(trimmed);
-                    }
-                }
-            }
-        }
-
-        if !annot_texts.is_empty() {
+        for span in self.annotation_content_spans(page_index) {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.push_str(&annot_texts.join("\n"));
+            text.push_str(&span.text);
         }
     }
 
@@ -16491,13 +16318,21 @@ impl PdfDocument {
         let (mut extractor, stream_data, bbox) = self.normal_appearance_extractor(annot_dict)?;
         let spans = extractor.extract_text_spans(&stream_data).ok()?;
         let inside = |s: &crate::layout::TextSpan| {
+            // Text that goes another way than right is somewhere around where
+            // it starts
+            let (x, y, mut left, mut down) = (s.bbox.x, s.bbox.y, 0.0, 0.0);
+            let (mut right, up) = (s.bbox.width, s.bbox.height);
+            if s.rotation_degrees != 0.0 || right < 0.0 {
+                right = right.abs().max(up);
+                (left, down) = (right, right);
+            }
             bbox.is_none_or(|[x0, y0, x1, y1]| {
                 x1 > x0
                     && y1 > y0
-                    && s.bbox.x < x1
-                    && s.bbox.x + s.bbox.width > x0
-                    && s.bbox.y < y1
-                    && s.bbox.y + s.bbox.height > y0
+                    && x - left < x1
+                    && x + right > x0
+                    && y - down < y1
+                    && y + up > y0
             })
         };
         let mut runs: Vec<&crate::layout::TextSpan> = spans
@@ -16517,6 +16352,7 @@ impl PdfDocument {
     /// and a line's runs are read left to right — a run set a hair higher
     /// than the one before it on the line is not read first.
     fn appearance_runs_as_lines(runs: &[&crate::layout::TextSpan]) -> String {
+        use crate::text::rtl_detector::{run_order, RunOrder};
         let mut ordered: Vec<&crate::layout::TextSpan> = Vec::with_capacity(runs.len());
         let mut start = 0;
         while start < runs.len() {
@@ -16529,7 +16365,16 @@ impl PdfDocument {
                 end += 1;
             }
             let mut line: Vec<&crate::layout::TextSpan> = runs[start..end].to_vec();
-            line.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
+            // An accent without a width is over the letter before it
+            let at = |s: &crate::layout::TextSpan| match s.bbox.width {
+                0.0 => s.bbox.x - 0.1 * s.font_size.abs(),
+                width => s.bbox.x + width.min(0.0),
+            };
+            line.sort_by(|a, b| crate::utils::safe_float_cmp(at(a), at(b)));
+            let words = line.iter().map(|s| s.text.as_str());
+            if run_order(words) == RunOrder::RightToLeft {
+                line.reverse();
+            }
             ordered.extend(line);
             start = end;
         }
@@ -16545,7 +16390,12 @@ impl PdfDocument {
                     // that alternates a CJK font and a Latin one draws
                     // `求3个` `Text Field` `的和` edge to edge, and nothing in
                     // the stream marks a space there (§9.4.4).
-                    let gap = run.bbox.x - (prev.bbox.x + prev.bbox.width);
+                    let ends = |s: &crate::layout::TextSpan| {
+                        let (x, width) = (s.bbox.x, s.bbox.width);
+                        (x.min(x + width), x.max(x + width))
+                    };
+                    let ((left, right), (start, end)) = (ends(prev), ends(run));
+                    let gap = (start - right).max(left - end);
                     let spaced = prev.text.ends_with(char::is_whitespace)
                         || run.text.starts_with(char::is_whitespace)
                         || gap
@@ -16589,7 +16439,7 @@ impl PdfDocument {
     /// `/AS` may select. Its text is then what that appearance draws. A widget
     /// without one, or whose /N is no appearance at all, is shown from its
     /// value, as a reader constructs an appearance for it (§12.7.3.3).
-    fn widget_draws_its_own_appearance(
+    pub(crate) fn widget_draws_its_own_appearance(
         &self,
         annot_dict: &std::collections::HashMap<String, Object>,
     ) -> bool {
@@ -16630,53 +16480,10 @@ impl PdfDocument {
     ) -> Option<(crate::extractors::TextExtractor<'_>, Vec<u8>, Option<[f32; 4]>)> {
         use crate::extractors::TextExtractor;
 
-        // Get /AP dictionary
-        let ap_obj = annot_dict.get("AP")?;
-        let ap = if let Some(r) = ap_obj.as_reference() {
-            self.load_object(r).ok()?
-        } else {
-            ap_obj.clone()
-        };
-        let ap_dict = ap.as_dict()?;
-
-        // Get /N (Normal appearance) — a stream reference, or a subdictionary
-        // of appearance states selected by `/AS`.
-        //
-        // The comment here used to read "N must be a reference to a stream" and
-        // the code returned `None` for a dictionary unconditionally, so **no**
-        // state-subdictionary appearance contributed text — for any subtype,
-        // `/Widget` included, where the render path handles it correctly. Two
-        // surfaces answering one question two ways.
-        //
-        // §12.5.5 (`pdf.md:26333`): "Each entry in the appearance dictionary may
-        // contain either a single appearance stream or an *appearance
-        // subdictionary*. In the latter case, the subdictionary shall define
-        // multiple appearance streams corresponding to different *appearance
-        // states* of the annotation." Table 164 (`pdf.md:26084`) makes `/AS`
-        // "Required if the appearance dictionary AP contains one or more
-        // subdictionaries", and it selects among them.
-        let n_obj = ap_dict.get("N")?;
-        let n_obj = match n_obj {
-            Object::Reference(r) => Object::Reference(*r),
-            other => {
-                let resolved = self.resolve_object(other).ok()?;
-                match resolved {
-                    // A subdictionary: pick the stream `/AS` names. With no
-                    // `/AS` there is nothing to select — §12.5.5 NOTE 3 blesses
-                    // displaying nothing in that case, and extracting nothing
-                    // is the same answer on this surface.
-                    Object::Dictionary(ref states) => {
-                        let state = annot_dict.get("AS").and_then(|a| a.as_name())?;
-                        states.get(state)?.clone()
-                    },
-                    _ => return None,
-                }
-            },
-        };
-        let (n_stream, n_ref) = match n_obj {
-            Object::Reference(r) => (self.load_object(r).ok()?, r),
-            _ => return None,
-        };
+        // Table 164 makes `/AS` required where `/N` has a drawing for each
+        // state
+        let n_ref = crate::notes::drawing(self, annot_dict)?;
+        let n_stream = self.load_object(n_ref).ok()?;
 
         // Verify it's a stream (has a dict with stream data)
         let n_dict = n_stream.as_dict()?;
@@ -16695,21 +16502,27 @@ impl PdfDocument {
         // Create a temporary text extractor for this AP stream
         let mut extractor = TextExtractor::new();
 
-        // Load fonts from the AP/N stream's own /Resources. No resources on
-        // the AP stream — try the annotation's /DR or parent page resources
-        // — means we can't decode fonts, so bail.
-        {
-            let resources = n_dict.get("Resources")?;
-            let res_obj = if let Some(r) = resources.as_reference() {
-                self.load_object(r)
-                    .ok()
-                    .unwrap_or_else(|| resources.clone())
-            } else {
-                resources.clone()
-            };
-            extractor.set_resources(res_obj.clone());
-            extractor.set_document(self);
-            let _ = self.load_fonts(&res_obj, &mut extractor);
+        // A reader looks for what its own resources don't have in its page's
+        let own = n_dict
+            .get("Resources")
+            .and_then(|own| self.resolve_object(own).ok())
+            .filter(|own| own.as_dict().is_some());
+        let has_fonts = |own: &Object| own.as_dict().is_some_and(|own| own.contains_key("Font"));
+        let page = self
+            .annotation_objects_memo
+            .lock_or_reset()
+            .as_ref()
+            .map(|(page, _)| *page);
+        let page = page
+            .filter(|_| !own.as_ref().is_some_and(has_fonts))
+            .and_then(|page| {
+                let page = self.page_object(page).ok()?;
+                self.resolve_object(page.as_dict()?.get("Resources")?).ok()
+            });
+        extractor.set_document(self);
+        for resources in [page, own].into_iter().flatten() {
+            let _ = self.load_fonts(&resources, &mut extractor);
+            extractor.set_resources(resources);
         }
         let bbox = n_dict
             .get("BBox")
@@ -32012,7 +31825,7 @@ impl PdfDocument {
     /// verbatim, so passing an empty set extracts everything including
     /// default-off layers — the previous behaviour, now reached deliberately
     /// rather than by default.
-    fn default_off_layers(&self) -> HashSet<String> {
+    pub(crate) fn default_off_layers(&self) -> HashSet<String> {
         // By identity, as the renderer holds them, so a group sharing its
         // name with one turned off stays on; with the View usage
         // applications applied, as for a page shown on screen.
@@ -38021,19 +37834,6 @@ fn button_state(
         Some(_) => Some("Off".to_string()),
         None => field_value(),
     }
-}
-
-/// Whether the screen shows annotation `dict` (ISO 32000-1 Table 165), the
-/// rule text extraction shares with the renderer: Hidden and NoView hide it,
-/// and Invisible hides it only when its subtype is not a standard one.
-fn annotation_is_displayed(dict: &HashMap<String, Object>) -> bool {
-    use crate::annotation_types::{AnnotationFlags, Presentation};
-    let flags = match dict.get("F") {
-        Some(Object::Integer(f)) => u32::try_from(*f & 0xFFFF_FFFF).unwrap_or(0),
-        _ => 0,
-    };
-    AnnotationFlags::new(flags)
-        .shows(dict.get("Subtype").and_then(|s| s.as_name()), Presentation::Display)
 }
 
 /// Whether `bytes` read as a text string (§7.9.2.2): UTF-16BE with its

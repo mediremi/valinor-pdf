@@ -106,6 +106,7 @@ pub(crate) use error::{Error, Result};
 
 mod letter_spacing;
 mod lost;
+mod notes;
 mod range;
 mod sideways;
 mod read;
