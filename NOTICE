@@ -1,3 +1,18 @@
+valinor-pdf
+Copyright (c) 2026 the valinor-pdf contributors
+
+This is a modified version of PDFOxide 0.3.80, and not the official project. What
+it changes and leaves out is in its history. The rest of this notice is
+PDFOxide's own. The files that it names and that aren't here, such as CLA.md,
+CONTRIBUTING.md, FORKS.md and those in scripts/, are in PDFOxide's repository
+(https://github.com/yfedoseev/pdf_oxide).
+
+The programs for Linux have musl libc (https://musl.libc.org) in them:
+Copyright (c) 2005-2020 Rich Felker, et al. Licensed under the MIT License, whose
+text is in LICENSE-MIT.
+
+--------------------------------------------------------------------------------
+
 PDFOxide
 Copyright (c) 2025-2026 Yury Fedoseev and the PDFOxide project contributors
 
@@ -88,15 +103,3 @@ distribution for any purpose and without charge, with or without
 modification, provided that all copyright notices are retained and that
 modifications are noted. No AFM file is redistributed here; the values were
 extracted from them into the tables named above.
-
---------------------------------------------------------------------------------
-nlohmann/json
---------------------------------------------------------------------------------
-
-The C++ binding vendors the single-header JSON library
-(cpp/include/pdf_oxide/vendor/nlohmann/json.hpp, v3.12.0),
-https://github.com/nlohmann/json.
-
-Copyright 2013-2025 Niels Lohmann <https://nlohmann.me>.
-Licensed under the MIT License; the license text is retained in the file's
-header.
