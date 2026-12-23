@@ -5,9 +5,16 @@ mod made;
 use made::{objects, pdf, stream, text, with_texts};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 fn run(args: &[&str], pdf: &[u8]) -> Output {
+    run_within(Duration::from_secs(600), args, pdf)
+}
+
+/// Runs the program, which fails the test if it takes longer than `most`.
+fn run_within(most: Duration, args: &[&str], pdf: &[u8]) -> Output {
+    let start = Instant::now();
     let mut program = Command::new(env!("CARGO_BIN_EXE_valinor-pdf"))
         .args(args)
         .env_clear()
@@ -18,7 +25,32 @@ fn run(args: &[&str], pdf: &[u8]) -> Output {
         .unwrap();
     // It may end without reading it all
     let _ = program.stdin.take().unwrap().write_all(pdf);
-    program.wait_with_output().unwrap()
+    let id = program.id().to_string();
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || sender.send(program.wait_with_output()));
+    match receiver.recv_timeout(most.saturating_sub(start.elapsed())) {
+        Ok(output) => output.unwrap(),
+        Err(_) => {
+            Command::new("kill").args(["-9", &id]).status().unwrap();
+            panic!("{args:?} took more than {most:?}");
+        },
+    }
+}
+
+/// The words of each page that the program wrote.
+fn texts(output: &[u8]) -> Vec<String> {
+    let rest = &mut &output[..];
+    let pages = (0..number(rest))
+        .map(|_| {
+            let length = number(rest);
+            let (page, after) = rest.split_at(length);
+            *rest = after;
+            let words = std::str::from_utf8(page).unwrap().split_whitespace();
+            words.collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    assert!(rest.is_empty());
+    pages
 }
 
 /// The next number in `rest`, which is left with what's after it.
@@ -32,16 +64,7 @@ fn number(rest: &mut &[u8]) -> usize {
 fn pages_are_told_apart_by_their_lengths() {
     let output = run(&["pages"], &with_texts(&["one", "", "three"]));
     assert_eq!(output.status.code(), Some(0));
-    let rest = &mut &output.stdout[..];
-    let mut pages = Vec::new();
-    for _ in 0..number(rest) {
-        let length = number(rest);
-        let (page, after) = rest.split_at(length);
-        pages.push(std::str::from_utf8(page).unwrap().trim());
-        *rest = after;
-    }
-    assert_eq!(pages, ["one", "", "three"]);
-    assert!(rest.is_empty());
+    assert_eq!(texts(&output.stdout), ["one", "", "three"]);
 }
 
 #[test]
@@ -121,32 +144,39 @@ fn greedy_fonts_cost_only_themselves() {
     assert!(output.stdout.windows(3).any(|w| w == b"dos"));
 }
 
-/// Reads a small PDF that could take minutes, or never end. The time is generous,
-/// as a computer can be slow or busy.
-fn ends_soon(pdf: &[u8]) -> Vec<Option<i32>> {
-    [&["pages"][..], &["range", "1", "1"]]
-        .map(|args| {
-            let start = Instant::now();
-            let status = run(args, pdf).status.code();
-            assert!(start.elapsed() < Duration::from_secs(20), "{args:?}: {:?}", start.elapsed());
-            status
-        })
-        .to_vec()
+/// Reads a small PDF that could take minutes, or never end, and gives the text of
+/// its pages and of its first one alone. The time is generous, as a computer can
+/// be slow or busy.
+fn read_soon(pdf: &[u8]) -> [Result<Vec<String>, Option<i32>>; 2] {
+    [&["pages"][..], &["range", "1", "1"]].map(|args| {
+        let output = run_within(Duration::from_secs(20), args, pdf);
+        match (output.status.code(), args[0]) {
+            (Some(0), "pages") => Ok(texts(&output.stdout)),
+            (Some(0), _) => Ok(texts(&run(&["pages"], &output.stdout).stdout)),
+            (status, _) => Err(status),
+        }
+    })
+}
+
+/// Reads a PDF of a page, as [`read_soon`] does, which must have only `wanted`.
+fn reads_soon(pdf: &[u8], wanted: &str) {
+    let wanted = Ok(vec![wanted.to_string()]);
+    assert_eq!(read_soon(pdf), [wanted.clone(), wanted]);
 }
 
 #[test]
 fn damage_that_goes_deep_is_read_once() {
     let twice = format!("/P {}<</K ) ", "<</K[<<]>>/K ".repeat(200));
-    ends_soon(&pdf(&objects(&[&twice])));
+    reads_soon(&pdf(&objects(&[&twice])), "");
     let mut resources = objects(&[&text("uno")]);
     let page = String::from_utf8(resources[3].clone()).unwrap();
     resources[3] = page
         .replace("/Contents", "/Resources 6 0 R /Contents")
         .into_bytes();
     resources.push(twice.into_bytes());
-    ends_soon(&pdf(&resources));
+    reads_soon(&pdf(&resources), "uno");
     let deep = format!("/P {}", "<</A".repeat(3_000_000));
-    ends_soon(&pdf(&objects(&[&deep])));
+    reads_soon(&pdf(&objects(&[&deep])), "");
 }
 
 /// A list with one object `times` over.
@@ -170,14 +200,14 @@ fn what_is_listed_many_times_is_read_once() {
         b"<< /Type /Annot /Subtype /Widget /Rect [10 10 90 30] /Parent 8 0 R >>".to_vec(),
         format!("<< /Parent 8 0 R /X [{}] >>", "0 ".repeat(100_000)).into_bytes(),
     ]);
-    ends_soon(&annotated(fields, 6));
+    reads_soon(&annotated(fields, 6), "uno");
 
     let mut notes = objects(&[&text("uno")]);
     notes.extend([
         listed(7, 60_000),
         b"<< /Type /Annot /Subtype /FreeText /Rect [10 10 90 30] /Contents (dos) >>".to_vec(),
     ]);
-    ends_soon(&annotated(notes, 6));
+    reads_soon(&annotated(notes, 6), "uno dos");
 
     let layered = format!("{} {}", "/OC /P BDC EMC ".repeat(3_000), text("uno"));
     let mut layers = objects(&[&layered]);
@@ -188,7 +218,7 @@ fn what_is_listed_many_times_is_read_once() {
         [&b"<< /Type /OCMD /OCGs "[..], &listed(7, 10_000), b" >>"].concat(),
         b"<< /Type /OCG /Name (a) >>".to_vec(),
     ]);
-    ends_soon(&pdf(&layers));
+    reads_soon(&pdf(&layers), "uno");
 }
 
 #[test]
@@ -203,5 +233,5 @@ fn a_fonts_map_without_an_end_is_read_once() {
             .to_vec(),
     );
     objects.push(stream("", "beginbfchar <".repeat(400_000).as_bytes()));
-    ends_soon(&pdf(&objects));
+    reads_soon(&pdf(&objects), "A");
 }
