@@ -35,7 +35,10 @@ import zlib
 PROTECTED, UNREADABLE, OUT_OF_MEMORY = 3, 4, 5
 TIMEOUT = 20
 # What a range of pages must not have, some of it from the PDFs made up here
-MORE_THAN_PAGES = rb"stream\nan attached file|app\.alert|an outline|/Type /(Action|Catalog\s.*/OpenAction|EmbeddedFile|Filespec|Metadata|Outlines)\b|/S /(JavaScript|Launch|URI)\b"
+MORE_THAN_PAGES = rb"stream\nan attached file|app\.alert|an outline|/Type /(Action|EmbeddedFile|Filespec|Metadata|Outlines)\b|/S /(JavaScript|Launch|URI)\b"
+# The same for the list that a PDF starts from, as qpdf writes it: an entry a line,
+# in the order of the alphabet
+MORE_IN_CATALOG = rb"\n  /(AA|Dests|Metadata|Names|OpenAction|Outlines|URI)\b((?!\nendobj).)*\n  /Type /Catalog\b"
 # What a font, an image or a layer can be named, though it's a key that says what
 # something is, or where there's something to leave out
 NAMES = "A AA AF EF F JS JavaScript Length Metadata Names Next OC S Type".split()
@@ -159,6 +162,8 @@ def made_up(random):
             return random.choice([-1, 0, count - 1, count + 1, count + 7, 1_000_000])
         return count
 
+    # What it does when it's opened: go to a page, or run a script
+    opens = random.choice([f"[{kids[0]} 0 R /Fit]", "<< /S /JavaScript /JS (app.alert\\(2\\)) >>"])
     # A tree of pages in groups, or a flat one
     if count > 3 and random.random() < 0.5:
         groups = []
@@ -185,7 +190,7 @@ def made_up(random):
         f"<< /Type /Catalog /Pages {tree} 0 R /Outlines {outline} 0 R "
         f"/OCProperties << /OCGs [{layer} 0 R] /D << /OFF [{layer} 0 R] >> >> "
         f"/Names << /EmbeddedFiles << /Names [(a.txt) {spec} 0 R] >> >> "
-        "/OpenAction << /S /JavaScript /JS (app.alert\\(2\\)) >> >>"
+        f"/OpenAction {opens} >>"
     )
     objects[font] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
     objects[info] = "<< /Title (a title) >>"
@@ -794,7 +799,8 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
     # and so can what the damage says is a page's content
     for content in re.findall(rb"/Contents (\d+) 0 R", plain):
         plain = re.sub(rb"(\n%s 0 obj\n<<.*?\nstream\n).*?(?=\nendstream)" % content, rb"\1", plain, count=1, flags=re.S)
-    if re.search(MORE_THAN_PAGES, re.sub(rb"(\nstream\n.{,20}).*?\nendstream", rb"\1", plain, flags=re.S)):
+    plain = re.sub(rb"(\nstream\n.{,20}).*?\nendstream", rb"\1", plain, flags=re.S)
+    if re.search(MORE_THAN_PAGES, plain) or re.search(MORE_IN_CATALOG, plain, re.S):
         failures.append("range: it has more than pages")
 
     again_status, again = ours.pages(made)
