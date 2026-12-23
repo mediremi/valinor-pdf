@@ -4,8 +4,13 @@
 //! spaces or by moving each letter. Read as single letters, a heading
 //! can't be found by its word. So are some numbers: `1 2 3 / 2 0 0 0`.
 
-use crate::layout::TextSpan;
+use crate::budget;
+use crate::layout::{TextChar, TextSpan};
+use std::cell::LazyCell;
 use std::sync::Arc;
+
+/// What each letter of a span takes (see [`budget`]).
+const CHAR_BUDGET_UNITS: usize = 50;
 
 /// The letters that a run has at least to be a spaced word. Fewer are more
 /// likely initials, or the options of a form.
@@ -36,11 +41,18 @@ pub(crate) fn join(spans: Arc<Vec<TextSpan>>) -> Arc<Vec<TextSpan>> {
     if joined.is_empty() {
         return spans;
     }
-    let mut spans = Arc::unwrap_or_clone(spans);
-    for (part, span) in joined.into_iter().rev() {
-        spans.splice(part, [span]);
+    let mut spans = Arc::unwrap_or_clone(spans).into_iter();
+    let mut all = Vec::with_capacity(spans.len());
+    let mut next = 0;
+    for (part, span) in joined {
+        all.extend(spans.by_ref().take(part.start - next));
+        all.push(span);
+        next = part.end;
+        // The spans that it's made of
+        spans.by_ref().take(part.len()).for_each(drop);
     }
-    Arc::new(spans)
+    all.extend(spans);
+    Arc::new(all)
 }
 
 /// Whether `next` has more letters of the spaced words that `span` ends with.
@@ -86,7 +98,9 @@ fn join_span(span: &TextSpan) -> Option<TextSpan> {
     if span.text.len() < 2 * LEAST_LETTERS - 1 || !span.text.contains(' ') {
         return None;
     }
+    budget::spend(CHAR_BUDGET_UNITS * span.text.len());
     let chars: Vec<char> = span.text.chars().collect();
+    let boxes = LazyCell::new(|| span.to_chars());
     let words = word_starts_and_ends(&chars);
     let mut drop = vec![false; chars.len()];
     let mut first = 0;
@@ -102,12 +116,12 @@ fn join_span(span: &TextSpan) -> Option<TextSpan> {
             last
         };
         if end - first >= LEAST_LETTERS && !is_alphabet(&chars, &words[first..end]) {
-            join_run(span, &words[first..end], &mut drop);
+            join_run(&boxes, &words[first..end], &mut drop);
         }
         first = end.max(first + 1);
     }
     for run in case_numbers(&chars, &words) {
-        join_run(span, run, &mut drop);
+        join_run(&boxes, run, &mut drop);
     }
     if !drop.contains(&true) {
         return None;
@@ -135,6 +149,9 @@ fn case_numbers<'a>(
         |word: &(usize, usize), is: fn(char) -> bool| word.1 - word.0 == 1 && is(chars[word.0]);
     let is_digit = |c: char| c.is_ascii_digit();
     (1..words.len()).filter_map(move |slash| {
+        if !is_one(&words[slash], |c| c == '/') {
+            return None;
+        }
         let year = words.get(slash + 1..slash + 5)?;
         let ends = words
             .get(slash + 5)
@@ -144,8 +161,7 @@ fn case_numbers<'a>(
             .rposition(|word| !is_one(word, is_digit))
             .map_or(0, |before| before + 1);
         let century = [chars[year[0].0], chars[year[1].0]];
-        (is_one(&words[slash], |c| c == '/')
-            && year.iter().all(|word| is_one(word, is_digit))
+        (year.iter().all(|word| is_one(word, is_digit))
             && matches!(century, ['1', '9'] | ['2', '0'])
             && ends
             && first < slash)
@@ -153,10 +169,9 @@ fn case_numbers<'a>(
     })
 }
 
-/// Marks the white space between the letters of `run` that isn't between two
+/// Marks the white space between the letters of `run`, at `boxes`, that isn't between two
 /// of its words.
-fn join_run(span: &TextSpan, run: &[(usize, usize)], drop: &mut [bool]) {
-    let boxes = span.to_chars();
+fn join_run(boxes: &[TextChar], run: &[(usize, usize)], drop: &mut [bool]) {
     let gaps: Vec<f32> = run
         .windows(2)
         .map(|pair| {

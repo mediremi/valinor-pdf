@@ -235,3 +235,12 @@ fn a_fonts_map_without_an_end_is_read_once() {
     objects.push(stream("", "beginbfchar <".repeat(400_000).as_bytes()));
     reads_soon(&pdf(&objects), "A");
 }
+
+/// Digits with spaces between them can be a case's number, if a slash and a
+/// year come after them.
+#[test]
+fn rows_of_digits_are_read_once() {
+    let digits = "1 ".repeat(200_000);
+    let content = format!("BT /F1 1 Tf 1 Tz 9 9 Td ({digits}) Tj ET");
+    reads_soon(&pdf(&objects(&[&content])), digits.trim());
+}
