@@ -30,11 +30,11 @@ fn test_ext_gstate_font_is_parsed_once() {
     extractor.set_resources(Object::Dictionary(HashMap::new()));
     let font = ObjectRef::new(3, 0);
     let first = extractor.font_name_for_ref(font).expect("the font loads");
-    let held = Arc::clone(&extractor.fonts[&first]);
+    let held = Arc::clone(&extractor.scope.fonts[&first]);
     // Dropping the name forces the lookup to go through the cache again.
-    extractor.fonts.clear();
+    extractor.scope.fonts.clear();
     let second = extractor.font_name_for_ref(font).expect("the font loads");
     assert_eq!(first, "Helvetica");
     assert_eq!(first, second);
-    assert!(Arc::ptr_eq(&held, &extractor.fonts[&second]), "parsed once, then shared");
+    assert!(Arc::ptr_eq(&held, &extractor.scope.fonts[&second]), "parsed once, then shared");
 }

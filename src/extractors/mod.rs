@@ -9,6 +9,7 @@ mod glyph_chains;
 pub mod images;
 pub mod page_labels;
 pub mod paths;
+mod scope;
 pub(crate) mod separate_accents;
 pub mod text;
 pub(crate) mod text_color;

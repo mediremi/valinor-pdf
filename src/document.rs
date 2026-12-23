@@ -1279,14 +1279,6 @@ type StreamObjects = std::collections::HashMap<u32, Object>;
 /// A document's `/PageLabels` ranges as read; `None` when they could not be.
 type PageLabelRanges = Option<std::sync::Arc<Vec<crate::extractors::page_labels::PageLabelRange>>>;
 
-/// A font of a font set the document caches: one built, or one its
-/// resources name, built when content first selects it.
-#[derive(Clone)]
-pub(crate) enum FontSlot {
-    Built(Arc<crate::fonts::FontInfo>),
-    Named(ObjectRef),
-}
-
 /// What `PdfDocument::font_skeletons` knows of a skeleton: the one font built
 /// under it so far, whose full digest has not been taken, or that a second
 /// font came and every font of the skeleton is in the identity cache by its
@@ -1296,17 +1288,6 @@ pub(crate) enum FontSlot {
 enum SkeletonSeen {
     First(ObjectRef),
     Promoted,
-}
-
-/// A font set the Layer-4 cache holds: the fonts, the check over the
-/// skeletons of the entries it was loaded from, those entries, and the check
-/// over their full digests, taken the first time a lookup's skeletons match.
-#[derive(Clone)]
-struct FontNameSet {
-    fonts: Arc<Vec<(String, FontSlot)>>,
-    skeleton_check: [u8; 32],
-    entries: Arc<Vec<(String, Object)>>,
-    full_check: Arc<std::sync::OnceLock<Option<[u8; 32]>>>,
 }
 
 /// One entry of `PdfDocument::borrowed_cmap_fonts`: the font made, and the
@@ -1493,11 +1474,6 @@ pub struct PdfDocument {
     fonts_in_build: Mutex<HashMap<ObjectRef, std::thread::ThreadId>>,
     /// Signalled whenever a build recorded in `fonts_in_build` ends.
     font_build_ended: std::sync::Condvar,
-    /// Cached font sets keyed by /Font dictionary ObjectRef.
-    /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
-    /// Bounded at 256 entries.
-    /// Shared (`Arc`): a hit reads the set where the cache keeps it.
-    font_set_cache: Mutex<BoundedEntryCache<ObjectRef, Arc<Vec<(String, FontSlot)>>>>,
     /// The `/Resources` a form XObject writes in its own dictionary, by the
     /// form's object, shared: each draw of the form reads the same one
     /// instead of copying it out of the form.
@@ -1507,17 +1483,6 @@ pub struct PdfDocument {
     /// times; it is parsed once and each use re-raises the warning from here.
     /// Bounded at 512 entries.
     font_failure_cache: Mutex<BoundedEntryCache<ObjectRef, (&'static str, String)>>,
-    /// Fingerprint-based font set cache for direct /Font dictionaries.
-    /// Keyed by sorted font ObjectRefs hash, catches pages with different
-    /// /Resources but same font references. Bounded at 256 entries.
-    font_fingerprint_cache: Mutex<BoundedEntryCache<u64, Arc<Vec<(String, FontSlot)>>>>,
-    /// Name-based font set cache keyed by hash of sorted font names.
-    /// Catches pages with different font ObjectRefs but the same font name→base font
-    /// mapping (common in PDFs that create new font objects per page).
-    /// Stores the resolved font set (Arc-wrapped to avoid cloning) plus the
-    /// SHA-256 check over every font's name and full identity digest
-    /// (`font_set_check_digest`), verified before reuse. Bounded at 256 entries.
-    font_name_set_cache: Mutex<BoundedEntryCache<u64, FontNameSet>>,
     /// Per-font identity cache keyed by the full SHA-256 digest of the font's
     /// resolved object graph (`font_identity_digest`), so only a font with the
     /// same content can hit. Skips expensive `FontInfo::from_dict()` when an
@@ -1534,7 +1499,7 @@ pub struct PdfDocument {
     /// Per-font-object identity digest (`font_identity_digest`), memoized;
     /// `None` for a font too deep to digest. An object's content is fixed
     /// within a document, so each font object's graph is walked once for the
-    /// identity caches and the Layer-4 guard alike.
+    /// identity caches.
     font_digest_cache: Mutex<HashMap<ObjectRef, Option<crate::fonts::global_cache::FontDigest>>>,
     /// [`Self::font_skeleton_digest`] by font object, memoized.
     font_skeleton_cache: Mutex<HashMap<ObjectRef, Option<crate::fonts::global_cache::FontDigest>>>,
@@ -2896,11 +2861,8 @@ impl PdfDocument {
             font_cache: Mutex::new(BoundedEntryCache::new(512)),
             fonts_in_build: Mutex::new(HashMap::new()),
             font_build_ended: std::sync::Condvar::new(),
-            font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             form_inline_resources: Mutex::new(BoundedEntryCache::new(4096)),
             font_failure_cache: Mutex::new(BoundedEntryCache::new(512)),
-            font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
-            font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
             // Few fonts borrow a cmap (a composite font with no program of
             // its own), and each entry holds three fonts outside the font
@@ -31137,8 +31099,8 @@ impl PdfDocument {
     }
 
     /// `recipient` with the TrueType cmap of `donor`, made on the first call
-    /// for the pair and the same `Arc` after: the font sets of later pages
-    /// put it back instead of copying the recipient again.
+    /// for the pair and the same `Arc` after: later pages take it instead of
+    /// copying the recipient again.
     pub(crate) fn font_with_borrowed_cmap(
         &self,
         recipient: &Arc<crate::fonts::FontInfo>,
@@ -34377,8 +34339,8 @@ impl PdfDocument {
 
     /// The identity digest of the font object `font_ref` names, memoized per
     /// object: an object's content is fixed within a document, so one walk
-    /// of a font's graph serves the per-document identity cache, the
-    /// process-wide cache and the Layer-4 font-set check. `Ok(None)` is a
+    /// of a font's graph serves the per-document identity cache and the
+    /// process-wide cache. `Ok(None)` is a
     /// font whose graph is too deep to digest (see
     /// [`Self::font_identity_digest`]); it is never cached by identity.
     fn cached_font_identity_digest(
@@ -34712,90 +34674,6 @@ impl PdfDocument {
     /// levels; a Type3 font's resources go further but stay well inside.
     const FONT_HASH_MAX_DEPTH: usize = 24;
 
-    /// The Layer-3 key of a `/Font` resource dictionary: a hash of its
-    /// (name → ObjectRef) pairs, sorted by name, so two dictionaries with
-    /// the same names and refs but other assignments differ.
-    ///
-    /// `None` when any entry is a direct font dictionary. A resource name is
-    /// local to its dictionary and a font dictionary need not be indirect
-    /// (ISO 32000-1:2008 §7.8.3), so a direct font has no reference to
-    /// stand for it: keyed by its name alone, a later page's different
-    /// direct `/F1` would be served this page's font.
-    fn font_set_fingerprint(font_dict: &std::collections::HashMap<String, Object>) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        let mut name_ref_pairs: Vec<(&str, ObjectRef)> = font_dict
-            .iter()
-            .map(|(name, fo)| fo.as_reference().map(|r| (name.as_str(), r)))
-            .collect::<Option<_>>()?;
-        name_ref_pairs.sort_by(|a, b| a.0.cmp(b.0));
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for (name, r) in &name_ref_pairs {
-            name.hash(&mut hasher);
-            r.id.hash(&mut hasher);
-            r.gen.hash(&mut hasher);
-        }
-        Some(hasher.finish())
-    }
-
-    /// The Layer-4 font-set check for a font dictionary's entries (sorted by
-    /// name): each name with its font's full identity digest. `None` when a
-    /// font is too deep to digest, so the set is neither stored nor served.
-    fn font_set_check_digest(
-        &self,
-        entries: &[(&String, &Object)],
-        skeleton: bool,
-    ) -> Option<[u8; 32]> {
-        let mut members: Vec<(&str, Option<crate::fonts::global_cache::FontDigest>)> =
-            Vec::with_capacity(entries.len());
-        for (name, font_obj) in entries {
-            let digest = match font_obj.as_reference() {
-                Some(font_ref) => {
-                    let digest = if skeleton {
-                        self.cached_font_skeleton_digest(font_ref)
-                    } else {
-                        self.cached_font_identity_digest(font_ref)
-                    };
-                    match digest {
-                        Ok(Some(d)) => Some(d),
-                        Ok(None) => return None,
-                        // A font that does not load is recorded as such.
-                        Err(_) => None,
-                    }
-                },
-                None if skeleton => Some(self.font_skeleton_digest(font_obj)?),
-                None => Some(self.font_identity_digest(font_obj)?),
-            };
-            members.push((name.as_str(), digest));
-        }
-        Some(Self::font_set_check_value(&members))
-    }
-
-    /// SHA-256 over `(name, digest)` pairs: the count, then each name
-    /// length-prefixed and its full 32-byte digest (or a marker for a font
-    /// that did not load). Two sets match only when every name and every
-    /// font's whole digest match — not a 64-bit prefix of it.
-    fn font_set_check_value(
-        members: &[(&str, Option<crate::fonts::global_cache::FontDigest>)],
-    ) -> [u8; 32] {
-        use sha2::Digest;
-        let mut h = sha2::Sha256::new();
-        h.update((members.len() as u64).to_le_bytes());
-        for (name, digest) in members {
-            h.update((name.len() as u64).to_le_bytes());
-            h.update(name.as_bytes());
-            match digest {
-                Some(d) => {
-                    h.update([1u8]);
-                    h.update(d.0);
-                },
-                None => h.update([0u8]),
-            }
-        }
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&h.finalize());
-        out
-    }
-
     #[cfg(test)]
     fn font_identity_hash_cheap(font_obj: &Object) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -34888,7 +34766,7 @@ impl PdfDocument {
 
     /// Whether a font dictionary describes a font that is *document-local* and
     /// therefore must never be served from / inserted into the cross-document
-    /// global font cache (Layer 6), even if its cheap identity hash collides
+    /// global font cache, even if its cheap identity hash collides
     /// with a font in another document.
     ///
     /// Type 3 fonts (PDF 32000-1 §9.6.5) define their glyphs as streams of PDF
@@ -35100,13 +34978,13 @@ impl PdfDocument {
         // resolved graph — for a Type0 font its descendant
         // CIDFont's /DW, /DW2, /W, /W2 too, which two fonts
         // with identical top-level dicts can differ in. One
-        // walk per font object, memoized, also serves the
-        // Layer-4 check. `None` (a graph too deep to digest)
-        // keeps the font out of the identity caches.
+        // walk per font object, memoized. `None` (a graph too
+        // deep to digest) keeps the font out of the identity
+        // caches.
         // Type 3 fonts and subset fonts must not cross
         // PdfDocument boundaries via the global cache — their
         // glyph procs / glyph-subset + ToUnicode mappings are
-        // document-specific. The per-document Layer 4/5 caches
+        // document-specific. The per-document caches
         // below stay safe to use.
         let is_document_local = Self::font_is_document_local(&font);
 
@@ -35158,7 +35036,7 @@ impl PdfDocument {
         };
 
         if let Some(id_digest) = id_digest {
-            // Layer 5: Per-font identity cache — skip from_dict when a
+            // Per-font identity cache — skip from_dict when a
             // structurally identical font was already parsed elsewhere.
             let cached_identity_opt = self
                 .font_identity_cache
@@ -35172,7 +35050,7 @@ impl PdfDocument {
                 return Some(cached);
             }
 
-            // Layer 6: Global cross-document font cache — reuse fonts
+            // Global cross-document font cache — reuse fonts
             // parsed by previous PdfDocument instances in this process.
             // Skipped entirely for document-local fonts.
             if !is_document_local {
@@ -35288,107 +35166,14 @@ impl PdfDocument {
                 font_obj
             };
 
-            // Layer 2: Check font set cache for the /Font dictionary.
-            // Pages sharing the same /Font dict skip the entire per-font loop.
-            if let Some(font_dict_ref) = font_dict_ref {
-                let cached_set_opt = self
-                    .font_set_cache
-                    .lock_or_recover()
-                    .get(&font_dict_ref)
-                    .cloned();
-                if let Some(cached_set) = cached_set_opt {
-                    crate::budget::spend(ENTRY_BUDGET_UNITS * cached_set.len());
-                    extractor.add_font_slots(&cached_set)?;
-                    extractor.share_truetype_cmaps();
-                    return Ok(());
-                }
-            }
-
             if let Some(font_dict) = font_dict_obj.as_dict() {
                 crate::budget::spend(ENTRY_BUDGET_UNITS * font_dict.len());
-                // Layer 3: the font set keyed by its (name → ObjectRef)
-                // pairs. A set holding a direct font dictionary has no such
-                // key and skips this layer.
-                let fingerprint = Self::font_set_fingerprint(font_dict);
-
-                let cached_fingerprint_opt = fingerprint.and_then(|fp| {
-                    self.font_fingerprint_cache
-                        .lock_or_recover()
-                        .get(&fp)
-                        .cloned()
-                });
-                if let Some(cached_set) = cached_fingerprint_opt {
-                    extractor.add_font_slots(&cached_set)?;
-                    extractor.share_truetype_cmaps();
-                    return Ok(());
-                }
-
-                // Layer 4: Name-based font set cache with spot-check verification.
-                // Pages in the same document often use the same font names mapped to
-                // different ObjectRefs but identical base fonts (e.g., 764 pages each
-                // creating T1_0→Helvetica, T1_1→Times-Roman with unique object numbers).
-                // Cache the resolved font set by sorted font names, then on subsequent
-                // pages verify ONE font via load+hash to confirm the mapping is the same.
-                let name_hash = {
-                    use std::hash::{Hash, Hasher};
-                    let mut font_names: Vec<&str> = font_dict.keys().map(|k| k.as_str()).collect();
-                    font_names.sort();
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    font_names.hash(&mut hasher);
-                    hasher.finish()
-                };
-
-                let cached_name_set = self
-                    .font_name_set_cache
-                    .lock_or_recover()
-                    .get(&name_hash)
-                    .cloned();
                 // Sort font entries by name for deterministic processing order.
                 // HashMap iteration order is randomized per-process, which causes
                 // non-deterministic text extraction when font CMap sharing depends
                 // on the order fonts are loaded.
                 let mut sorted_font_entries: Vec<(&String, &Object)> = font_dict.iter().collect();
                 sorted_font_entries.sort_by_key(|(name, _)| name.as_str());
-
-                if let Some(cached) = cached_name_set {
-                    // Verify the cached font set against a check over ALL fonts
-                    // in the current Resources dict (sorted by name): each name
-                    // with its font's full identity digest. This prevents false
-                    // cache hits when pages reuse the same font key names but
-                    // embed different per-page subsets — a single-font
-                    // spot-check only guards one entry and lets differing
-                    // sibling fonts (F2, F3 …) slip through unchecked.
-                    //
-                    // The skeletons are compared first, reading no font
-                    // program; only where they match do the full digests,
-                    // the stored entries' taken once, decide.
-                    let stored: Vec<(&String, &Object)> =
-                        cached.entries.iter().map(|(k, v)| (k, v)).collect();
-                    if self.font_set_check_digest(&sorted_font_entries, true)
-                        == Some(cached.skeleton_check)
-                        && self
-                            .font_set_check_digest(&sorted_font_entries, false)
-                            .is_some_and(|full| {
-                                *cached
-                                    .full_check
-                                    .get_or_init(|| self.font_set_check_digest(&stored, false))
-                                    == Some(full)
-                            })
-                    {
-                        extractor.add_font_slots(&cached.fonts)?;
-                        extractor.share_truetype_cmaps();
-                        return Ok(());
-                    }
-                    // Hash mismatch: fonts differ — fall through to full load.
-                }
-
-                let mut all_from_cache = true;
-                // Whether a font could not be built. The set is then left out
-                // of the caches below, so the next page that names it meets,
-                // and reports, the same failure.
-                let mut any_font_failed = false;
-                // The names this dictionary resolved.
-                let mut resolved: HashSet<String> = HashSet::new();
 
                 for (name, font_obj) in &sorted_font_entries {
                     if let Some(font_ref) = font_obj.as_reference() {
@@ -35404,29 +35189,35 @@ impl PdfDocument {
                             // and they choose from the set they are loaded
                             // with (`share_truetype_cmaps`).
                             None if self.font_is_composite(font_ref) => {
-                                all_from_cache = false;
                                 match self.build_named_font(extractor, name, font_ref) {
                                     Some(font) => extractor.add_font_shared((*name).clone(), font),
-                                    None => {
-                                        any_font_failed = true;
-                                        continue;
-                                    },
+                                    None => continue,
                                 }
                             },
                             None => {
-                                all_from_cache = false;
-                                extractor.add_pending_font(name, font_ref)?;
+                                extractor.add_pending_font(name, font_ref);
                             },
                         }
-                        resolved.insert((*name).clone());
                     } else {
-                        // Direct font object — parse without caching (no stable key)
-                        all_from_cache = false;
+                        // Written in place, so only what it says tells whether
+                        // it's one that's built
                         let font = *font_obj;
+                        let identity = self.font_identity_digest(font);
+                        let mut built = self.font_identity_cache.lock_or_recover();
+                        if let Some(font) = identity.and_then(|identity| built.get(&identity)) {
+                            extractor.add_font_shared((*name).clone(), Arc::clone(font));
+                            continue;
+                        }
+                        drop(built);
                         match FontInfo::from_dict(font, self) {
                             Ok(font_info) => {
-                                extractor.add_font((*name).clone(), font_info);
-                                resolved.insert((*name).clone());
+                                let font = Arc::new(font_info);
+                                if let Some(identity) = identity {
+                                    self.font_identity_cache
+                                        .lock_or_recover()
+                                        .insert(identity, Arc::clone(&font));
+                                }
+                                extractor.add_font_shared((*name).clone(), font);
                             },
                             Err(e) => {
                                 log::error!(
@@ -35434,7 +35225,6 @@ impl PdfDocument {
                                     name,
                                     e
                                 );
-                                any_font_failed = true;
                                 self.note_font_load_failure(
                                     extractor,
                                     name,
@@ -35447,66 +35237,9 @@ impl PdfDocument {
                     }
                 }
 
-                // Always re-share TrueType CMaps after loading fonts. Cached fonts
-                // may lack donated CMaps because Arc::make_mut creates a per-extractor
-                // clone that is not written back to per-font cache. A donor font added
-                // in a later load_fonts call (e.g. an XObject font donating to a
-                // page-level font already in the extractor) requires sharing to run
-                // again even when all fonts came from cache.
+                // A font may have borrowed its map only for the extractor, as what
+                // it is in the caches is what its own object says.
                 extractor.share_truetype_cmaps();
-
-                if any_font_failed {
-                    return Ok(());
-                }
-
-                // Exactly the fonts this dictionary names, as resolved here:
-                // the enclosing scope's are another page's where the set is put
-                // back. Storing only the names that are new to the extractor
-                // would leave out a dictionary's own `/F1` whenever the scope it
-                // is loaded under also has an `/F1`.
-                let mut font_set = extractor.font_slots();
-                font_set.retain(|(name, _)| resolved.contains(name));
-                // Cache font set by both ObjectRef and fingerprint, shared:
-                // a hit puts it back without a copy of every name.
-                let font_set = Arc::new(font_set);
-                if let Some(fdr) = font_dict_ref {
-                    self.font_set_cache
-                        .lock_or_recover()
-                        .insert(fdr, Arc::clone(&font_set));
-                }
-                if let Some(fp) = fingerprint {
-                    self.font_fingerprint_cache
-                        .lock_or_recover()
-                        .insert(fp, Arc::clone(&font_set));
-                }
-
-                // Cache by font names for Layer 4.
-                // The check covers ALL fonts (sorted by name) by their full
-                // identity digests, so a hit requires every font in the
-                // Resources dict to match, not just one. This prevents false
-                // positives when pages reuse the same font key names with
-                // different per-page subsets. A set holding a font too deep to
-                // digest has no check and is not stored.
-                if !all_from_cache {
-                    let Some(check) = self.font_set_check_digest(&sorted_font_entries, true) else {
-                        return Ok(());
-                    };
-                    let entries: Vec<(String, Object)> = sorted_font_entries
-                        .iter()
-                        .map(|(k, v)| ((*k).clone(), (*v).clone()))
-                        .collect();
-                    self.font_name_set_cache.lock_or_recover().insert(
-                        name_hash,
-                        FontNameSet {
-                            fonts: font_set,
-                            skeleton_check: check,
-                            entries: Arc::new(entries),
-                            full_check: Arc::default(),
-                        },
-                    );
-                }
-
-                return Ok(());
             }
         }
 
@@ -46954,7 +46687,7 @@ mod tests {
     }
 
     // Type 3 fonts are document-local and must be kept out of the
-    // cross-document global font cache (Layer 6). The gate uses
+    // cross-document global font cache. The gate uses
     // font_is_document_local; pin its classification here.
     #[test]
     fn test_type3_font_is_document_local() {
@@ -48181,67 +47914,6 @@ mod tests {
         );
         assert_eq!(warm.font_identity_digest(&font("Second")), cold_digest);
         assert!(cold_digest.is_some());
-    }
-
-    /// The Layer-4 font-set check compares each font's whole digest: two
-    /// digests that agree in their first eight bytes — the 64-bit cache key —
-    /// and differ after them make different checks.
-    #[test]
-    fn test_font_set_check_compares_whole_digests_not_their_64_bit_keys() {
-        use crate::fonts::global_cache::FontDigest;
-        let a = FontDigest([0x5A; 32]);
-        let mut b_bytes = [0x5A; 32];
-        b_bytes[20] = 0x00;
-        let b = FontDigest(b_bytes);
-        assert_eq!(a.key(), b.key());
-
-        assert_ne!(
-            PdfDocument::font_set_check_value(&[("F1", Some(a))]),
-            PdfDocument::font_set_check_value(&[("F1", Some(b))]),
-        );
-        // The name is part of the check, and so is a font that did not load.
-        assert_ne!(
-            PdfDocument::font_set_check_value(&[("F1", Some(a))]),
-            PdfDocument::font_set_check_value(&[("F2", Some(a))]),
-        );
-        assert_ne!(
-            PdfDocument::font_set_check_value(&[("F1", None)]),
-            PdfDocument::font_set_check_value(&[]),
-        );
-    }
-
-    /// A `/Font` dictionary holding a direct font dictionary has no Layer-3
-    /// key: keyed by the name alone, two pages' different direct `/F1`
-    /// fonts would share one key and the second page would be served the
-    /// first page's font.
-    #[test]
-    fn test_a_font_set_with_a_direct_font_has_no_reference_fingerprint() {
-        use std::collections::HashMap;
-        let direct = |glyph: &str| {
-            let mut enc = HashMap::new();
-            enc.insert(
-                "Differences".to_string(),
-                Object::Array(vec![Object::Integer(65), Object::Name(glyph.to_string())]),
-            );
-            let mut font = HashMap::new();
-            font.insert("Type".to_string(), Object::Name("Font".to_string()));
-            font.insert("BaseFont".to_string(), Object::Name("Helvetica".to_string()));
-            font.insert("Encoding".to_string(), Object::Dictionary(enc));
-            let mut fonts = HashMap::new();
-            fonts.insert("F1".to_string(), Object::Dictionary(font));
-            fonts
-        };
-        assert_eq!(PdfDocument::font_set_fingerprint(&direct("B")), None);
-        assert_eq!(PdfDocument::font_set_fingerprint(&direct("C")), None);
-
-        let by_ref = |id: u32| {
-            let mut fonts = HashMap::new();
-            fonts.insert("F1".to_string(), Object::Reference(ObjectRef::new(id, 0)));
-            fonts
-        };
-        let a = PdfDocument::font_set_fingerprint(&by_ref(5));
-        assert!(a.is_some());
-        assert_ne!(a, PdfDocument::font_set_fingerprint(&by_ref(6)));
     }
 
     // ========================================================================

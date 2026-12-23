@@ -14,6 +14,7 @@ use crate::content::graphics_state::{GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parse_and_execute_text_only;
 use crate::error::Result;
+use crate::extractors::scope::Scope;
 use crate::fonts::unicode_decode::{unmapped_code_text, DecodePolicy, TextCharIter};
 use crate::fonts::FontInfo;
 use crate::geometry::Rect;
@@ -55,7 +56,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// What each name in a list of resources takes (see [`budget`]).
+/// What looking for a name in some resources takes (see [`budget`]).
 const NAME_BUDGET_UNITS: usize = 100;
 
 /// What comparing something with another near it takes.
@@ -3059,26 +3060,17 @@ pub struct TextExtractor<'doc> {
     /// region it can judge, and a clip made of it is not followed.
     clip_path_begun: bool,
     clip_path_unbegun_segment: bool,
-    /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
-    fonts: HashMap<String, Arc<FontInfo>>,
-    /// For each form with resources of its own being drawn, innermost last:
-    /// the fonts as they were before the form changed them, one entry per
-    /// name (`None`: the name was not there). Leaving the form puts them
-    /// back, so the page's fonts stay visible inside the form and return
-    /// unchanged after it, without a copy of the whole table per draw.
-    font_undo: Vec<Vec<(String, Option<Arc<FontInfo>>, Option<ObjectRef>)>>,
-    /// Fonts a resource dictionary names that no content has selected yet:
-    /// each is built from its object on first selection ([`Self::font_named`])
-    /// and then moves to `fonts`. A page names fonts it may never use.
-    pending_fonts: HashMap<String, ObjectRef>,
+    /// What the page's or the innermost form's resources name.
+    scope: Scope,
+    /// The scopes of what draws it, from the page's.
+    outer_scopes: Vec<Scope>,
+    /// The fewest of `outer_scopes` left when something was found in one, or
+    /// in none: a form that took something from what draws it says something
+    /// else where that's drawn with other resources.
+    outermost_used: usize,
     /// The `/BaseFont` of each named font's dictionary, read once: a font
     /// object's content is fixed within the document.
     pending_base_names: HashMap<ObjectRef, Option<String>>,
-    /// Bumped whenever `pending_fonts` changes, so [`Self::named_base_names`]
-    /// is listed again only then: a form drawn many times changes nothing.
-    pending_version: u64,
-    /// The last listing of the named fonts and the version it was made at.
-    named_listing: Option<(u64, Arc<Vec<(String, String)>>)>,
     /// For the `TJ` word-boundary pre-pass, each simple font's character and
     /// width for a one-byte code, decoded the first time the code is shown in
     /// span mode. Both depend on the font and the code alone; reading them
@@ -3090,13 +3082,6 @@ pub struct TextExtractor<'doc> {
     spans: Vec<TextSpan>,
     /// Extracted characters (for backward compatibility)
     chars: Vec<TextChar>,
-    /// Resources dictionary (for accessing XObjects and fonts)
-    /// Shared with the document's object cache and with the forms that
-    /// restore it: setting or saving it copies a pointer, not the dictionary.
-    resources: Option<std::sync::Arc<Object>>,
-    /// The transform a DeviceCMYK colour goes through for the current
-    /// resources (`None` inside: the ink model), resolved once per resources.
-    device_cmyk_transform: Option<Option<std::sync::Arc<crate::color::Transform>>>,
     /// The transforms built for `/DefaultCMYK` ICC streams, by the stream's
     /// object, and the output intent's: each profile is parsed and built
     /// once however many forms name it.
@@ -3105,16 +3090,6 @@ pub struct TextExtractor<'doc> {
         Option<std::sync::Arc<crate::color::Transform>>,
     >,
     output_intent_transform: Option<Option<std::sync::Arc<crate::color::Transform>>>,
-    /// Colour space plans by resource name for `resources`, cleared whenever
-    /// `resources` changes.
-    color_space_plans: std::collections::HashMap<
-        String,
-        Option<std::sync::Arc<crate::extractors::text_color::ColorSpacePlan>>,
-    >,
-    /// The resource name the current resources' `/Font` gives each font a
-    /// graphics state sets (`None` when it names none), cleared with
-    /// `color_space_plans` whenever `resources` changes.
-    ext_gstate_font_names: std::collections::HashMap<ObjectRef, Option<String>>,
     /// Reference to the document (for loading XObjects)
     document: Option<&'doc crate::document::PdfDocument>,
     /// Set of processed XObject references to avoid duplicates.
@@ -3142,9 +3117,6 @@ pub struct TextExtractor<'doc> {
     /// isn't drawn within itself, wherever it's found: other readers don't, and
     /// it would be drawn again and again if it moves each time.
     open_forms: Vec<(ObjectRef, usize)>,
-    /// Cached XObject name → ObjectRef mapping for current resources context.
-    /// Avoids expensive repeated resolution of the resources/XObject dict chain.
-    cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
     /// Current XObject recursion depth (0 = page level)
     /// Whether a resource cap has already been reported by this extractor, so
     /// the diagnostic is raised once rather than once per skipped XObject.
@@ -3157,17 +3129,6 @@ pub struct TextExtractor<'doc> {
     /// The page being extracted, for diagnostics. Set by the page entry
     /// points; the marked-content scope stack stands in when it is not.
     diagnostic_page: Option<usize>,
-    /// The form XObject whose resources are being loaded, by the name the
-    /// drawing resources give it, so a font that fails to load is reported
-    /// against the dictionary that names it.
-    resource_scope_form: Option<String>,
-    /// The resources that a form with some of its own is drawn with, for each
-    /// of the open ones, from the page's.
-    outer_resources: Vec<Option<Arc<Object>>>,
-    /// The fewest of `outer_resources` left when something was looked up: a
-    /// form that took something from what draws it says something else where
-    /// that's drawn with other resources.
-    outermost_used: usize,
     /// How many unreadable resources this extractor has met, so a form
     /// extracted around one is not cached for reuse by another page.
     resource_failures: u32,
@@ -3535,19 +3496,13 @@ impl<'doc> TextExtractor<'doc> {
             clip_path_unbegun_segment: false,
             clip_path_bounds: None,
             clip_path_points: Vec::new(),
-            fonts: HashMap::new(),
-            font_undo: Vec::new(),
-            pending_fonts: HashMap::new(),
+            scope: Scope::default(),
+            outer_scopes: Vec::new(),
+            outermost_used: usize::MAX,
             pending_base_names: HashMap::new(),
-            pending_version: 0,
-            named_listing: None,
             tj_prepass_memo: HashMap::new(),
             spans: Vec::new(),
             chars: Vec::new(),
-            resources: None,
-            color_space_plans: std::collections::HashMap::new(),
-            ext_gstate_font_names: std::collections::HashMap::new(),
-            device_cmyk_transform: None,
             cmyk_profile_transforms: std::collections::HashMap::new(),
             output_intent_transform: None,
             document: None,
@@ -3556,13 +3511,9 @@ impl<'doc> TextExtractor<'doc> {
             xobject_draw_order: Vec::new(),
             xobject_skips: Vec::new(),
             open_forms: Vec::new(),
-            cached_xobject_refs: HashMap::new(),
             xobject_limit_reported: false,
             unresolved_fonts_reported: HashSet::new(),
             diagnostic_page: None,
-            resource_scope_form: None,
-            outer_resources: Vec::new(),
-            outermost_used: usize::MAX,
             resource_failures: 0,
             strict_failure: None,
             text_before_tf_reported: false,
@@ -3818,10 +3769,30 @@ impl<'doc> TextExtractor<'doc> {
     /// [`set_resources`](Self::set_resources) with a dictionary the caller
     /// shares (from the object cache): nothing is copied.
     pub(crate) fn set_resources_shared(&mut self, resources: std::sync::Arc<Object>) {
-        self.resources = Some(resources);
-        self.color_space_plans.clear();
-        self.ext_gstate_font_names.clear();
-        self.device_cmyk_transform = None;
+        self.scope.resources = Some(resources);
+        self.scope.color_space_plans.clear();
+        self.scope.ext_gstate_font_names.clear();
+        self.scope.device_cmyk_transform = None;
+    }
+
+    /// Opens a scope for something that has `resources` of its own, with their
+    /// fonts, until [`Self::close_scope`]. `form` is what a form is drawn by.
+    fn open_scope(&mut self, resources: Arc<Object>, form: &str) -> Result<()> {
+        let scope = Scope {
+            resources: Some(Arc::clone(&resources)),
+            form: Some(form.to_string()),
+            ..Scope::default()
+        };
+        self.outer_scopes
+            .push(std::mem::replace(&mut self.scope, scope));
+        self.document
+            .map_or(Ok(()), |doc| doc.load_fonts(&resources, self))
+    }
+
+    fn close_scope(&mut self) {
+        if let Some(outer) = self.outer_scopes.pop() {
+            self.scope = outer;
+        }
     }
 
     /// Set the document reference for loading XObjects.
@@ -3931,7 +3902,7 @@ impl<'doc> TextExtractor<'doc> {
         let space = state
             .font_name
             .as_ref()
-            .and_then(|name| self.fonts.get(name))
+            .and_then(|name| self.font(name))
             .map(|font| font.get_space_glyph_width())
             .filter(|w| w.is_finite() && *w > 0.0)
             .unwrap_or(250.0);
@@ -3999,7 +3970,7 @@ impl<'doc> TextExtractor<'doc> {
         let space_width_units = state
             .font_name
             .as_ref()
-            .and_then(|name| self.fonts.get(name))
+            .and_then(|name| self.font(name))
             .map(|font| font.get_space_glyph_width())
             .unwrap_or(250.0); // Fallback: Times-Roman typical space width
 
@@ -4213,7 +4184,7 @@ impl<'doc> TextExtractor<'doc> {
             span.artifact_type = Some(ArtifactType::Pagination(role));
         }
         if !self.is_content_suppressed() {
-            if let Some(font) = font.or_else(|| self.fonts.get(&span.font_name).cloned()) {
+            if let Some(font) = font.or_else(|| self.font(&span.font_name).cloned()) {
                 self.note_span_font(span.sequence, font);
             }
             self.spans.push(span);
@@ -4480,7 +4451,7 @@ impl<'doc> TextExtractor<'doc> {
     fn resources_of_properties(&mut self, properties: &Object) -> Option<Arc<Object>> {
         match properties {
             Object::Name(name) => self.resources_with("Properties", name),
-            _ => self.resources.clone(),
+            _ => self.scope.resources.clone(),
         }
     }
 
@@ -4546,7 +4517,7 @@ impl<'doc> TextExtractor<'doc> {
     /// through the document's output intent or the process-ink model, the
     /// same whichever resources are current.
     fn device_cmyk_rgb_by_document(&mut self, c: f32, m: f32, y: f32, k: f32) -> (f32, f32, f32) {
-        if self.device_cmyk_transform.is_none() {
+        if self.scope.device_cmyk_transform.is_none() {
             // Through the document's cache: building one costs far more than
             // reading a page, and every page and walk of a page asks for it.
             let document = self.document;
@@ -4585,9 +4556,14 @@ impl<'doc> TextExtractor<'doc> {
                     self.output_intent_transform.clone().flatten()
                 },
             };
-            self.device_cmyk_transform = Some(transform);
+            self.scope.device_cmyk_transform = Some(transform);
         }
-        match self.device_cmyk_transform.as_ref().and_then(Option::as_ref) {
+        match self
+            .scope
+            .device_cmyk_transform
+            .as_ref()
+            .and_then(Option::as_ref)
+        {
             Some(t) => {
                 let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                 let [r, g, b] = t.convert_cmyk_pixel(q(c), q(m), q(y), q(k));
@@ -4617,7 +4593,7 @@ impl<'doc> TextExtractor<'doc> {
                 format!("/{other}").into()
             },
         };
-        if let Some(plan) = self.color_space_plans.get(slot.as_ref()) {
+        if let Some(plan) = self.scope.color_space_plans.get(slot.as_ref()) {
             return plan.clone();
         }
         let plan = self
@@ -4628,7 +4604,8 @@ impl<'doc> TextExtractor<'doc> {
             })
             .map(std::sync::Arc::new);
         crate::work::add(crate::work::Work::ColourStrings, 1);
-        self.color_space_plans
+        self.scope
+            .color_space_plans
             .insert(slot.into_owned(), plan.clone());
         plan
     }
@@ -4675,7 +4652,7 @@ impl<'doc> TextExtractor<'doc> {
         &mut self,
         name: &str,
     ) -> Option<std::sync::Arc<crate::extractors::text_color::ColorSpacePlan>> {
-        if let Some(plan) = self.color_space_plans.get(name) {
+        if let Some(plan) = self.scope.color_space_plans.get(name) {
             return plan.clone();
         }
         // §8.6.5.6: a device family named inside this space — a Separation
@@ -4692,7 +4669,8 @@ impl<'doc> TextExtractor<'doc> {
                 )
             })
             .map(std::sync::Arc::new);
-        self.color_space_plans
+        self.scope
+            .color_space_plans
             .insert(name.to_string(), plan.clone());
         plan
     }
@@ -4702,7 +4680,7 @@ impl<'doc> TextExtractor<'doc> {
     fn resolve_color_space_object(&self, name: &str) -> Option<Object> {
         // Read where they are: the resources and their /ColorSpace
         // dictionary are shared from the object cache, not copied per lookup.
-        let resources = self.resources.as_deref()?;
+        let resources = self.scope.resources.as_deref()?;
         let loaded_resources;
         let res_dict = if let Some(res_ref) = resources.as_reference() {
             loaded_resources = self.document?.load_object_shared(res_ref).ok()?;
@@ -4868,8 +4846,7 @@ impl<'doc> TextExtractor<'doc> {
         // same name is the same font only in the same resources: a form's
         // fonts may give the name the page last selected to another font, and
         // the name selects that one there (ISO 32000-1:2008 §9.3.1, §7.8.3).
-        self.resources_with("Font", &font);
-        let named = self.font_named(&font)?;
+        let named = self.font_named(&font);
         let same_font = {
             let state = self.state_stack.current();
             state.font_size == size
@@ -4918,11 +4895,12 @@ impl<'doc> TextExtractor<'doc> {
     /// parsed once on first use. `None` when it cannot be loaded.
     fn font_name_for_ref(&mut self, font_ref: ObjectRef) -> Option<String> {
         let doc = self.document?;
-        let named = match self.ext_gstate_font_names.get(&font_ref) {
+        let named = match self.scope.ext_gstate_font_names.get(&font_ref) {
             Some(named) => named.clone(),
             None => {
                 crate::work::add(crate::work::Work::FontResourceScans, 1);
                 let fonts = self
+                    .scope
                     .resources
                     .as_deref()
                     .and_then(|r| r.as_dict()?.get("Font").cloned())
@@ -4933,12 +4911,14 @@ impl<'doc> TextExtractor<'doc> {
                         .find(|(_, v)| v.as_reference() == Some(font_ref))
                         .map(|(k, _)| k.clone())
                 });
-                self.ext_gstate_font_names.insert(font_ref, named.clone());
+                self.scope
+                    .ext_gstate_font_names
+                    .insert(font_ref, named.clone());
                 named
             },
         };
         if let Some(name) = named {
-            if self.font_named(&name).ok().flatten().is_some() {
+            if self.font_named(&name).is_some() {
                 return Some(name);
             }
         }
@@ -4979,10 +4959,11 @@ impl<'doc> TextExtractor<'doc> {
         // A resource font already holds the name, built or only named: the
         // graphics state's font takes a name of its own.
         if self
+            .scope
             .fonts
             .get(&name)
             .is_some_and(|f| !Arc::ptr_eq(f, &info))
-            || self.pending_fonts.contains_key(&name)
+            || self.scope.pending_fonts.contains_key(&name)
         {
             name = format!("{name}#{}", font_ref.id);
         }
@@ -4990,109 +4971,125 @@ impl<'doc> TextExtractor<'doc> {
         Some(name)
     }
 
-    /// Add a font to the extractor.
-    ///
-    /// Fonts must be added before processing content streams that reference them.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The font resource name (e.g., "F1", "TT1")
-    /// * `font` - The font information
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # use crate::extractors::TextExtractor;
-    /// # use crate::fonts::FontInfo;
-    /// # fn example(font: FontInfo) {
-    /// let mut extractor = TextExtractor::new();
-    /// extractor.add_font("F1".to_string(), font);
-    /// # }
-    /// ```
-    pub fn add_font(&mut self, name: String, font: FontInfo) {
-        self.set_font(name, Arc::new(font));
-    }
-
-    /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
+    /// Adds a font to the current scope.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
         self.set_font(name, font);
     }
 
-    /// Every change to the font table goes through here or
-    /// [`note_font_change`](Self::note_font_change), so that a form's changes
-    /// are undone when it ends.
     fn set_font(&mut self, name: String, font: Arc<FontInfo>) {
-        self.note_font_change(&name);
-        if self.pending_fonts.remove(&name).is_some() {
-            self.pending_version += 1;
+        if self.scope.pending_fonts.remove(&name).is_some() {
+            self.scope.pending_version += 1;
         }
-        self.fonts.insert(name, font);
+        self.scope.fonts.insert(name, font);
     }
 
-    /// Name `font_ref` under `name`, to be built when content first selects
-    /// it. The font that is current now is built at once: text drawn with it
-    /// by name, without a `Tf` of its own (a form inheriting the page's text
-    /// state), reads it under its new resources.
-    pub(crate) fn add_pending_font(&mut self, name: &str, font_ref: ObjectRef) -> Result<()> {
-        if self.pending_fonts.get(name) == Some(&font_ref) && !self.fonts.contains_key(name) {
-            return Ok(());
-        }
-        self.note_font_change(name);
-        self.fonts.remove(name);
-        self.pending_fonts.insert(name.to_string(), font_ref);
-        self.pending_version += 1;
-        let current = self.state_stack.current().font_name.as_deref() == Some(name);
-        if current {
-            self.font_named(name)?;
-        }
-        Ok(())
+    /// Name `font_ref` under `name`, to be built when content first selects it.
+    pub(crate) fn add_pending_font(&mut self, name: &str, font_ref: ObjectRef) {
+        self.scope.fonts.remove(name);
+        self.scope.pending_fonts.insert(name.to_string(), font_ref);
+        self.scope.pending_version += 1;
     }
 
-    /// The resources with `name` in their `list`: the current ones, or else, as
-    /// other readers do, those of the nearest form that draws this one, or of
-    /// the page.
-    fn resources_with(&mut self, list: &str, name: &str) -> Option<Arc<Object>> {
-        let Some(doc) = self.document.filter(|_| !self.outer_resources.is_empty()) else {
-            return self.resources.clone();
+    /// The resources with `name` in their `list`: the current ones, or else
+    /// those of the nearest scope outside them that has it.
+    fn resources_with(&mut self, list: &'static str, name: &str) -> Option<Arc<Object>> {
+        let is_own = self.outer_scopes.is_empty() || self.names(&self.scope, list, name);
+        let place = match is_own {
+            true => None,
+            false => self.found_outside(list, name, |this, place| {
+                this.names(&this.outer_scopes[place], list, name)
+            }),
         };
-        let has_it = |resources: &Object| {
-            let entries = |resources: &Object| match resources.as_dict()?.get(list)? {
-                Object::Reference(list) => {
-                    let list = doc.load_object_shared(*list).ok()?;
-                    Some(list.as_dict()?.contains_key(name))
-                },
-                list => Some(list.as_dict()?.contains_key(name)),
-            };
-            let has_it = match resources {
-                Object::Reference(resources) => entries(&*doc.load_object_shared(*resources).ok()?),
-                resources => entries(resources),
-            };
-            has_it.filter(|has_it| *has_it)
+        let scope = place.map_or(&self.scope, |place| &self.outer_scopes[place]);
+        scope.resources.clone()
+    }
+
+    /// Whether a scope's resources have `name` in their `list`.
+    fn names(&self, scope: &Scope, list: &str, name: &str) -> bool {
+        let Some(doc) = self.document else {
+            return false;
         };
-        let has_it = |resources: &Object| has_it(resources).is_some();
-        if self.resources.as_deref().is_some_and(has_it) {
-            return self.resources.clone();
-        }
-        let mut outer = self.outer_resources.iter();
-        let place = outer.rposition(|outer| outer.as_deref().is_some_and(has_it));
+        let has_it = |entries: &Object| Some(entries.as_dict()?.contains_key(name));
+        let list = |resources: &Object| {
+            let list = doc.resolve_shared(resources.as_dict()?.get(list)?).ok()?;
+            has_it(&list)
+        };
+        let resources = scope.resources.as_deref();
+        let resources = resources.and_then(|resources| doc.resolve_shared(resources).ok());
+        resources.and_then(|resources| list(&resources)) == Some(true)
+    }
+
+    /// The nearest scope outside the current one that has `name` in its
+    /// `list`, which `has` says of each.
+    fn found_outside(
+        &mut self,
+        list: &'static str,
+        name: &str,
+        mut has: impl FnMut(&mut Self, usize) -> bool,
+    ) -> Option<usize> {
+        let found = self.scope.found_outside.get(list);
+        let place = match found.and_then(|found| found.get(name)) {
+            Some(place) => *place,
+            None => {
+                let mut place = None;
+                for outer in (0..self.outer_scopes.len()).rev() {
+                    budget::spend(NAME_BUDGET_UNITS);
+                    if has(self, outer) {
+                        place = Some(outer);
+                        break;
+                    }
+                }
+                let found = self.scope.found_outside.entry(list).or_default();
+                found.insert(name.to_string(), place);
+                place
+            },
+        };
+        // What none of them has, another page's can
         self.outermost_used = self.outermost_used.min(place.unwrap_or(0));
-        match place {
-            Some(place) => self.outer_resources[place].clone(),
-            None => self.resources.clone(),
-        }
+        place
     }
 
-    /// The font `name` selects: a built one, or one named and not yet built,
-    /// which is built now (through the document's font caches) and kept.
-    /// `None` for a name the resources do not hold or a font that cannot be
-    /// built, which the build reports.
-    fn font_named(&mut self, name: &str) -> Result<Option<Arc<FontInfo>>> {
-        if let Some(font) = self.fonts.get(name) {
-            return Ok(Some(Arc::clone(font)));
+    /// The font that text is in when `name` was the last one selected.
+    fn font(&self, name: &str) -> Option<&Arc<FontInfo>> {
+        self.scope.fonts.get(name).or_else(|| {
+            let found = self.scope.found_outside.get("Font");
+            match found.and_then(|found| found.get(name)) {
+                Some(place) => self.outer_scopes[(*place)?].fonts.get(name),
+                // Selected by what draws this
+                None => {
+                    let mut outer = self.outer_scopes.iter().rev();
+                    outer.find_map(|scope| scope.fonts.get(name))
+                },
+            }
+        })
+    }
+
+    /// The font `name` selects: that of the current scope, or else of the
+    /// nearest one outside it that has it. `None` for a name that none has or a
+    /// font that cannot be built, which the build reports.
+    fn font_named(&mut self, name: &str) -> Option<Arc<FontInfo>> {
+        let own = self.own_font(name);
+        if own.is_some() || self.outer_scopes.is_empty() {
+            return own;
         }
-        let Some(font) = self.build_named(name)? else {
-            return Ok(None);
-        };
+        let place = self.found_outside("Font", name, |this, place| {
+            // Built among the fonts that it's named with
+            std::mem::swap(&mut this.scope, &mut this.outer_scopes[place]);
+            let font = this.own_font(name);
+            std::mem::swap(&mut this.scope, &mut this.outer_scopes[place]);
+            font.is_some()
+        })?;
+        self.outer_scopes[place].fonts.get(name).cloned()
+    }
+
+    /// The font that the current scope has for `name`: a built one, or one named
+    /// and not yet built, which is built now (through the document's font
+    /// caches) and kept.
+    fn own_font(&mut self, name: &str) -> Option<Arc<FontInfo>> {
+        if let Some(font) = self.scope.fonts.get(name) {
+            return Some(Arc::clone(font));
+        }
+        let font = self.build_named(name)?;
         // A composite font built now that may take a cmap does so from the
         // fonts beside it, as the fonts built with the set did (the pass
         // builds the named ones it wants). A font that can only give one is
@@ -5100,9 +5097,9 @@ impl<'doc> TextExtractor<'doc> {
         // the set's pass at each load reads the fonts built since.
         if self.may_take_a_cmap(&font) {
             self.share_truetype_cmaps();
-            return Ok(self.fonts.get(name).cloned());
+            return self.scope.fonts.get(name).cloned();
         }
-        Ok(Some(font))
+        Some(font)
     }
 
     /// Whether `font` is one `share_truetype_cmaps` may give a cmap to,
@@ -5124,6 +5121,7 @@ impl<'doc> TextExtractor<'doc> {
             return true;
         }
         let built_namesakes = self
+            .scope
             .fonts
             .values()
             .filter(|f| f.base_font == font.base_font)
@@ -5142,6 +5140,7 @@ impl<'doc> TextExtractor<'doc> {
         }
         let family = strip_subset_tag(&font.base_font);
         let built_family = self
+            .scope
             .fonts
             .values()
             .filter(|f| strip_subset_tag(&f.base_font) == family)
@@ -5156,8 +5155,8 @@ impl<'doc> TextExtractor<'doc> {
     /// The fonts named and not yet built, each with the `/BaseFont` its
     /// dictionary gives, sorted by name; each dictionary is read once.
     fn named_base_names(&mut self) -> Arc<Vec<(String, String)>> {
-        if let Some((version, listing)) = &self.named_listing {
-            if *version == self.pending_version {
+        if let Some((version, listing)) = &self.scope.named_listing {
+            if *version == self.scope.pending_version {
                 return Arc::clone(listing);
             }
         }
@@ -5165,6 +5164,7 @@ impl<'doc> TextExtractor<'doc> {
             return Arc::default();
         };
         let mut entries: Vec<(String, ObjectRef)> = self
+            .scope
             .pending_fonts
             .iter()
             .map(|(k, r)| (k.clone(), *r))
@@ -5182,120 +5182,30 @@ impl<'doc> TextExtractor<'doc> {
             })
             .collect::<Vec<_>>();
         let listing = Arc::new(listing);
-        self.named_listing = Some((self.pending_version, Arc::clone(&listing)));
+        self.scope.named_listing = Some((self.scope.pending_version, Arc::clone(&listing)));
         listing
     }
 
     /// Build the font `name` names and keep it under that name; `None` when
     /// it is not a named font or cannot be built.
-    fn build_named(&mut self, name: &str) -> Result<Option<Arc<FontInfo>>> {
-        let (Some(&font_ref), Some(doc)) = (self.pending_fonts.get(name), self.document) else {
-            return Ok(None);
+    fn build_named(&mut self, name: &str) -> Option<Arc<FontInfo>> {
+        let (Some(&font_ref), Some(doc)) = (self.scope.pending_fonts.get(name), self.document)
+        else {
+            return None;
         };
         let Some(font) = doc.build_named_font(self, name, font_ref) else {
-            // Reported by the build. The name is dropped through the undo log,
-            // so a form that dropped it gives it back when it ends.
-            self.note_font_change(name);
-            self.pending_fonts.remove(name);
-            self.pending_version += 1;
-            return Ok(None);
+            // Reported by the build
+            self.scope.pending_fonts.remove(name);
+            self.scope.pending_version += 1;
+            return None;
         };
-        // Noted before the named entry goes: a font of the page's built while
-        // a form runs is put back as the page's when the form ends.
         self.set_font(name.to_string(), Arc::clone(&font));
-        Ok(Some(font))
-    }
-
-    /// The fonts the extractor holds and the ones it names to build, for a
-    /// font set the document caches.
-    pub(crate) fn font_slots(&self) -> Vec<(String, crate::document::FontSlot)> {
-        self.fonts
-            .iter()
-            .map(|(k, v)| (k.clone(), crate::document::FontSlot::Built(Arc::clone(v))))
-            .chain(
-                self.pending_fonts
-                    .iter()
-                    .map(|(k, r)| (k.clone(), crate::document::FontSlot::Named(*r))),
-            )
-            .collect()
-    }
-
-    /// Put a cached font set back: built fonts where they are not already
-    /// in place, named ones to be built on selection.
-    pub(crate) fn add_font_slots(
-        &mut self,
-        slots: &[(String, crate::document::FontSlot)],
-    ) -> Result<()> {
-        for (name, slot) in slots {
-            match slot {
-                crate::document::FontSlot::Built(font) => self.add_font_unless_in_place(name, font),
-                crate::document::FontSlot::Named(font_ref) => {
-                    self.add_pending_font(name, *font_ref)?
-                },
-            }
-        }
-        Ok(())
-    }
-
-    /// Remember the font `name` names now, the first time an open form
-    /// changes it.
-    fn note_font_change(&mut self, name: &str) {
-        if let Some(log) = self.font_undo.last_mut() {
-            if !log.iter().any(|(k, _, _)| k == name) {
-                log.push((
-                    name.to_string(),
-                    self.fonts.get(name).cloned(),
-                    self.pending_fonts.get(name).copied(),
-                ));
-            }
-        }
-    }
-
-    /// Open an undo log for a form with fonts of its own.
-    fn begin_form_fonts(&mut self) {
-        self.font_undo.push(Vec::new());
-    }
-
-    /// Put back the fonts the innermost open form changed.
-    fn end_form_fonts(&mut self) {
-        let Some(log) = self.font_undo.pop() else {
-            return;
-        };
-        for (name, before, named) in log.into_iter().rev() {
-            match before {
-                Some(font) => {
-                    self.fonts.insert(name.clone(), font);
-                },
-                None => {
-                    self.fonts.remove(&name);
-                },
-            }
-            match named {
-                Some(font_ref) => {
-                    self.pending_fonts.insert(name, font_ref);
-                },
-                None => {
-                    self.pending_fonts.remove(&name);
-                },
-            }
-            self.pending_version += 1;
-        }
-    }
-
-    /// Put `font` under `name`, unless `name` already selects that very font:
-    /// a cached font set put back on every draw of a form then leaves the
-    /// fonts already in place alone, with no copy of their names, and the
-    /// table ends as it would after putting them back.
-    pub(crate) fn add_font_unless_in_place(&mut self, name: &str, font: &Arc<FontInfo>) {
-        if self.fonts.get(name).is_some_and(|f| Arc::ptr_eq(f, font)) {
-            return;
-        }
-        self.set_font(name.to_string(), Arc::clone(font));
+        Some(font)
     }
 
     /// Share TrueType cmap tables between fonts with matching base font names.
     /// When a CIDFontType2 Identity-H font has no truetype_cmap, borrow from
-    /// another font on the same page: a whole font with no program from any
+    /// another font in the same resources: a whole font with no program from any
     /// font of its family name (ignoring a subset prefix).
     ///
     /// A font that embeds its own program, or that is a subset, takes a cmap
@@ -5329,7 +5239,7 @@ impl<'doc> TextExtractor<'doc> {
                 && (matches!(&font.encoding, crate::fonts::Encoding::Identity)
                     || matches!(&font.encoding, crate::fonts::Encoding::Standard(ref n) if n.contains("Identity")))
         };
-        if !self.fonts.values().any(|f| composite_identity(f)) {
+        if !self.scope.fonts.values().any(|f| composite_identity(f)) {
             return;
         }
         // The fonts named and not yet built, by the name their dictionary
@@ -5340,7 +5250,7 @@ impl<'doc> TextExtractor<'doc> {
             clippy::iter_over_hash_type,
             reason = "a count per name does not depend on visit order"
         )]
-        for font in self.fonts.values() {
+        for font in self.scope.fonts.values() {
             *names.entry(font.base_font.as_str()).or_default() += 1;
         }
         for (_, base) in named.iter() {
@@ -5352,7 +5262,7 @@ impl<'doc> TextExtractor<'doc> {
             clippy::iter_over_hash_type,
             reason = "a count per name does not depend on visit order"
         )]
-        for font in self.fonts.values() {
+        for font in self.scope.fonts.values() {
             *families.entry(strip_subset(&font.base_font)).or_default() += 1;
         }
         for (_, base) in named.iter() {
@@ -5370,7 +5280,7 @@ impl<'doc> TextExtractor<'doc> {
             clippy::iter_over_hash_type,
             reason = "the recipients are each served by their own name below"
         )]
-        for (key, font) in &self.fonts {
+        for (key, font) in &self.scope.fonts {
             if font.subtype != "Type0" {
                 continue;
             }
@@ -5414,7 +5324,7 @@ impl<'doc> TextExtractor<'doc> {
         let mut wanted_confirmed: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         for (key, own_numbering, confirmable) in &recipients {
-            let name = &self.fonts[key].base_font;
+            let name = &self.scope.fonts[key].base_font;
             if *own_numbering {
                 wanted_same.insert(name.clone());
             } else {
@@ -5457,7 +5367,7 @@ impl<'doc> TextExtractor<'doc> {
             clippy::iter_over_hash_type,
             reason = "the donor is chosen by a total order (cmap size, then name), not by visit order"
         )]
-        for font in self.fonts.values() {
+        for font in self.scope.fonts.values() {
             let stripped = strip_subset(&font.base_font);
             let same = wanted_same.contains(&font.base_font);
             let family = wanted_family.contains(stripped);
@@ -5504,7 +5414,7 @@ impl<'doc> TextExtractor<'doc> {
             std::collections::HashMap::new();
 
         for (key, own_numbering, confirmable) in recipients {
-            let Some(recipient) = self.fonts.get(&key) else {
+            let Some(recipient) = self.scope.fonts.get(&key) else {
                 continue;
             };
             let donor = if own_numbering {
@@ -5530,12 +5440,11 @@ impl<'doc> TextExtractor<'doc> {
                     .get(strip_subset(&recipient.base_font))
                     .map(|(_, _, d)| Arc::clone(d))
             };
-            self.note_font_change(&key);
             let Some(donor) = donor else {
                 continue;
             };
             let document = self.document;
-            let Some(font_arc) = self.fonts.get_mut(&key) else {
+            let Some(font_arc) = self.scope.fonts.get_mut(&key) else {
                 continue;
             };
             let donor = &donor;
@@ -5800,7 +5709,7 @@ impl<'doc> TextExtractor<'doc> {
                 Some(glued) => glued,
                 None => self.span_fonts.get(span.sequence).and_then(Option::as_ref),
             }
-            .or_else(|| self.fonts.get(&span.font_name));
+            .or_else(|| self.scope.fonts.get(&span.font_name));
             span.provenance = font.map(|f| f.best_mapping_provenance());
             if let Some(f) = font.filter(|f| !f.base_font.is_empty()) {
                 span.font_name.clone_from(&f.base_font);
@@ -8054,8 +7963,7 @@ impl<'doc> TextExtractor<'doc> {
             // merge branch we consult a more honest gap to decide whether
             // a space is warranted.
             let reliable_widths = self
-                .fonts
-                .get(&current.font_name)
+                .font(&current.font_name)
                 .map(|f| f.advances_are_exact_given(|| run.all_listed))
                 .unwrap_or(true);
             let space_gap = corrected_space_gap(
@@ -8418,7 +8326,7 @@ impl<'doc> TextExtractor<'doc> {
                         space_gap,
                         current.font_size,
                         &current.font_name,
-                        &self.fonts,
+                        &self.scope.fonts,
                         tj_offset_triggered_override,
                         &self.merging_config,
                         Some(&current.bbox),
@@ -8465,7 +8373,7 @@ impl<'doc> TextExtractor<'doc> {
                     // Half the font's space advance: the geometric word
                     // threshold, before the kerning guard's adjustments for a
                     // change of size or a ligature.
-                    let under_half_a_space = self.fonts.get(&current.font_name).is_none_or(|f| {
+                    let under_half_a_space = self.font(&current.font_name).is_none_or(|f| {
                         gap < f.get_space_glyph_width() / 1000.0 * current.font_size * 0.5
                     });
                     if Self::narrow_gap_rescue_applies(
@@ -11070,7 +10978,7 @@ impl<'doc> TextExtractor<'doc> {
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
         // Check cache first (O(1) lookup)
-        if let Some(cached) = self.cached_xobject_refs.get(name) {
+        if let Some(cached) = self.scope.xobject_refs.get(name) {
             return Ok(*cached);
         }
 
@@ -11115,12 +11023,13 @@ impl<'doc> TextExtractor<'doc> {
         };
 
         let is_own = self
+            .scope
             .resources
             .as_ref()
             .is_some_and(|own| Arc::ptr_eq(own, &resources));
         if !is_own {
             let of = xobject_dict.get(name).and_then(Object::as_reference);
-            self.cached_xobject_refs.insert(name.to_string(), of);
+            self.scope.xobject_refs.insert(name.to_string(), of);
             return Ok(of);
         }
 
@@ -11132,11 +11041,11 @@ impl<'doc> TextExtractor<'doc> {
         )]
         for (key, val) in xobject_dict.iter() {
             let obj_ref = val.as_reference();
-            self.cached_xobject_refs.insert(key.clone(), obj_ref);
+            self.scope.xobject_refs.insert(key.clone(), obj_ref);
         }
 
         // Return the requested name
-        Ok(self.cached_xobject_refs.get(name).copied().flatten())
+        Ok(self.scope.xobject_refs.get(name).copied().flatten())
     }
 
     /// Glyphs smaller than anything can resolve, in points.
@@ -11304,7 +11213,7 @@ impl<'doc> TextExtractor<'doc> {
                                 let effective_font_size = font_size * combined.across_axis_scale();
 
                                 // Get font for determining weight
-                                let font = font_name.as_ref().and_then(|name| self.fonts.get(name));
+                                let font = font_name.as_ref().and_then(|name| self.font(name));
                                 // A Type 3 font's own em, where its matrix sets one.
                                 let effective_font_size = font.map_or(effective_font_size, |f| {
                                     f.drawn_size(font_size, effective_font_size)
@@ -11327,7 +11236,7 @@ impl<'doc> TextExtractor<'doc> {
                                 let (_r, _g, _b) = fill_color_rgb;
                                 let is_italic_space = font_name
                                     .as_ref()
-                                    .and_then(|name| self.fonts.get(name))
+                                    .and_then(|name| self.font(name))
                                     .map(|font| font.is_italic())
                                     .unwrap_or(false);
                                 // The font's name (§9.6.2 `/BaseFont`), as the
@@ -12104,6 +12013,7 @@ impl<'doc> TextExtractor<'doc> {
     /// for this.
     fn report_cut_tounicode_cmaps(&mut self) {
         let mut cut: Vec<String> = self
+            .scope
             .fonts
             .values()
             .filter(|f| {
@@ -12153,7 +12063,7 @@ impl<'doc> TextExtractor<'doc> {
 
     /// The form XObject whose resource dictionary is being loaded.
     pub(crate) fn resource_scope_form(&self) -> Option<&str> {
-        self.resource_scope_form.as_deref()
+        self.scope.form.as_deref()
     }
 
     /// Count an unreadable resource and, for the first, keep the error a
@@ -12205,7 +12115,7 @@ impl<'doc> TextExtractor<'doc> {
             return;
         }
         let page = self.diagnostic_page();
-        let where_ = match &self.resource_scope_form {
+        let where_ = match &self.scope.form {
             Some(form) => format!("the /Font dictionary of form XObject /{form}"),
             None => "the page's /Resources /Font dictionary".to_string(),
         };
@@ -12604,21 +12514,9 @@ impl<'doc> TextExtractor<'doc> {
                     },
                 };
 
-                // Only save/restore fonts+resources when XObject has its own Resources.
-                // Avoids expensive HashMap clone for XObjects that inherit page fonts.
                 let has_own_resources = own_resources.is_some();
-
-                let saved_fonts;
-                let saved_xobj_cache;
-                let mut saved_form_scope = None;
-
-                if let Some(xobj_res) = own_resources {
-                    self.begin_form_fonts();
-                    saved_fonts = true;
-                    saved_xobj_cache = Some(std::mem::take(&mut self.cached_xobject_refs));
-                    saved_form_scope = Some(self.resource_scope_form.replace(name.to_string()));
-
-                    if let Err(e) = doc.load_fonts(&xobj_res, self) {
+                if let Some(own) = own_resources {
+                    if let Err(e) = self.open_scope(own, name) {
                         log::warn!(
                             "Failed to load fonts for Form XObject '{}': {}, using page fonts",
                             name,
@@ -12636,14 +12534,6 @@ impl<'doc> TextExtractor<'doc> {
                             "7.8.3",
                         );
                     }
-
-                    self.outer_resources.push(self.resources.replace(xobj_res));
-                    self.color_space_plans.clear();
-                    self.ext_gstate_font_names.clear();
-                    self.device_cmyk_transform = None;
-                } else {
-                    saved_fonts = false;
-                    saved_xobj_cache = None;
                 }
 
                 // Track span count for result caching
@@ -12873,7 +12763,7 @@ impl<'doc> TextExtractor<'doc> {
                 let recordable_under_filters = !has_filters
                     || (!hid
                         && crate::extractors::warnings::warnings_raised() == warnings_at_entry);
-                let is_whole = self.outermost_used >= self.outer_resources.len();
+                let is_whole = self.outermost_used >= self.outer_scopes.len();
                 self.outermost_used = self.outermost_used.min(outermost_before);
                 if has_own_resources
                     && is_whole
@@ -12930,10 +12820,6 @@ impl<'doc> TextExtractor<'doc> {
                 if let Some(state) = state_before_form {
                     *self.state_stack.current_mut() = state;
                 }
-                // Restore fonts, resources, and XObject cache only if saved
-                if saved_fonts {
-                    self.end_form_fonts();
-                }
                 // The font in use is the restored state's: the font object
                 // current at the `Do`, not the one its name selects in the
                 // form's fonts (or the page's, when the font was itself
@@ -12941,17 +12827,8 @@ impl<'doc> TextExtractor<'doc> {
                 self.saved_fonts
                     .retain(|(level, _)| *level <= depth_before_form);
                 self.cached_current_font = font_before_form;
-                if saved_fonts {
-                    self.resources = self.outer_resources.pop().flatten();
-                    self.color_space_plans.clear();
-                    self.ext_gstate_font_names.clear();
-                    self.device_cmyk_transform = None;
-                }
-                if let Some(cache) = saved_xobj_cache {
-                    self.cached_xobject_refs = cache;
-                }
-                if let Some(scope) = saved_form_scope {
-                    self.resource_scope_form = scope;
+                if has_own_resources {
+                    self.close_scope();
                 }
                 // Re-evaluate ink exclusion against the restored color space
                 // and resources. The XObject may have set an excluded ink that
@@ -13233,7 +13110,7 @@ impl<'doc> TextExtractor<'doc> {
                     // which only the primary mode reads
                     let is_read = self.word_boundary_mode == WordBoundaryMode::Primary;
                     if let Some(name) = font_name.as_ref().filter(|_| is_read) {
-                        if let Some(font) = self.fonts.get(name) {
+                        if let Some(font) = self.font(name).cloned() {
                             // The detector works on Unicode, so it records the
                             // code's character rather than the code.
                             let decode = |cid: u32, nbytes: usize| -> (u32, f32) {
@@ -13252,7 +13129,7 @@ impl<'doc> TextExtractor<'doc> {
                             // Read once per code in span mode; the look ahead
                             // records nothing (see below), and character mode's
                             // run is undone and decodes afresh.
-                            let key = Arc::as_ptr(font) as usize;
+                            let key = Arc::as_ptr(&font) as usize;
                             // A bounded cache: a page's forms can bring fonts of
                             // their own, and an entry keeps its font alive, so
                             // the memo is emptied rather than let grow past a
@@ -13267,7 +13144,7 @@ impl<'doc> TextExtractor<'doc> {
                                 &mut self
                                     .tj_prepass_memo
                                     .entry(key)
-                                    .or_insert_with(|| (Arc::clone(font), Box::new([None; 256])))
+                                    .or_insert_with(|| (Arc::clone(&font), Box::new([None; 256])))
                                     .1
                             });
                             // One record per character code, not per byte: a
@@ -13278,7 +13155,7 @@ impl<'doc> TextExtractor<'doc> {
                             // records what it finds; this look ahead records
                             // nothing, so a code is counted once.
                             let lookahead = crate::fonts::font_dict::CidGuessScope::begin();
-                            for (cid, nbytes) in TextCharIter::new(s, Some(font)) {
+                            for (cid, nbytes) in TextCharIter::new(s, Some(&font)) {
                                 let (char_code, glyph_width) = match memo.as_mut() {
                                     Some(memo) if nbytes == 1 && cid < 256 => *memo[cid as usize]
                                         .get_or_insert_with(|| decode(cid, nbytes)),
@@ -13706,7 +13583,7 @@ impl<'doc> TextExtractor<'doc> {
                 // string has more chars than the cluster (e.g. ligature
                 // expansion `fi` → "fi"), use the first decoded char as
                 // a representative since they share the same source x.
-                let font_for_cluster = state.font_name.as_ref().and_then(|n| self.fonts.get(n));
+                let font_for_cluster = state.font_name.as_ref().and_then(|n| self.font(n));
                 let mut chars_with_x: Vec<(char, f32)> = Vec::with_capacity(cluster.len());
                 // These codes were decoded and counted when shown; this
                 // second look records nothing.
@@ -13747,7 +13624,7 @@ impl<'doc> TextExtractor<'doc> {
 
         // Step 4: Determine font weight
         let font_weight = if let Some(font_name) = state.font_name.as_ref() {
-            if let Some(font) = self.fonts.get(font_name) {
+            if let Some(font) = self.font(font_name) {
                 if font.is_bold() {
                     FontWeight::Bold
                 } else {
@@ -13764,7 +13641,7 @@ impl<'doc> TextExtractor<'doc> {
         let is_italic = state
             .font_name
             .as_ref()
-            .and_then(|name| self.fonts.get(name))
+            .and_then(|name| self.font(name))
             .map(|font| font.is_italic())
             .unwrap_or(false);
 
@@ -13822,7 +13699,7 @@ impl<'doc> TextExtractor<'doc> {
             caps: state
                 .font_name
                 .as_ref()
-                .and_then(|n| self.fonts.get(n))
+                .and_then(|n| self.font(n))
                 .and_then(|f| f.flags)
                 .map_or(crate::model::FontCaps::None, crate::model::FontCaps::from_flags),
             clipped: false,
@@ -14740,10 +14617,7 @@ impl<'doc> TextExtractor<'doc> {
         // would merge them (the pipeline's merge asks the weights to agree),
         // the HTML emitter found nothing to grade in a space, and every word
         // of the heading became a heading element of its own.
-        let space_font = state
-            .font_name
-            .as_ref()
-            .and_then(|name| self.fonts.get(name));
+        let space_font = state.font_name.as_ref().and_then(|name| self.font(name));
         let is_italic_space = space_font.map(|font| font.is_italic()).unwrap_or(false);
         let font_weight_space = match space_font {
             Some(font) if font.is_bold() => FontWeight::Bold,
@@ -14830,7 +14704,7 @@ impl<'doc> TextExtractor<'doc> {
             caps: state
                 .font_name
                 .as_ref()
-                .and_then(|n| self.fonts.get(n))
+                .and_then(|n| self.font(n))
                 .and_then(|f| f.flags)
                 .map_or(crate::model::FontCaps::None, crate::model::FontCaps::from_flags),
             clipped: false,

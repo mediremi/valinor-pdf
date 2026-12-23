@@ -1039,7 +1039,13 @@ impl FontInfo {
     }
 
     /// Set the TrueType cmap directly (used by share_truetype_cmaps and tests).
+    /// What was read without it is forgotten: this may be a copy of a font that
+    /// has already been used, and the two mustn't share what they read either.
     pub fn set_truetype_cmap(&mut self, cmap: Option<TrueTypeCMap>) {
+        self.glyph_tables.byte_chars = ByteChars::default();
+        self.glyph_tables.unicode = UnicodeTable::default();
+        self.glyph_tables.unicode_overflow = Arc::default();
+        self.cid_unicode_guessed = std::sync::OnceLock::new();
         self.truetype_cmap = std::sync::OnceLock::new();
         if let Some(c) = cmap {
             let _ = self.truetype_cmap.set(Some(c));

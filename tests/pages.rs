@@ -716,3 +716,143 @@ fn a_form_is_not_drawn_within_itself() {
         }
     }
 }
+
+/// A TrueType font with a glyph for each of `letters`, from glyph 1.
+fn truetype(letters: &str) -> Vec<u8> {
+    let numbers = |numbers: &[u16]| numbers.iter().flat_map(|n| n.to_be_bytes()).collect();
+    let mut head = vec![0u16; 27];
+    (head[0], head[6], head[7], head[9]) = (1, 0x5F0F, 0x3CF5, 1000);
+    let mut hhea = vec![0; 18];
+    (hhea[0], hhea[2], hhea[17]) = (1, 800, 1);
+    let glyphs = letters.len() as u16 + 1;
+    // One table of characters: from the first of them, the glyph of each
+    let first = *letters.as_bytes().iter().min().unwrap();
+    let last = *letters.as_bytes().iter().max().unwrap();
+    let glyph_of = |c: u8| {
+        letters
+            .bytes()
+            .position(|l| l == c)
+            .map_or(0, |i| i as u16 + 1)
+    };
+    let count = u16::from(last - first) + 1;
+    let mut cmap = vec![
+        0,
+        1,
+        3,
+        1,
+        0,
+        12,
+        6,
+        10 + 2 * count,
+        0,
+        u16::from(first),
+        count,
+    ];
+    cmap.extend((first..=last).map(glyph_of));
+    let tables: [(&[u8], Vec<u8>); 5] = [
+        (b"cmap", numbers(&cmap)),
+        (b"head", numbers(&head)),
+        (b"hhea", numbers(&hhea)),
+        (b"hmtx", numbers(&[500, 0].repeat(glyphs.into()))),
+        (b"maxp", numbers(&[0, 0x5000, glyphs])),
+    ];
+    let mut font = numbers(&[1, 0, tables.len() as u16, 0, 0, 0]);
+    let mut data: Vec<u8> = Vec::new();
+    for (tag, table) in &tables {
+        let start = 12 + 16 * tables.len() + data.len();
+        font.extend([tag, &[0; 4][..]].concat());
+        font.extend((start as u32).to_be_bytes());
+        font.extend((table.len() as u32).to_be_bytes());
+        data.extend(table);
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+    font.extend(data);
+    font
+}
+
+/// Without a map of its characters, a font is read with that of another of its
+/// name, but only if they're named together: one page's isn't kept for the
+/// next, and what a form has isn't read with what its page does.
+#[test]
+fn a_font_takes_the_characters_only_of_those_beside_it() {
+    let program = |of: usize| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /Foo /FirstChar 97 /LastChar 97 \
+             /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor \
+             /FontName /Foo /Flags 32 /FontFile2 {of} 0 R >> >>"
+        )
+    };
+    let without = "<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-H \
+                   /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo \
+                   /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+                   >>] >>";
+    let read = |pages_fonts: &str, beside: &str| -> Vec<String> {
+        let contents: Vec<&str> = pages_fonts.chars().map(|_| "/X Do").collect();
+        let mut objects = objects(&contents);
+        let first = objects.len() + 1;
+        for (i, font) in pages_fonts.chars().enumerate() {
+            objects[3 + 2 * i] = format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 {} 0 R \
+                 >> /XObject << /X {} 0 R >> >> >>",
+                5 + 2 * i,
+                first + usize::from(font == 'b'),
+                first + 5
+            )
+            .into_bytes();
+        }
+        objects.push(program(first + 2).into_bytes());
+        objects.push(program(first + 3).into_bytes());
+        objects.push(stream("", &truetype("uno")));
+        objects.push(stream("", &truetype("dos")));
+        objects.push(without.as_bytes().to_vec());
+        let beside = beside.replace("BESIDE", &format!("{first} 0 R"));
+        let entries = format!(
+            "/Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F9 {} 0 R {beside} >> >>",
+            first + 4
+        );
+        objects.push(stream(&entries, b"BT /F9 12 Tf 72 700 Td <000100020003> Tj ET"));
+        trimmed(pdf(&objects))
+    };
+    for of_pages in ["aaabb", "bbbaa", "a", "b"] {
+        for page in read(of_pages, "/F2 BESIDE") {
+            assert_eq!(page, "uno", "{of_pages}");
+        }
+        let alone = read(of_pages, "");
+        assert!(alone.iter().all(|page| *page == alone[0]), "{alone:?}");
+        assert!(!["uno", "dos"].contains(&&*alone[0]), "{alone:?}");
+    }
+}
+
+/// Each name is only looked for once in what draws a form, however many times
+/// it's used.
+#[test]
+fn a_name_that_a_deep_form_lacks_costs_little() {
+    let depth = 98;
+    let mut objects = objects(&["/X Do"]);
+    objects[3] = b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources \
+        << /Font << /F1 3 0 R >> /XObject << /X 6 0 R >> >> >>"
+        .to_vec();
+    // The resources of each are an object of their own, after it, and list
+    // what they have in another
+    let list = 6 + 2 * depth;
+    for i in 1..=depth {
+        let form = format!("/Subtype /Form /BBox [0 0 612 792] /Resources {} 0 R", 5 + 2 * i);
+        let (content, name) = if i < depth {
+            ("/X Do".to_string(), format!("/X {} 0 R", 6 + 2 * i))
+        } else {
+            let lacking = "/N 1 Tf /F1 1 Tf /M gs ".repeat(300_000);
+            (format!("BT {lacking} ET {}", text("uno")), String::new())
+        };
+        objects.push(stream(&form, content.as_bytes()));
+        let lists = format!("/Font {list} 0 R /ExtGState {list} 0 R /XObject << {name} >>");
+        objects.push(format!("<< {lists} >>").into_bytes());
+    }
+    objects.push(b"<< /Q 3 0 R >>".to_vec());
+    let whole = pdf(&objects);
+    let start = std::time::Instant::now();
+    // As much of a stack as the program has
+    let reader = std::thread::Builder::new().stack_size(256 << 20);
+    let read = reader.spawn(move || trimmed(whole)).unwrap();
+    assert_eq!(read.join().unwrap(), ["uno"]);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}

@@ -2104,9 +2104,9 @@ fn test_an_operators_raised_limit_still_snaps_beside_its_body_run() {
 #[test]
 fn test_extractor_set_resources() {
     let mut extractor = TextExtractor::new();
-    assert!(extractor.resources.is_none());
+    assert!(extractor.scope.resources.is_none());
     extractor.set_resources(Object::Null);
-    assert!(extractor.resources.is_some());
+    assert!(extractor.scope.resources.is_some());
 }
 
 // ========================================================================
