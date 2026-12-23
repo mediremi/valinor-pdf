@@ -434,6 +434,22 @@ fn words_hyphenated_in_a_tagged_pdf_are_whole() {
     }
 }
 
+/// A mark of UTF-8 is two letters in the encodings that aren't it.
+#[test]
+fn text_in_chinese_can_start_as_utf_8_does() {
+    let encodings = [
+        "/Subtype /TrueType /BaseFont /Song-GB2312",
+        "/Subtype /Type0 /BaseFont /Song \
+         /Encoding /GBK-EUC-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont \
+         /Song /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>]",
+    ];
+    for encoding in encodings {
+        let mut objects = objects(&["BT /F1 12 Tf 72 700 Td <EFBBBFE6> Tj ET"]);
+        objects[2] = format!("<< /Type /Font {encoding} >>").into_bytes();
+        assert_eq!(trimmed(pdf(&objects)), ["\u{9518}\u{630E}"], "{encoding}");
+    }
+}
+
 #[test]
 fn text_far_from_any_page_takes_no_time() {
     let far = "BT /F1 4294967296 Tf 1 0 0 1 9000000000 9000000000 Tm (b) Tj ET";

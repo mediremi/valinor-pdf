@@ -2753,7 +2753,7 @@ impl TjBuffer {
                 // a guess about the string overrode an explicit /Differences
                 // just below.
                 if crate::fonts::unicode_decode::font_declares_gb_codepage(font) {
-                    let (decoded, _, had_errors) = encoding_rs::GBK.decode(bytes);
+                    let (decoded, had_errors) = encoding_rs::GBK.decode_without_bom_handling(bytes);
                     if !had_errors && !decoded.contains('\u{FFFD}') {
                         for ch in decoded.chars() {
                             self.unicode.push(ch);
@@ -13949,7 +13949,7 @@ impl<'doc> TextExtractor<'doc> {
                 // string, which is the rule the /Differences guard below
                 // states in the same words.
                 if crate::fonts::unicode_decode::font_declares_gb_codepage(font) {
-                    let (decoded, _, had_errors) = encoding_rs::GBK.decode(text);
+                    let (decoded, had_errors) = encoding_rs::GBK.decode_without_bom_handling(text);
                     if !had_errors && !decoded.contains('\u{FFFD}') {
                         let width_table = font.get_byte_to_width_table();
                         let widths = gbk_char_widths(
@@ -14276,7 +14276,7 @@ impl<'doc> TextExtractor<'doc> {
                 // branch. The width must be accumulated the same way the text
                 // is decoded, so the pair is handled together here.
                 if crate::fonts::unicode_decode::font_declares_gb_codepage(font) {
-                    let (decoded, _, had_errors) = encoding_rs::GBK.decode(text);
+                    let (decoded, had_errors) = encoding_rs::GBK.decode_without_bom_handling(text);
                     if !had_errors && !decoded.contains('\u{FFFD}') {
                         let width_table = font.get_byte_to_width_table();
                         let widths = gbk_char_widths(

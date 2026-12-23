@@ -7804,7 +7804,7 @@ fn shift_jis_to_unicode(code: u16) -> Option<char> {
     } else {
         vec![(code >> 8) as u8, (code & 0xFF) as u8]
     };
-    let (decoded, _, had_errors) = encoding_rs::SHIFT_JIS.decode(&bytes);
+    let (decoded, had_errors) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&bytes);
     if had_errors {
         return None;
     }
@@ -9590,7 +9590,7 @@ fn decode_cjk_raw_charcode(
         let lo = char_code & 0xFF;
         if (0x21..=0x7E).contains(&hi) && (0x21..=0x7E).contains(&lo) {
             let euc = [(hi | 0x80) as u8, (lo | 0x80) as u8];
-            let (decoded, _, errors) = encoding_rs::EUC_JP.decode(&euc);
+            let (decoded, errors) = encoding_rs::EUC_JP.decode_without_bom_handling(&euc);
             if !errors {
                 let r = decoded.replace('\u{FFFD}', "");
                 if !r.is_empty() {
@@ -9637,7 +9637,7 @@ fn decode_cjk_raw_charcode(
         &two[..]
     };
 
-    let (decoded, _, errors) = enc.decode(bytes);
+    let (decoded, errors) = enc.decode_without_bom_handling(bytes);
     if errors {
         return None;
     }

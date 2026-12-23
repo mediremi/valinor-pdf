@@ -211,7 +211,7 @@ pub(crate) fn name_declares_gb_codepage(font: &FontInfo) -> bool {
     if bytes.len() < 2 || bytes.is_ascii() {
         return false;
     }
-    let (decoded, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+    let (decoded, had_errors) = encoding_rs::GBK.decode_without_bom_handling(&bytes);
     !had_errors
         && decoded
             .chars()
