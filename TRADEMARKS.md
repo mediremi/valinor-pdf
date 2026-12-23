@@ -49,7 +49,8 @@ A **different name** means one that does not contain "PDFOxide", "pdf_oxide" or
 is not a different name; `acme-pdf` is. This is a clarification of the existing
 rule, and it applies going forward.
 
-[FORKS.md](FORKS.md) collects what a fork needs to know in one place — licence
+PDFOxide's
+[FORKS.md](https://github.com/yfedoseev/pdf_oxide/blob/main/FORKS.md) collects what a fork needs to know in one place — licence
 obligations, naming, and what to expect from this project afterwards. We do not
 keep a register of forks and do not rank or endorse them.
 
