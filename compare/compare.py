@@ -799,8 +799,8 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
     if status != 0:
         differences.append("range: qpdf finds something wrong in ours")
     # A damaged image can have any other part of the file in it
-    # and so can what the damage says is a page's content
-    for content in re.findall(rb"/Contents (\d+) 0 R", plain):
+    # and so can what the damage says is a page's content, or a font's map
+    for content in re.findall(rb"/(?:Contents|CIDToGIDMap|Encoding|ToUnicode|UseCMap) (\d+) 0 R", plain):
         plain = re.sub(rb"(\n%s 0 obj\n<<.*?\nstream\n).*?(?=\nendstream)" % content, rb"\1", plain, count=1, flags=re.S)
     plain = re.sub(rb"(\nstream\n.{,20}).*?\nendstream", rb"\1", plain, flags=re.S)
     if re.search(MORE_THAN_PAGES, plain) or re.search(MORE_IN_CATALOG, plain, re.S):
