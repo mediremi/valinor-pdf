@@ -4,131 +4,55 @@
 //! scripts, links or description. So it's made by copying what's
 //! known to draw, not by leaving out what's known to do something else.
 
+mod roles;
+
+use crate::extractors::forms::field_flags;
+use crate::notes::{self, Notes};
 use crate::object::{Object, ObjectRef};
-use crate::{Error, PdfDocument, Result};
+use crate::optional_content::KnownLayers;
+use crate::{budget, Error, PdfDocument, Result};
+use roles::{Role, LISTS};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::Arc;
 
 type Dictionary = HashMap<String, Object>;
 
 /// What a page has that draws it (ISO 32000-1 Table 30), besides its resources
 /// and annotations.
-const PAGE_KEYS: [&str; 6] = [
-    "MediaBox", "CropBox", "Rotate", "UserUnit", "Contents", "Group",
+const PAGE_KEYS: [(&str, Role); 6] = [
+    ("MediaBox", Role::Plain),
+    ("CropBox", Role::Plain),
+    ("Rotate", Role::Plain),
+    ("UserUnit", Role::Plain),
+    ("Contents", Role::Content),
+    ("Group", Role::Group),
 ];
 
-/// What an annotation has that draws it (Tables 164 to 182): a drawing of its
-/// own, in `AP`, or what a reader makes one of if it has none, or one that a
-/// reader doesn't use, as some don't for a highlight.
-const ANNOTATION_KEYS: [&str; 21] = [
-    "Subtype",
-    "Rect",
-    "F",
-    "OC",
-    "AP",
-    "AS",
-    "BE",
-    "BS",
-    "Border",
-    "C",
-    "CA",
-    "CL",
-    "IC",
-    "InkList",
-    "L",
-    "LE",
-    "Q",
-    "QuadPoints",
-    "RD",
-    "Rotate",
-    "Vertices",
-];
+/// What says how a form's field is drawn, itself or through its parents (Tables
+/// 220, 222, 228 and 229).
+const FIELD_KEYS: [&str; 5] = ["FT", "DA", "Q", "Ff", "MaxLen"];
 
-/// What an annotation says, which only shows if it has no drawing.
-const ANNOTATION_TEXTS: [&str; 3] = ["Contents", "DA", "DS"];
-
-/// What a form's field has that draws its value, itself or through its parents
-/// (Tables 220, 222 and 228 to 231).
-const FIELD_KEYS: [&str; 10] = ["FT", "V", "DA", "Q", "Ff", "MaxLen", "Opt", "TI", "I", "DS"];
-
-/// The flags of an annotation that isn't shown (Table 165): `Hidden` and
-/// `NoView`.
-const NOT_SHOWN: i64 = 1 << 1 | 1 << 5;
-
-/// What a layer has besides its name (Table 98). How it's used says who made
-/// it, and only matters to what the pages aren't made for.
-const LAYER_KEYS: [&str; 3] = ["Type", "Name", "Intent"];
-
-/// What describes a thing with a type, such as a font, rather than drawing it.
-const DESCRIPTIONS: [&str; 4] = ["AF", "LastModified", "Metadata", "PieceInfo"];
+/// A field's value (Tables 220, 222 and 231), which a reader draws if it has no
+/// drawing.
+const VALUE_KEYS: [&str; 5] = ["V", "Opt", "TI", "I", "DS"];
 
 /// How many parents a field has at most.
 const MAX_FIELD_PARENTS: usize = 32;
-
-/// Annotations that only show where there's something else to open. A link
-/// isn't one of them, as it can have a border.
-const ANNOTATIONS_LEFT_OUT: [&str; 8] = [
-    "Popup",
-    "FileAttachment",
-    "Sound",
-    "Movie",
-    "Screen",
-    "3D",
-    "RichMedia",
-    "TrapNet",
-];
-
-/// What a stream's dictionary may have that isn't for drawing: its data in
-/// another file, another PDF's page, and descriptions of it.
-const STREAM_KEYS_LEFT_OUT: [&str; 13] = [
-    "Length",
-    "F",
-    "FFilter",
-    "FDecodeParms",
-    "Ref",
-    "OPI",
-    "AF",
-    "Metadata",
-    "PieceInfo",
-    "LastModified",
-    "StructParent",
-    "StructParents",
-    "Measure",
-];
-
-/// Things that a page's drawing never needs, wherever a file may have put them.
-const TYPES_LEFT_OUT: [&str; 16] = [
-    "Action",
-    "Annot",
-    "Catalog",
-    "DocTimeStamp",
-    "EmbeddedFile",
-    "F",
-    "Filespec",
-    "Metadata",
-    "ObjStm",
-    "Outlines",
-    "Page",
-    "Pages",
-    "Sig",
-    "StructElem",
-    "StructTreeRoot",
-    "XRef",
-];
-
-/// The resources that a page keeps only if it uses them, which are what can be
-/// large.
-const NAMED: [&str; 2] = ["Font", "XObject"];
-
-/// More objects than any document's drawings have.
-const MAX_OBJECTS: usize = 1_000_000;
 
 /// How many bytes a stream has at least to be worth compressing.
 const LEAST_COMPRESSED: usize = 200;
 
 /// How deep arrays and dictionaries go inside each other.
 const MAX_DEPTH: usize = 64;
+
+/// What each byte that isn't a stream's takes of the document's budget, as
+/// anything that's shared can be written for each that uses it.
+const BYTE_BUDGET_UNITS: usize = 50;
+
+/// What it takes to look at a drawing once more.
+const DRAWING_BUDGET_UNITS: usize = 200;
 
 /// The pages from `first` to `last`, counting from 0.
 pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result<Vec<u8>> {
@@ -138,7 +62,11 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
         offsets: Vec::new(),
         numbers: HashMap::new(),
         queue: VecDeque::new(),
-        layers: layers_of(document),
+        hidden: document.default_off_layers(),
+        layers: KnownLayers::default(),
+        shown_layer: None,
+        hidden_layer: None,
+        makes_drawings: document.acroform_needs_appearances(),
         fields: Vec::new(),
         unwritten_fields: Vec::new(),
         borrowed: HashMap::new(),
@@ -180,12 +108,11 @@ pub(crate) fn write(document: &PdfDocument, first: usize, last: usize) -> Result
     if let Some(form) = writer.form() {
         entries.push(("AcroForm", form));
     }
-    if let Some(layers) = writer.layers() {
+    writer.write_queued()?;
+    if let Some(layers) = writer.write_layers()? {
         entries.push(("OCProperties", layers));
     }
-    let root = dictionary(entries);
-    writer.object(catalog, &root)?;
-    writer.write_queued()?;
+    writer.object(catalog, &dictionary(entries))?;
     writer.finish(catalog)
 }
 
@@ -194,40 +121,47 @@ struct Writer<'a> {
     out: Vec<u8>,
     /// Where each object starts, from object 1.
     offsets: Vec<Option<usize>>,
-    /// The number here of each object of the document that's needed.
-    numbers: HashMap<ObjectRef, usize>,
+    /// The number here of each object of the document that's needed, as each
+    /// of the things that it is.
+    numbers: HashMap<(ObjectRef, Role), usize>,
     /// Those of them that aren't written yet.
-    queue: VecDeque<(ObjectRef, usize)>,
-    /// The document's layers, which can be without a type of their own.
-    layers: HashSet<ObjectRef>,
+    queue: VecDeque<(ObjectRef, Role, usize)>,
+    /// The layers that the document hides.
+    hidden: HashSet<String>,
+    layers: KnownLayers,
+    /// The numbers of the only two layers here: whether something shows is
+    /// worked out for the whole document, as readers don't agree on how.
+    shown_layer: Option<usize>,
+    hidden_layer: Option<usize>,
+    /// Whether readers make the drawings of the form's fields again.
+    makes_drawings: bool,
     /// The numbers of the pages' form fields.
     fields: Vec<usize>,
     unwritten_fields: Vec<(usize, Object)>,
-    /// What each form, font, pattern or mask seen so far takes from a page's
-    /// resources, as the pages of a document can share many.
+    /// What each form, font, pattern or mask seen so far takes from the
+    /// resources of what draws it, as a document's pages can share many.
     borrowed: HashMap<ObjectRef, Rc<Borrowed>>,
     /// The names in the content of each form and glyph seen so far.
     names: HashMap<ObjectRef, Rc<HashSet<String>>>,
 }
 
-/// A name in one of the lists in [`NAMED`]: each can have its own.
+/// A name in one of the lists in [`LISTS`]: each can have its own.
 type Named = (&'static str, String);
 
 /// `names`, each of which can be in any of the lists.
-fn in_any_list(names: HashSet<String>) -> HashSet<Named> {
+fn in_any_list(names: &HashSet<String>) -> impl Iterator<Item = Named> + '_ {
     names
-        .into_iter()
-        .flat_map(|name| NAMED.map(|kind| (kind, name.clone())))
-        .collect()
+        .iter()
+        .flat_map(|name| LISTS.map(|(list, _)| (list, name.clone())))
 }
 
-/// What draws with resources that aren't its own needs from a page's.
+/// What draws with resources that aren't its own needs from its user's.
 #[derive(Default)]
 struct Borrowed {
-    /// The fonts and images that it names and doesn't have.
+    /// What it names and doesn't have.
     names: HashSet<Named>,
     /// What it draws with, which can take others.
-    drawings: Vec<ObjectRef>,
+    drawings: Vec<Object>,
 }
 
 impl Writer<'_> {
@@ -239,66 +173,160 @@ impl Writer<'_> {
     /// `page` with only what draws it.
     fn page(&mut self, index: usize, page: &Dictionary, tree: usize) -> Object {
         let mut kept = self.only(page, &PAGE_KEYS);
-        if let Some(Object::Dictionary(mut resources)) = self.resolved(page.get("Resources")) {
-            self.keep_used(index, page, &mut resources);
-            kept.insert("Resources".into(), Object::Dictionary(self.resources(resources)));
-        }
-        if let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) {
-            let drawn: Vec<Object> = annotations
+        let notes: Vec<Dictionary> = self.notes(index, page);
+        if let Some(resources) = self.resolved(page.get("Resources")) {
+            // Without the names of what it uses, it keeps them all
+            let names = self.document.cached_page_content(index).ok();
+            let names = names.map(|content| names_in(&content));
+            let drawings = notes
                 .iter()
-                .filter_map(|a| self.annotation(a))
+                .filter_map(|note| notes::drawing(self.document, note))
+                .map(Object::Reference)
                 .collect();
-            if !drawn.is_empty() {
-                kept.insert("Annots".into(), Object::Array(drawn));
-            }
+            let resources = self.resources(&resources, names.as_ref(), drawings);
+            kept.insert("Resources".into(), resources);
+        }
+        let notes: Vec<Object> = notes.iter().map(|note| self.annotation(note)).collect();
+        if !notes.is_empty() {
+            kept.insert("Annots".into(), Object::Array(notes));
         }
         // Required, but a reader does without them, as the one that made
         // the file may have
         kept.entry("Resources".into())
             .or_insert_with(|| dictionary([]));
-        kept.entry("MediaBox".into())
-            .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
+        if !self.document.has_media_box(page) {
+            let letter = Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec());
+            kept.insert("MediaBox".into(), letter);
+        }
         kept.insert("Type".into(), name("Page"));
         kept.insert("Parent".into(), reference(tree));
         Object::Dictionary(kept)
     }
 
-    /// Leaves in a page's `resources` only the fonts and images that it uses, or
-    /// that what it draws may take from it: a form or a font should have all
-    /// that it draws with, but readers look in the page's resources for what it
-    /// doesn't. The pages of a document can share a list of everything in it,
-    /// and one page would bring the images of all.
-    fn keep_used(&mut self, index: usize, page: &Dictionary, resources: &mut Dictionary) {
-        let Ok(content) = self.document.cached_page_content(index) else {
-            return;
+    /// The annotations that are seen on a page.
+    fn notes(&self, index: usize, page: &Dictionary) -> Vec<Dictionary> {
+        let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) else {
+            return Vec::new();
         };
-        let mut lists: Vec<(&str, Dictionary)> = NAMED
-            .into_iter()
-            .filter_map(|kind| match self.resolved(resources.get(kind)) {
-                Some(Object::Dictionary(entries)) => Some((kind, entries)),
+        let mut notes = Notes::of(self.document, index);
+        // One that's listed again is drawn over itself
+        let mut listed = HashSet::new();
+        annotations
+            .iter()
+            .filter(|note| note.as_reference().is_none_or(|of| listed.insert(of)))
+            .filter_map(|note| match self.resolved(Some(note))? {
+                Object::Dictionary(note) => notes.seen(&note).is_some().then_some(note),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// `resources` with only what's used of them: by a content that has `names`,
+    /// or by what's drawn with it, which should have all that it draws with, but
+    /// readers look here for what it doesn't. The pages and forms of a document
+    /// can share a list of everything in it, and one page would bring the
+    /// images of all.
+    fn resources(
+        &mut self,
+        resources: &Object,
+        names: Option<&HashSet<String>>,
+        drawings: Vec<Object>,
+    ) -> Object {
+        let Some(resources) = resources.as_dict() else {
+            return dictionary([]);
+        };
+        let lists: Vec<(&'static str, Role, Arc<Object>)> = LISTS
+            .into_iter()
+            .filter_map(|(kind, role)| {
+                let list = self.shared(resources.get(kind)?)?;
+                list.as_dict()?;
+                Some((kind, role, list))
+            })
             .collect();
+        let used = names.map(|names| self.used(&lists, names, drawings));
+        let mut kept = Dictionary::new();
+        for (kind, role, list) in &lists {
+            let list = in_order(list.as_dict().unwrap());
+            let list: Vec<(&String, &Object)> = list
+                .filter(|(name, _)| {
+                    let used = used.as_ref();
+                    // Used in place of the plain ones, without being named
+                    let is_default = *kind == "ColorSpace" && name.starts_with("Default");
+                    is_default || used.is_none_or(|used| used.contains(&(*kind, (*name).clone())))
+                })
+                .collect();
+            let mut entries = Dictionary::new();
+            for (name, value) in list {
+                if let Some(value) = self.resource(*role, value) {
+                    entries.insert(name.clone(), value);
+                }
+            }
+            if !entries.is_empty() {
+                kept.insert(kind.to_string(), Object::Dictionary(entries));
+            }
+        }
+        Object::Dictionary(kept)
+    }
 
-        // Whatever else the page has can draw with its fonts and images
-        let mut others = resources.clone();
-        others.retain(|kind, _| !NAMED.contains(&kind.as_str()));
-        let mut to_see = self.drawings(&others);
-        to_see.extend(self.appearances(page));
+    /// Something in a list of resources, or `None` if it's not seen.
+    fn resource(&mut self, role: Role, value: &Object) -> Option<Object> {
+        match role {
+            Role::Drawing => {
+                let drawing = self.shared(value)?;
+                let layer = drawing.as_dict().and_then(|drawing| drawing.get("OC"));
+                let is_hidden = layer.is_some_and(|layer| self.hides(layer));
+                (!is_hidden).then(|| self.copy(value, role, 0))
+            },
+            Role::Properties => {
+                let properties = self.shared(value)?;
+                let properties = properties.as_dict()?;
+                if self.hides(value) {
+                    let number = self.hidden_layer.unwrap_or_else(|| self.reserve());
+                    self.hidden_layer = Some(number);
+                    return Some(reference(number));
+                }
+                if properties.contains_key("ActualText") {
+                    return Some(self.copy(value, role, 0));
+                }
+                let number = self.shown_layer.unwrap_or_else(|| self.reserve());
+                self.shown_layer = Some(number);
+                Some(reference(number))
+            },
+            _ => Some(self.copy(value, role, 0)),
+        }
+    }
 
-        let mut used = in_any_list(names_in(&content));
-        let mut names: Vec<Named> = used.iter().cloned().collect();
+    /// Whether something in a layer, or a list of them, isn't seen.
+    fn hides(&mut self, layer: &Object) -> bool {
+        self.layers
+            .layer(layer, None, Some(self.document), &self.hidden)
+            .is_hidden
+    }
+
+    /// What's used of `lists` by a content that has `names`, and by `drawings`.
+    fn used(
+        &mut self,
+        lists: &[(&'static str, Role, Arc<Object>)],
+        names: &HashSet<String>,
+        drawings: Vec<Object>,
+    ) -> HashSet<Named> {
+        let listed = |(kind, name): &Named| {
+            let (.., list) = lists.iter().find(|(list, ..)| list == kind)?;
+            Some((*kind, list.as_dict()?.get(name)?.clone()))
+        };
+        let mut to_see = drawings;
+        let mut used = HashSet::new();
+        let mut names: Vec<Named> = in_any_list(names).collect();
         let mut seen = HashSet::new();
         loop {
-            for (kind, name) in names.drain(..) {
-                to_see.extend(
-                    lists
-                        .iter()
-                        .filter(|(list, _)| *list == kind)
-                        .filter_map(|(_, list)| list.get(&name).cloned()),
-                );
+            for name in names.drain(..) {
+                if let Some((kind, value)) = listed(&name) {
+                    to_see.extend(self.drawing_in(kind, &value));
+                    used.insert(name);
+                }
             }
             let Some(drawing) = to_see.pop() else { break };
+            budget::spend(DRAWING_BUDGET_UNITS);
             let borrowed = match drawing {
                 Object::Reference(of) if !seen.insert(of) => continue,
                 Object::Reference(of) => match self.borrowed.get(&of) {
@@ -311,71 +339,64 @@ impl Writer<'_> {
                 },
                 drawing => Rc::new(self.borrowed_by(&drawing)),
             };
-            to_see.extend(borrowed.drawings.iter().map(|of| Object::Reference(*of)));
-            for name in &borrowed.names {
-                if used.insert(name.clone()) {
-                    names.push(name.clone());
-                }
-            }
+            budget::spend(DRAWING_BUDGET_UNITS * borrowed.names.len());
+            to_see.extend(borrowed.drawings.iter().cloned());
+            names.extend(borrowed.names.difference(&used).cloned());
         }
-        for (kind, mut list) in lists.drain(..) {
-            list.retain(|name, _| used.contains(&(kind, name.clone())));
-            resources.insert(kind.into(), Object::Dictionary(list));
-        }
+        used
     }
 
-    /// What a form, font, pattern or mask may take from the page that draws it.
+    /// What a form, font, pattern or mask may take from what draws it.
     fn borrowed_by(&mut self, drawing: &Object) -> Borrowed {
         let mut borrowed = Borrowed::default();
-        // Lists of resources that are objects of their own can have each other
-        let mut lists = HashSet::new();
-        let mut to_see = vec![drawing.clone()];
-        while let Some(drawing) = to_see.pop() {
-            let of = drawing.as_reference();
-            let Some(drawing) = self.resolved(Some(&drawing)) else {
-                continue;
-            };
-            let Some(dict) = drawing.as_dict() else {
-                continue;
-            };
-            let subtype = self.document.entry_name(dict, "Subtype");
-            let mut names = HashSet::new();
-            match (&drawing, subtype.as_deref(), of) {
-                (Object::Stream { .. }, None | Some("Form"), Some(of)) => {
-                    names = self.names_of(of).as_ref().clone();
+        let (names, resources) = self.drawn_with(drawing);
+        let resources = resources.and_then(|resources| self.shared(&resources));
+        let own: HashMap<&str, Arc<Object>> = LISTS
+            .into_iter()
+            .filter_map(|(kind, _)| {
+                let list = resources.as_ref()?.as_dict()?.get(kind)?;
+                Some((kind, self.shared(list)?))
+            })
+            .collect();
+        for (kind, name) in in_any_list(&names) {
+            let list = own.get(kind).and_then(|list| list.as_dict());
+            match list.and_then(|list| list.get(&name)) {
+                Some(value) => borrowed.drawings.extend(self.drawing_in(kind, value)),
+                None => {
+                    borrowed.names.insert((kind, name));
                 },
-                (Object::Dictionary(_), Some("Type3"), _) => {
-                    if let Some(Object::Dictionary(glyphs)) = self.resolved(dict.get("CharProcs")) {
-                        for of in glyphs.values().filter_map(Object::as_reference) {
-                            names.extend(self.names_of(of).iter().cloned());
-                        }
-                    }
-                },
-                _ => continue,
             }
-            let mut names = in_any_list(names);
-            let resources = dict.get("Resources");
-            let is_seen = resources
-                .and_then(Object::as_reference)
-                .is_some_and(|of| !lists.insert(of));
-            if let Some(Object::Dictionary(own)) = self.resolved(resources) {
-                for kind in NAMED {
-                    if let Some(Object::Dictionary(list)) = self.resolved(own.get(kind)) {
-                        names.retain(|(of, name)| *of != kind || !list.contains_key(name));
-                    }
-                }
-                if !is_seen {
-                    for drawing in self.drawings(&own) {
-                        match drawing {
-                            Object::Reference(of) => borrowed.drawings.push(of),
-                            drawing => to_see.push(drawing),
-                        }
-                    }
-                }
-            }
-            borrowed.names.extend(names);
         }
         borrowed
+    }
+
+    /// The names that a form, pattern or font draws with, and its resources.
+    fn drawn_with(&mut self, drawing: &Object) -> (HashSet<String>, Option<Object>) {
+        let nothing = (HashSet::new(), None);
+        let of = drawing.as_reference();
+        let Some(drawing) = self.shared(drawing) else {
+            return nothing;
+        };
+        let Some(dict) = drawing.as_dict() else {
+            return nothing;
+        };
+        let subtype = self.document.entry_name(dict, "Subtype");
+        let resources = dict.get("Resources").cloned();
+        match (&*drawing, subtype.as_deref(), of) {
+            (Object::Stream { .. }, None | Some("Form"), Some(of)) => {
+                (self.names_of(of).as_ref().clone(), resources)
+            },
+            (Object::Dictionary(_), Some("Type3"), _) => {
+                let mut names = HashSet::new();
+                if let Some(Object::Dictionary(glyphs)) = self.resolved(dict.get("CharProcs")) {
+                    for of in glyphs.values().filter_map(Object::as_reference) {
+                        names.extend(self.names_of(of).iter().cloned());
+                    }
+                }
+                (names, resources)
+            },
+            _ => nothing,
+        }
     }
 
     /// The names in a form's content, or a glyph's.
@@ -392,97 +413,117 @@ impl Writer<'_> {
         names
     }
 
-    /// What `resources` has that can draw with resources: fonts, forms, patterns
-    /// and masks.
-    fn drawings(&self, resources: &Dictionary) -> Vec<Object> {
-        let entries = |kind: &str| match self.resolved(resources.get(kind)) {
-            Some(Object::Dictionary(entries)) => entries.into_values().collect(),
+    /// What can draw with resources in something that a list has.
+    fn drawing_in(&self, list: &str, value: &Object) -> Vec<Object> {
+        match list {
+            "Font" | "Pattern" | "XObject" => vec![value.clone()],
+            "ExtGState" => {
+                let Some(state) = self.shared(value) else {
+                    return Vec::new();
+                };
+                let entry = |key: &str| self.shared(state.as_dict()?.get(key)?);
+                let mask = entry("SMask").and_then(|mask| mask.as_dict()?.get("G").cloned());
+                let font = entry("Font").and_then(|font| font.as_array()?.first().cloned());
+                mask.into_iter().chain(font).collect()
+            },
             _ => Vec::new(),
-        };
-        let mask = |state: Object| {
-            let state = self.resolved(Some(&state))?;
-            let mask = self.resolved(state.as_dict()?.get("SMask"))?;
-            mask.as_dict()?.get("G").cloned()
-        };
-        let mut drawings = entries("Font");
-        drawings.extend(entries("XObject"));
-        drawings.extend(entries("Pattern"));
-        drawings.extend(entries("ExtGState").into_iter().filter_map(mask));
-        drawings
+        }
     }
 
-    /// The drawings of a page's annotations.
-    fn appearances(&self, page: &Dictionary) -> Vec<Object> {
-        let Some(Object::Array(annotations)) = self.resolved(page.get("Annots")) else {
-            return Vec::new();
-        };
-        let mut drawings = Vec::new();
-        for annotation in &annotations {
-            let annotation = self.resolved(Some(annotation));
-            let looks = annotation
-                .as_ref()
-                .and_then(Object::as_dict)
-                .and_then(|annotation| self.resolved(annotation.get("AP")));
-            let Some(Object::Dictionary(looks)) = looks else {
-                continue;
-            };
-            for look in looks.into_values() {
-                match self.resolved(Some(&look)) {
-                    // One for each state that a button can be in
-                    Some(Object::Dictionary(states)) => drawings.extend(states.into_values()),
-                    _ => drawings.push(look),
-                }
-            }
-        }
-        drawings
-    }
-
-    /// `resources` without the properties that marked content has, unless
-    /// they say which layer it's in.
-    fn resources(&mut self, mut resources: Dictionary) -> Dictionary {
-        if let Some(Object::Dictionary(properties)) = self.resolved(resources.get("Properties")) {
-            let layers = properties
-                .into_iter()
-                .filter(|(_, property)| {
-                    let is_listed = property
-                        .as_reference()
-                        .is_some_and(|of| self.layers.contains(&of));
-                    let property = self.resolved(Some(property));
-                    let property = property.as_ref().and_then(Object::as_dict);
-                    let kind = property.and_then(|property| kind(self.document, property));
-                    is_listed || matches!(kind.as_deref(), Some("OCG" | "OCMD"))
-                })
-                .collect();
-            resources.insert("Properties".into(), Object::Dictionary(layers));
-        }
-        self.map(&resources)
-    }
-
-    fn annotation(&mut self, annotation: &Object) -> Option<Object> {
-        let annotation = self.resolved(Some(annotation))?;
-        let annotation = annotation.as_dict()?;
-        let subtype = shown(self.document, annotation)?;
-        let mut kept = self.only(annotation, &ANNOTATION_KEYS);
-        if !has_drawing(self.document, annotation) {
-            kept.extend(self.only(annotation, &ANNOTATION_TEXTS));
-        }
+    fn annotation(&mut self, note: &Dictionary) -> Object {
+        let mut kept = self.only(note, Role::Annotation.entries());
         kept.insert("Type".into(), name("Annot"));
-        if subtype != "Widget" {
-            return Some(Object::Dictionary(kept));
+        let kind = self.document.entry_name(note, "Subtype");
+        let kind = kind.unwrap_or_default();
+        if let Some(look) = self.look(note) {
+            kept.insert("AP".into(), dictionary([("N", look)]));
+        } else if note.contains_key("AP") {
+            // It says that a drawing is all it shows, though it's lost
+            kept.insert("AP".into(), Object::Dictionary(Dictionary::new()));
+        } else if kind == "Stamp" {
+            // Which of the usual ones it is
+            kept.extend(self.only(note, &[("Name", Role::Plain)]));
+        }
+        if notes::is_written(self.document, note, &kind) {
+            let texts = ["Contents", "DA", "DS", "Cap", "CP", "CO"];
+            kept.extend(self.only(note, &texts.map(|key| (key, Role::Plain))));
+        }
+        if !kind.eq_ignore_ascii_case("Widget") {
+            return Object::Dictionary(kept);
         }
 
         // A form lists its fields, so each is an object of its own
         let number = self.reserve();
-        kept.extend(self.field(annotation, number));
+        kept.extend(self.field(note, number));
         self.fields.push(number);
         self.unwritten_fields
             .push((number, Object::Dictionary(kept)));
-        Some(reference(number))
+        reference(number)
     }
 
-    /// What draws a field's value, for when it has no drawing or a reader
-    /// makes its own.
+    /// What an annotation looks like: its drawing, or only the one for its state
+    /// if it has some for others.
+    fn look(&mut self, note: &Dictionary) -> Option<Object> {
+        let looks = self.resolved(note.get("AP"))?;
+        let look = looks.as_dict()?.get("N")?;
+        match self.resolved(Some(look))? {
+            Object::Stream { .. } => Some(self.copy(look, Role::Drawing, 0)),
+            Object::Dictionary(states) => {
+                let state = self.document.entry_name(note, "AS");
+                let is_kept = |name: &str| state.as_deref().is_none_or(|state| state == name);
+                let mut kept = Dictionary::new();
+                for (name, look) in in_order(&states).filter(|(name, _)| is_kept(name)) {
+                    // One state can't have states of its own
+                    if matches!(self.resolved(Some(look)), Some(Object::Stream { .. })) {
+                        kept.insert(name.clone(), self.copy(look, Role::Drawing, 0));
+                    }
+                }
+                // Readers show the only one that there is, if none is chosen
+                let is_only = state.is_none() && kept.len() == 1 && states.len() > 1;
+                (!kept.is_empty() && !is_only).then_some(Object::Dictionary(kept))
+            },
+            _ => None,
+        }
+    }
+
+    /// What draws a field, and its value if it has no drawing or a reader makes
+    /// its own.
     fn field(&mut self, widget: &Dictionary, number: usize) -> Dictionary {
+        let found = self.inherited(widget, &FIELD_KEYS);
+        let kind = found.get("FT").and_then(Object::as_name);
+        let flags = found.get("Ff").and_then(Object::as_integer).unwrap_or(0) as u32;
+        // A button's drawing is chosen by its state, or by its value
+        let has_look = !self.makes_drawings
+            && match kind {
+                Some("Btn") if widget.contains_key("AS") => true,
+                Some("Btn") if flags & field_flags::PUSH_BUTTON == 0 => false,
+                _ => self.document.widget_draws_its_own_appearance(widget),
+            };
+        let mut kept = found.clone();
+        // A signature says who signed
+        if kind != Some("Sig") && !has_look {
+            let mut value = self.inherited(widget, &VALUE_KEYS);
+            let is_password = flags & field_flags::PASSWORD != 0 && kind == Some("Tx");
+            if is_password && value.contains_key("V") {
+                value.insert("V".into(), Object::String(b"********".to_vec()));
+            }
+            if flags & field_flags::COMBO != 0 && kind == Some("Ch") {
+                only_chosen(&mut value);
+            }
+            kept.extend(value);
+        }
+        // The look of a button, such as its caption and colours
+        if let (false, Some(look)) = (has_look, widget.get("MK")) {
+            let look = self.copy(look, Role::Caption, 0);
+            kept.insert("MK".into(), look);
+        }
+        // Fields with the same name are one, so none keeps its own
+        kept.insert("T".into(), Object::String(format!("{number}").into_bytes()));
+        kept
+    }
+
+    /// What a field has of `keys`, itself or from the nearest of its parents.
+    fn inherited(&mut self, widget: &Dictionary, keys: &[&str]) -> Dictionary {
         let mut kept = Dictionary::new();
         // Many can have the same parent, with a long list of its children
         let mut parents: Vec<ObjectRef> = Vec::new();
@@ -495,15 +536,16 @@ impl Writer<'_> {
                     None => break,
                 },
             };
-            for key in FIELD_KEYS {
-                if kept.contains_key(key) {
+            for key in keys {
+                if kept.contains_key(*key) {
                     continue;
                 }
-                // A signature is a dictionary, and says who signed
-                let value = self.resolved(this.get(key));
-                if let Some(value) = value.filter(|value| value.as_dict().is_none()) {
-                    let value = self.copy(&value, 0);
-                    kept.insert(key.into(), value);
+                if let Some(value) = this.get(*key).and_then(|value| self.shared(value)) {
+                    if matches!(*value, Object::Dictionary(_) | Object::Stream { .. }) {
+                        continue;
+                    }
+                    let value = self.copy(&value, Role::Plain, 0);
+                    kept.insert(key.to_string(), value);
                 }
             }
             let Some(of) = this.get("Parent").and_then(Object::as_reference) else {
@@ -518,16 +560,6 @@ impl Writer<'_> {
                 break;
             }
         }
-        if kept.get("FT").and_then(Object::as_name) == Some("Sig") {
-            kept.remove("V");
-        }
-        // The look of a button, such as its caption and colours
-        if let Some(Object::Dictionary(look)) = self.resolved(widget.get("MK")) {
-            let look = self.only(&look, &["BC", "BG", "CA", "R"]);
-            kept.insert("MK".into(), Object::Dictionary(look));
-        }
-        // Fields with the same name are one, so none keeps its own
-        kept.insert("T".into(), Object::String(format!("{number}").into_bytes()));
         kept
     }
 
@@ -544,32 +576,40 @@ impl Writer<'_> {
         let mut form = Dictionary::from([("Fields".to_string(), Object::Array(fields))]);
         let catalog = self.document.catalog().ok()?;
         if let Some(whole) = self.resolved(catalog.as_dict()?.get("AcroForm")) {
-            form.extend(self.only(whole.as_dict()?, &["DR", "DA", "Q", "NeedAppearances"]));
+            let whole = whole.as_dict()?;
+            let keys = ["DA", "Q", "NeedAppearances"];
+            form.extend(self.only(whole, &keys.map(|key| (key, Role::Plain))));
+            if let Some(Object::Dictionary(resources)) = self.resolved(whole.get("DR")) {
+                let fonts = self.only(&resources, &[("Font", Role::Fonts)]);
+                form.insert("DR".into(), Object::Dictionary(fonts));
+            }
         }
         Some(Object::Dictionary(form))
     }
 
-    /// Which of the document's layers show.
-    fn layers(&mut self) -> Option<Object> {
-        let catalog = self.document.catalog().ok()?;
-        let properties = self.resolved(catalog.as_dict()?.get("OCProperties"))?;
-        let properties = properties.as_dict()?;
-        let default = self.resolved(properties.get("D"))?;
-        let default = self.only(default.as_dict()?, &["BaseState", "ON", "OFF"]);
-        let mut layers = self.only(properties, &["OCGs"]);
-        layers.insert("D".into(), Object::Dictionary(default));
-        Some(Object::Dictionary(layers))
+    /// Writes the layers that are used, and which of them show.
+    fn write_layers(&mut self) -> Result<Option<Object>> {
+        for (number, label) in [(self.shown_layer, "Shown"), (self.hidden_layer, "Hidden")] {
+            if let Some(number) = number {
+                let label = Object::String(label.as_bytes().to_vec());
+                self.object(number, &dictionary([("Type", name("OCG")), ("Name", label)]))?;
+            }
+        }
+        let list = |layers: &[Option<usize>]| {
+            Object::Array(layers.iter().flatten().map(|n| reference(*n)).collect())
+        };
+        let all = [self.shown_layer, self.hidden_layer];
+        let layers = dictionary([
+            ("OCGs", list(&all)),
+            ("D", dictionary([("OFF", list(&[self.hidden_layer]))])),
+        ]);
+        Ok((all != [None, None]).then_some(layers))
     }
 
-    fn only(&mut self, dict: &Dictionary, keys: &[&str]) -> Dictionary {
-        keys.iter()
-            .filter_map(|key| Some((key.to_string(), self.copy(dict.get(*key)?, 0))))
-            .collect()
-    }
-
-    fn map(&mut self, dict: &Dictionary) -> Dictionary {
-        in_order(dict)
-            .map(|(key, value)| (key.clone(), self.copy(value, 0)))
+    fn only(&mut self, dict: &Dictionary, entries: &[(&str, Role)]) -> Dictionary {
+        entries
+            .iter()
+            .filter_map(|(key, role)| Some((key.to_string(), self.copy(dict.get(*key)?, *role, 0))))
             .collect()
     }
 
@@ -577,98 +617,136 @@ impl Writer<'_> {
         self.document.resolve_object(object?).ok()
     }
 
-    /// `object` with its references to other objects as they're numbered here.
-    fn copy(&mut self, object: &Object, depth: usize) -> Object {
+    /// `object`, or what it refers to, which isn't copied.
+    fn shared(&self, object: &Object) -> Option<Arc<Object>> {
+        match object {
+            Object::Reference(of) => self.document.load_object_shared(*of).ok(),
+            object => Some(Arc::new(object.clone())),
+        }
+    }
+
+    /// `object` with what draws of it, by what it is, and its references to
+    /// other objects as they're numbered here.
+    fn copy(&mut self, object: &Object, role: Role, depth: usize) -> Object {
         if depth > MAX_DEPTH {
             return Object::Null;
         }
         match object {
             Object::Reference(of) => {
-                if let Some(number) = self.numbers.get(of) {
+                if let Some(number) = self.numbers.get(&(*of, role)) {
                     return reference(*number);
                 }
-                if self.numbers.len() >= MAX_OBJECTS {
-                    return Object::Null;
-                }
                 let number = self.reserve();
-                self.numbers.insert(*of, number);
-                self.queue.push_back((*of, number));
+                self.numbers.insert((*of, role), number);
+                self.queue.push_back((*of, role, number));
                 reference(number)
             },
-            Object::Array(items) => Object::Array(
-                items
-                    .iter()
-                    .map(|item| self.copy(item, depth + 1))
-                    .collect(),
-            ),
-            Object::Dictionary(dict) if !draws(self.document, dict) => Object::Null,
-            Object::Dictionary(dict) => {
-                let kind = kind(self.document, dict);
-                let is_kept = |key: &str| match kind.as_deref() {
-                    Some("OCG") => LAYER_KEYS.contains(&key),
-                    Some(_) => !DESCRIPTIONS.contains(&key),
-                    None => true,
-                };
-                let kept = in_order(dict).filter(|(key, _)| is_kept(key));
-                Object::Dictionary(
-                    kept.map(|(key, value)| (key.clone(), self.copy(value, depth + 1)))
+            Object::Array(items) => {
+                let family = items.first().filter(|_| role == Role::ColorSpace);
+                let family = self.resolved(family);
+                let family = family.as_ref().and_then(Object::as_name);
+                // What describes some of the inks of a colour space comes last
+                let most = if family.is_some() { 4 } else { usize::MAX };
+                Object::Array(
+                    items
+                        .iter()
+                        .take(most)
+                        .enumerate()
+                        .map(|(i, item)| self.copy(item, role.item(i, family), depth + 1))
                         .collect(),
                 )
             },
+            Object::Dictionary(dict) => self.dictionary(dict, role, depth),
             // A stream is always an object of its own
             Object::Stream { .. } => Object::Null,
             plain => plain.clone(),
         }
     }
 
+    fn dictionary(&mut self, dict: &Dictionary, role: Role, depth: usize) -> Object {
+        if role == Role::Plain {
+            return Object::Null;
+        }
+        let mut kept = Dictionary::new();
+        for (key, role) in role.entries() {
+            if let Some(value) = dict.get(*key).filter(|_| *role != Role::Resources) {
+                kept.insert(key.to_string(), self.copy(value, *role, depth + 1));
+            }
+        }
+        if let Some(role) = role.of_any_name() {
+            for (key, value) in in_order(dict) {
+                kept.insert(key.clone(), self.copy(value, role, depth + 1));
+            }
+        }
+        if let Some(kind) = role.name() {
+            kept.insert("Type".into(), name(kind));
+        }
+        Object::Dictionary(kept)
+    }
+
     fn write_queued(&mut self) -> Result<()> {
-        while let Some((of, number)) = self.queue.pop_front() {
-            let object = self.document.load_object(of).unwrap_or(Object::Null);
-            let copied = match &object {
-                Object::Stream { dict, .. } if !draws(self.document, dict) => Object::Null,
-                Object::Stream { dict, data } => {
+        while let Some((of, role, number)) = self.queue.pop_front() {
+            let object = self.document.load_object_shared(of);
+            let copied = match object.as_deref() {
+                Ok(Object::Stream { .. }) if !role.can_be_a_stream() => Object::Null,
+                Ok(Object::Stream { dict, data }) => {
                     match self.document.decrypted_stream(dict, data, of) {
-                        Ok((mut dict, mut data)) => {
-                            dict.retain(|key, _| !STREAM_KEYS_LEFT_OUT.contains(&key.as_str()));
-                            if !dict.contains_key("Filter") && data.len() >= LEAST_COMPRESSED {
-                                data = compressed(&data)?;
-                                dict.insert("Filter".into(), name("FlateDecode"));
-                            }
-                            // A form has resources, as a page does
-                            let dict = match self.resolved(dict.get("Resources")) {
-                                Some(Object::Dictionary(resources)) => {
-                                    let resources = Object::Dictionary(self.resources(resources));
-                                    dict.remove("Resources");
-                                    let mut dict = self.map(&dict);
-                                    dict.insert("Resources".into(), resources);
-                                    dict
-                                },
-                                _ => self.map(&dict),
-                            };
-                            Object::Stream {
-                                dict,
-                                data: data.into(),
-                            }
-                        },
+                        Ok((dict, data)) => self.stream(&dict, data, role)?,
                         Err(_) => Object::Null,
                     }
                 },
-                Object::Dictionary(layer) if self.layers.contains(&of) => {
-                    let mut layer = layer.clone();
-                    layer.insert("Type".into(), name("OCG"));
-                    self.copy(&Object::Dictionary(layer), 0)
-                },
-                other => self.copy(other, 0),
+                Ok(object) => self.copy(object, role, 0),
+                Err(_) => Object::Null,
             };
+            let copied = self.with_resources(copied, of, role);
             self.object(number, &copied)?;
         }
         Ok(())
     }
 
+    fn stream(&mut self, dict: &Dictionary, mut data: Vec<u8>, role: Role) -> Result<Object> {
+        let Object::Dictionary(mut kept) = self.dictionary(dict, role, 0) else {
+            return Ok(Object::Null);
+        };
+        let filters = [("Filter", Role::Plain), ("DecodeParms", Role::DecodeParms)];
+        kept.extend(self.only(dict, &filters));
+        if !kept.contains_key("Filter") && data.len() >= LEAST_COMPRESSED {
+            data = compressed(&data)?;
+            kept.insert("Filter".into(), name("FlateDecode"));
+        }
+        Ok(Object::Stream {
+            dict: kept,
+            data: data.into(),
+        })
+    }
+
+    /// A form, pattern or font `of` the document with the resources that it
+    /// draws with, as a page has.
+    fn with_resources(&mut self, mut copied: Object, of: ObjectRef, role: Role) -> Object {
+        if !matches!(role, Role::Drawing | Role::Pattern | Role::Font) {
+            return copied;
+        }
+        let (Object::Stream { dict, .. } | Object::Dictionary(dict)) = &mut copied else {
+            return copied;
+        };
+        let (names, resources) = self.drawn_with(&Object::Reference(of));
+        if let Some(resources) = resources.and_then(|resources| self.shared(&resources)) {
+            let resources = self.resources(&resources, Some(&names), Vec::new());
+            dict.insert("Resources".into(), resources);
+        }
+        copied
+    }
+
     fn object(&mut self, number: usize, object: &Object) -> Result<()> {
-        self.offsets[number - 1] = Some(self.out.len());
+        let start = self.out.len();
+        self.offsets[number - 1] = Some(start);
         writeln!(self.out, "{number} 0 obj")?;
         self.value(object)?;
+        let data = match object {
+            Object::Stream { data, .. } => data.len(),
+            _ => 0,
+        };
+        budget::spend(BYTE_BUDGET_UNITS * (self.out.len() - start - data));
         self.out.extend_from_slice(b"\nendobj\n");
         Ok(())
     }
@@ -782,87 +860,43 @@ fn names_in(content: &[u8]) -> HashSet<String> {
         .collect()
 }
 
-/// The layers that a document lists.
-fn layers_of(document: &PdfDocument) -> HashSet<ObjectRef> {
-    let resolved = |object: &Object| document.resolve_object(object).ok();
-    let listed = || {
-        let catalog = document.catalog().ok()?;
-        let properties = resolved(catalog.as_dict()?.get("OCProperties")?)?;
-        resolved(properties.as_dict()?.get("OCGs")?)
+/// Leaves in a field's value only the options that are chosen, as a list that
+/// drops down shows no other. Each is what it says, or that after what it's
+/// known by.
+fn only_chosen(value: &mut Dictionary) {
+    let chosen: Vec<Object> = match value.get("V") {
+        Some(Object::Array(chosen)) => chosen.clone(),
+        chosen => chosen.into_iter().cloned().collect(),
     };
-    match listed() {
-        Some(Object::Array(layers)) => layers.iter().filter_map(Object::as_reference).collect(),
-        _ => HashSet::new(),
+    if let Some(Object::Array(options)) = value.get_mut("Opt") {
+        options.retain(|option| match option {
+            Object::Array(option) => option.iter().any(|name| chosen.contains(name)),
+            option => chosen.contains(option),
+        });
     }
-}
-
-/// The kind of an annotation that's seen on its page.
-fn shown(document: &PdfDocument, annotation: &Dictionary) -> Option<String> {
-    let kind = document.entry_name(annotation, "Subtype")?;
-    let flags = document.entry_integer(annotation, "F").unwrap_or(0);
-    let is_shown = !ANNOTATIONS_LEFT_OUT.contains(&kind.as_str()) && flags & NOT_SHOWN == 0;
-    is_shown.then_some(kind)
-}
-
-/// Whether an annotation has a drawing that can be used.
-fn has_drawing(document: &PdfDocument, annotation: &Dictionary) -> bool {
-    let resolved = |object: Option<&Object>| document.resolve_object(object?).ok();
-    let is_drawing = |object: &Object| {
-        resolved(Some(object)).is_some_and(|look| match &look {
-            Object::Stream { data, .. } => !data.is_empty(),
-            _ => false,
-        })
-    };
-    let Some(Object::Dictionary(looks)) = resolved(annotation.get("AP")) else {
-        return false;
-    };
-    match resolved(looks.get("N")) {
-        // One for each state that a button can be in
-        Some(Object::Dictionary(states)) => match document.entry_name(annotation, "AS") {
-            Some(state) => states.get(&state).is_some_and(is_drawing),
-            None => false,
-        },
-        Some(look) => is_drawing(&look),
-        None => false,
-    }
+    value.remove("TI");
+    value.remove("I");
 }
 
 /// Whether a page has an annotation with a drawing of its own, such as a stamp.
-pub(crate) fn shows_a_note(document: &PdfDocument, page: &Dictionary) -> bool {
+pub(crate) fn shows_a_note(document: &PdfDocument, index: usize, page: &Dictionary) -> bool {
     let resolved = |object: &Object| document.resolve_object(object).ok();
     let Some(Object::Array(annotations)) = page.get("Annots").and_then(resolved) else {
         return false;
     };
-    annotations.iter().filter_map(resolved).any(|annotation| {
-        annotation.as_dict().is_some_and(|annotation| {
-            shown(document, annotation).is_some_and(|kind| kind != "Link")
-                && has_drawing(document, annotation)
+    let mut notes = Notes::of(document, index);
+    annotations.iter().filter_map(resolved).any(|note| {
+        note.as_dict().is_some_and(|note| {
+            notes.seen(note).is_some_and(|kind| kind != "Link")
+                && notes::drawing(document, note).is_some_and(|of| {
+                    let drawing = document.load_object_shared(of);
+                    drawing.is_ok_and(|look| {
+                        matches!(&*look, Object::Stream { data, .. } if !data.is_empty())
+                            && crate::lost::content(document, &look, of).is_some()
+                    })
+                })
         })
     })
-}
-
-/// Whether a dictionary could be part of a drawing. It may be one of things by
-/// the names that the document gave them, such as a font `/EF` or an image
-/// `/S`, so a key says what it is only with its value.
-pub(crate) fn draws(document: &PdfDocument, dict: &Dictionary) -> bool {
-    let is_script = document.entry_name(dict, "S").as_deref() == Some("JavaScript");
-    let is_left_out =
-        kind(document, dict).is_some_and(|kind| TYPES_LEFT_OUT.contains(&kind.as_str()));
-    !is_left_out && !is_script && !has_files(document, dict)
-}
-
-/// Whether a dictionary is of attached files (ISO 32000-1 Table 44): their
-/// streams are in its `EF`, by the systems they're for.
-fn has_files(document: &PdfDocument, dict: &Dictionary) -> bool {
-    let files = dict
-        .get("EF")
-        .and_then(|files| document.resolve_object(files).ok());
-    matches!(files, Some(Object::Dictionary(files))
-        if ["F", "UF", "DOS", "Mac", "Unix"].iter().any(|system| files.contains_key(*system)))
-}
-
-fn kind(document: &PdfDocument, dict: &Dictionary) -> Option<String> {
-    document.entry_name(dict, "Type")
 }
 
 fn name(name: &str) -> Object {

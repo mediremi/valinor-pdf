@@ -205,14 +205,11 @@ fn hidden_notes_stay_hidden() {
     };
     for look in ["", "/AP << /N 7 0 R >>"] {
         for shown in ["", "/F 0", "/F 4", "/F 28"] {
-            let made = with(shown, look);
-            assert!(has(&made, "/Square") && !has(&made, "/OC "), "{shown} {look}");
+            assert!(has(&with(shown, look), "/Square"), "{shown} {look}");
         }
-        for hidden in ["/F 2", "/F 6", "/F 32", "/F 8 0 R"] {
+        for hidden in ["/F 2", "/F 6", "/F 32", "/F 8 0 R", "/OC 6 0 R"] {
             assert!(!has(&with(hidden, look), "/Square"), "{hidden} {look}");
         }
-        let made = with("/OC 6 0 R", look);
-        assert!(has(&made, "/Square") && has(&made, "/OC ") && has(&made, "/OFF"), "{look}");
     }
 }
 
@@ -222,13 +219,13 @@ fn hidden_notes_stay_hidden() {
 fn notes_keep_their_colours() {
     let entries = "/C [1 1 0] /IC [0 1 0] /CA 0.5 /BS << /W 3 >> /Border [0 0 7] /LE [/Diamond] \
         /QuadPoints [1 2 3 4 5 6 7 8] /Vertices [21 22] /InkList [[23 24]] /L [31 32 33 34]";
-    for (look, has_drawing) in [
-        ("", false),
-        ("/AP << >>", false),
-        ("/AP << /N 99 0 R >>", false),
-        ("/AP << /N << /On 6 0 R >> /AS /Off >>", false),
-        ("/AP << /N 6 0 R >>", true),
-        ("/AP << /N << /On 6 0 R >> >> /AS /On", true),
+    for look in [
+        "",
+        "/AP << >>",
+        "/AP << /N 99 0 R >>",
+        "/AP << /N << /On 6 0 R >> /AS /Off >>",
+        "/AP << /N 6 0 R >>",
+        "/AP << /N << /On 6 0 R >> >> /AS /On",
     ] {
         let mut objects = objects(&[&text("uno")]);
         objects[3] = format!(
@@ -253,7 +250,8 @@ fn notes_keep_their_colours() {
         ] {
             assert!(has(&made, kept), "{kept} {look}");
         }
-        assert_eq!(has(&made, "a-comment"), !has_drawing, "{look}");
+        // It opens apart from the page
+        assert!(!has(&made, "a-comment"), "{look}");
         assert!(!has(&made, "an-author"));
     }
 }
@@ -305,10 +303,11 @@ fn what_describes_is_left_out() {
         "by-an-app",
         "who-signed",
         "who-else",
+        "Capa",
     ] {
         assert!(!has(&made, left_out), "{left_out}");
     }
-    assert!(has(&made, "Capa") && has(&made, "/Type3"));
+    assert!(has(&made, "/OCG") && has(&made, "/Type3"));
 }
 
 /// A form that draws itself, and an array that's in itself.
@@ -456,8 +455,8 @@ fn a_page_that_only_draws_what_is_lost_is_refused() {
 
 /// What someone would miss is what they could see: not the words behind a
 /// scanned page, nor what's drawn in white. Object 6 is an image that's lost,
-/// 7 a form that draws it, 8 and 9 forms that draw each other, and 10 a stamp's
-/// drawing.
+/// 7 a form that draws it, 8 and 9 forms that draw each other, 10 a stamp's
+/// drawing, and 11 one that can't be read.
 #[test]
 fn a_page_is_lost_with_all_that_can_be_seen_on_it() {
     let with = |content: &str, page: &str| {
@@ -470,6 +469,7 @@ fn a_page_is_lost_with_all_that_can_be_seen_on_it() {
             stream(form, b"/Im1 Do /Fx3 Do"),
             stream(form, b"/Fx2 Do"),
             stream(form, b"0 0 9 9 re f"),
+            stream(&format!("{form} /Filter /FlateDecode"), &[0xFF; 90]),
         ]);
         objects
     };
@@ -520,6 +520,7 @@ fn a_page_is_lost_with_all_that_can_be_seen_on_it() {
     };
     assert!(page("/Im1 Do", &note("/AP << /N 10 0 R >>")));
     assert!(!page("/Im1 Do", &note("/AP << /N 10 0 R >> /F 2")));
+    assert!(!page("/Im1 Do", &note("/AP << /N 11 0 R >>")));
     assert!(!page("/Im1 Do", &note("")));
 
     // A page's own resources, which it can't draw images without
@@ -617,13 +618,19 @@ fn a_page_keeps_only_what_is_drawn_from_its_resources() {
         ("/Fx1 Do", "", "", draws(), nothing()),
         ("/Fx1 Do", "", "", stream(&format!("{form} {own}"), b"/Fx2 Do"), draws()),
         (
-            "",
+            "/Pattern cs /P scn",
             "/Pattern << /P 6 0 R >>",
             "",
             stream("/PatternType 1", b"/Im1 Do"),
             nothing(),
         ),
-        ("", "/ExtGState << /G << /SMask << /G 6 0 R >> >> >>", "", draws(), nothing()),
+        (
+            "/G gs",
+            "/ExtGState << /G << /SMask << /G 6 0 R >> >> >>",
+            "",
+            draws(),
+            nothing(),
+        ),
         (
             "BT /F2 9 Tf (a) Tj ET",
             "",
@@ -690,4 +697,382 @@ fn what_pages_share_is_read_once() {
     let start = std::time::Instant::now();
     range(pdf(&objects), 1, count).unwrap();
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// The objects of a page with its own `resources` and `annotations`, whose
+/// content is object 5.
+fn page_with(content: &str, resources: &str, annotations: &str) -> Vec<Vec<u8>> {
+    let mut objects = objects(&[content]);
+    objects[3] = format!(
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [{annotations}] \
+         /Resources << /Font << /F1 3 0 R /F2 6 0 R >> {resources} >> >>"
+    )
+    .into_bytes();
+    objects
+}
+
+/// Readers draw what's reached as an image, a font or a letter, whatever type
+/// it says that it has.
+#[test]
+fn what_is_drawn_is_kept_whatever_it_says_it_is() {
+    let resources = "/XObject << /X 6 0 R >>";
+    let image = "/Subtype /Image /Width 1 /Height 6 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let font = "/FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >>";
+    let glyphs = format!(
+        "/Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 9 9] {font} \
+         /CharProcs << /a 7 0 R >>"
+    );
+    for says in [
+        "/Type /EmbeddedFile",
+        "/Type /Annot",
+        "/Type /Page",
+        "/Type /Filespec",
+        "/Type /Metadata",
+        "/Type /F",
+        "/Type /Sig",
+        "/Type /XRef",
+        "/Type /ObjStm",
+        "/Type /Action",
+        "/EF << /F 1 >>",
+        "/S /JavaScript",
+    ] {
+        let mut objects = page_with("/X Do", resources, "");
+        objects.push(stream(&format!("{image} {says}"), b"a-scan"));
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        assert!(has(&made, "a-scan"), "{says}");
+        assert!(range(made, 1, 1).is_ok(), "{says}");
+
+        let mut objects = page_with("BT /F2 9 Tf (a) Tj ET", "", "");
+        objects.push(format!("<< {glyphs} {says} >>").into_bytes());
+        objects.push(stream(says, b"9 0 d0 0 0 9 9 re f"));
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        assert!(has(&made, "/Type3") && has(&made, "0 0 9 9 re f"), "{says}");
+
+        let mut objects = page_with("BT /F2 9 Tf 9 9 Td (bien) Tj ET", "", "");
+        objects.push(format!("<< /Subtype /Type1 /BaseFont /Courier {says} >>").into_bytes());
+        let made = range(pdf(&objects), 1, 1).unwrap();
+        assert!(has(&made, "/Courier"), "{says}");
+        assert_eq!(texts(made), ["bien"], "{says}");
+    }
+}
+
+/// Readers don't agree on some of these, so a range has what `pages` reads.
+#[test]
+fn a_range_shows_the_layers_that_are_read() {
+    let with = |layer: &str, default: &str, member: &str| {
+        let content = format!(
+            "/OC /L BDC {} EMC /X Do {}",
+            text("oculto").replace("700", "500"),
+            text("visible")
+        );
+        let resources = format!("/XObject << /X 7 0 R >> /Properties << /L {member} >>");
+        let mut objects = page_with(&content, &resources, "");
+        objects[0] = format!(
+            "<< /Type /Catalog /Pages 2 0 R \
+             /OCProperties << /OCGs [6 0 R] /D << {default} >> >> >>"
+        )
+        .into_bytes();
+        objects.push(format!("<< /Name (Capa) {layer} >>").into_bytes());
+        let form = format!(
+            "/Subtype /Form /BBox [0 0 612 792] /OC {member} \
+             /Resources << /Font << /F1 3 0 R >> >>"
+        );
+        objects.push(stream(&form, text("anexo").replace("700", "300").as_bytes()));
+        pdf(&objects)
+    };
+    let applied = "/AS [<< /Event /View /Category [/View] /OCGs [6 0 R] >>]";
+    let usage = |state| format!("/Type /OCG /Usage << /View << /ViewState /{state} >> >>");
+    let (off, on) = (usage("OFF"), usage("ON"));
+    let on_and_listed = format!("/OFF [6 0 R] {applied}");
+    let group = "<< /OCGs [6 0 R] >>";
+    let typed = "<< /Type /OCMD /OCGs 6 0 R /P /AllOff >>";
+    for (layer, default, member, is_shown) in [
+        ("", "/OFF [6 0 R]", "6 0 R", false),
+        ("/Type /OCG", "/OFF [6 0 R]", "6 0 R", false),
+        ("/Type /OCG", "/BaseState /OFF", "6 0 R", false),
+        ("/Type /OCG", "/BaseState /OFF /ON [6 0 R]", "6 0 R", true),
+        ("/Type /OCG /Intent /Design", "/Intent /Design /OFF [6 0 R]", "6 0 R", false),
+        ("/Type /OCG /Intent /Design", "/OFF [6 0 R]", "6 0 R", true),
+        (&off, applied, "6 0 R", false),
+        (&on, &on_and_listed, "6 0 R", true),
+        ("/Type /OCG", "/OFF [6 0 R]", group, false),
+        ("/Type /OCG", "", group, true),
+        ("/Type /OCG", "", typed, false),
+        ("/Type /OCG", "/OFF [6 0 R]", typed, true),
+    ] {
+        let whole = with(layer, default, member);
+        let made = range(whole.clone(), 1, 1).unwrap();
+        let read = texts(whole);
+        assert_eq!(read[0].contains("oculto"), is_shown, "{layer} {default} {member}");
+        assert_eq!(read[0].contains("anexo"), is_shown, "{layer} {default} {member}");
+        assert_eq!(texts(made.clone()), read, "{layer} {default} {member}");
+        // What's a drawing of its own is left out, rather than hidden
+        assert_eq!(has(&made, "/Form"), is_shown, "{layer} {default} {member}");
+        assert!(!has(&made, "/OFF [] "));
+    }
+}
+
+/// What a page shows of its notes is what's read of them, and all that a range
+/// has.
+#[test]
+fn notes_say_what_they_show() {
+    let look = "/AP << /N 7 0 R >>";
+    let says = "/Contents (comentario)";
+    let of = |kind: &str, entries: &str| {
+        let rect = if entries.contains("/Rect") {
+            ""
+        } else {
+            "/Rect [10 10 90 30]"
+        };
+        let note = format!("<< /Type /Annot /Subtype {kind} {rect} {entries} >>");
+        let mut objects = page_with(&text("uno"), "", &note);
+        objects[0] = b"<< /Type /Catalog /Pages 2 0 R \
+            /OCProperties << /OCGs [10 0 R] /D << /OFF [10 0 R] >> >> >>"
+            .to_vec();
+        let form = "/Subtype /Form /BBox [0 0 80 20] /Resources << /Font << /F1 3 0 R >> >>";
+        objects.extend([
+            b"null".to_vec(),
+            stream(form, b"BT /F1 9 Tf 5 5 Td (sello) Tj ET"),
+            b"(comentario)".to_vec(),
+            b"/FreeText".to_vec(),
+            b"<< /Type /OCG /Name (Capa) >>".to_vec(),
+        ]);
+        pdf(&objects)
+    };
+    let drawn = format!("{says} {look}");
+    for (kind, entries, shows) in [
+        ("/Stamp", drawn.as_str(), "sello"),
+        ("/FreeText", &drawn, "sello"),
+        ("/Square", &drawn, "sello"),
+        ("/Watermark", &drawn, "sello"),
+        ("/Screen", &drawn, "sello"),
+        ("/3D", &drawn, "sello"),
+        ("/FileAttachment", &drawn, "sello"),
+        ("/Unknown", &drawn, "sello"),
+        ("/FreeText", says, "comentario"),
+        ("/FreeText", "/Contents 8 0 R", "comentario"),
+        ("9 0 R", says, "comentario"),
+        ("/Line", &format!("{says} /Cap true"), "comentario"),
+        ("/Line", says, ""),
+        ("/Highlight", says, ""),
+        ("/Square", says, ""),
+        ("/Link", says, ""),
+        ("/Text", says, ""),
+        ("/Popup", &drawn, ""),
+        ("/Stamp", &format!("{drawn} /OC 10 0 R"), ""),
+        ("/FreeText", &format!("{says} /OC 10 0 R"), ""),
+        ("/FreeText", &format!("{says} /Rect [900 900 990 930]"), ""),
+        ("/Stamp", &format!("{drawn} /Rect [-90 10 -9 30]"), ""),
+        ("/Widget", "/FT /Tx /V (comentario) /OC 10 0 R", ""),
+        ("/Widget", "/FT /Tx /V (comentario) /Rect [900 900 990 930]", ""),
+        ("/Widget", &format!("/FT /Tx /V (comentario) {look}"), "sello"),
+        ("/Widget", "/FT /Tx /V (comentario)", "comentario"),
+    ] {
+        let whole = of(kind, entries);
+        let made = range(whole.clone(), 1, 1).unwrap();
+        for (pdf, which) in [(whole, "all"), (made.clone(), "a range")] {
+            let read = &texts(pdf)[0];
+            for word in ["sello", "comentario"] {
+                assert_eq!(read.contains(word), word == shows, "{which}: {kind} {entries}: {read}");
+            }
+        }
+        // A comment that isn't seen isn't there either
+        assert_eq!(has(&made, "comentario"), shows == "comentario", "{kind} {entries}");
+    }
+}
+
+/// What a field shows, without what it doesn't.
+#[test]
+fn fields_have_only_the_value_that_they_show() {
+    let with = |form: &str, entries: &str| {
+        let field = format!("<< /Type /Annot /Subtype /Widget /Rect [10 10 190 30] {entries} >>");
+        let mut objects = page_with(&text("uno"), "", &field);
+        objects[0] = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << {form} >> >>").into();
+        let look = "/Subtype /Form /BBox [0 0 180 20] /Resources << /Font << /F1 3 0 R >> >>";
+        objects.extend([
+            b"null".to_vec(),
+            stream(look, b"BT /F1 9 Tf 5 5 Td (visto) Tj ET"),
+            stream(look, b"BT /F1 9 Tf 5 5 Td (apretado) Tj ET"),
+        ]);
+        range(pdf(&objects), 1, 1).unwrap()
+    };
+    let drawn = "/AP << /N 7 0 R /D 8 0 R /R 8 0 R >>";
+    let options = "/Opt [[(clave1) (Primera)] [(clave2) (Segunda)] (Tercera)]";
+    for (form, entries, kept, left_out) in [
+        // A password shows as stars
+        ("", "/FT /Tx /Ff 8192 /V (secreto)", &["********"][..], &["secreto"][..]),
+        ("", &format!("/FT /Tx /Ff 8192 /V (secreto) {drawn}"), &["visto"], &["secreto"]),
+        ("", &format!("/FT /Tx /V (otro) {drawn}"), &["visto"], &["otro", "apretado"]),
+        (
+            "/NeedAppearances true",
+            &format!("/FT /Tx /V (otro) {drawn}"),
+            &["otro"],
+            &["apretado"],
+        ),
+        (
+            "",
+            &format!("/FT /Ch /Ff 131072 /V (clave2) {options}"),
+            &["clave2", "Segunda"],
+            &["Primera", "Tercera", "clave1"],
+        ),
+        (
+            "",
+            &format!("/FT /Ch /Ff 131072 /V (clave2) {options} {drawn}"),
+            &["visto"],
+            &["Segunda"],
+        ),
+        // A list that doesn't drop down shows them all
+        (
+            "",
+            &format!("/FT /Ch /V (clave2) {options}"),
+            &["Primera", "Segunda", "Tercera"],
+            &[],
+        ),
+        (
+            "",
+            "/FT /Btn /AS /Si /AP << /N << /Si 7 0 R /No 8 0 R >> >>",
+            &["/Si ", "visto"],
+            &["/No ", "apretado"],
+        ),
+    ] {
+        let made = with(form, entries);
+        for text in kept {
+            assert!(has(&made, text), "{text}: {entries}");
+        }
+        for text in left_out {
+            assert!(!has(&made, text), "{text}: {entries}");
+        }
+    }
+}
+
+/// What nothing draws is left out under any name that isn't one of what draws.
+#[test]
+fn what_is_under_an_unknown_name_is_left_out() {
+    let junk = "/X1 << /S /URI /URI (a-link) >> /X2 7 0 R /X3 5 0 R /X4 (a-text)";
+    let mut objects = page_with(
+        "/G gs BT /F2 9 Tf 9 9 Td (bien) Tj ET",
+        &format!("/ExtGState << /G << /CA 0.5 {junk} >> >> /ProcSet [7 0 R] {junk}"),
+        &format!("<< /Subtype /Square /Rect [0 0 9 9] /BS << /W 7 {junk} >> {junk} >>"),
+    );
+    objects
+        .push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Courier {junk} >>").into_bytes());
+    objects.push(stream("", b"attached"));
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    for kept in ["/CA 0.5", "/W 7", "/Courier"] {
+        assert!(has(&made, kept), "{kept}");
+    }
+    for left_out in [
+        "a-link", "attached", "a-text", "/X1", "/X2", "/X3", "/ProcSet",
+    ] {
+        assert!(!has(&made, left_out), "{left_out}");
+    }
+    assert_eq!(texts(made), ["bien"]);
+}
+
+/// Forms that share a list of everything, as some programs make them.
+#[test]
+fn what_forms_share_is_not_written_for_each() {
+    let count = 300;
+    let list = |of: &dyn Fn(usize) -> String| (0..count).map(of).collect::<String>();
+    let names = list(&|i| format!("/X{i} Do "));
+    let mut objects = page_with(&names, "/XObject 6 0 R", "");
+    objects.push(format!("<< {} >>", list(&|i| format!("/X{i} {} 0 R ", i + 8))).into_bytes());
+    let states = list(&|i| format!("/G{i} << /CA 0.{i} >> "));
+    let shared = format!("<< /Font << /F1 3 0 R >> /XObject 6 0 R /ExtGState << {states} >> >>");
+    objects.push(shared.into_bytes());
+    for i in 0..count {
+        let form = "/Subtype /Form /BBox [0 0 9 9] /Resources 7 0 R";
+        objects.push(stream(form, format!("/G{i} gs 0 0 9 9 re f").as_bytes()));
+    }
+    let whole = pdf(&objects);
+    let made = range(whole.clone(), 1, 1).unwrap();
+    assert!(made.len() < 2 * whole.len(), "{} from {}", made.len(), whole.len());
+    assert!(has(&made, "/CA 0.299"));
+}
+
+/// As other readers show it.
+#[test]
+fn a_page_without_a_size_has_the_usual_one() {
+    let mut objects = objects(&[&text("uno")]);
+    let tree = String::from_utf8(objects[1].clone()).unwrap();
+    objects[1] = tree.replace("[0 0 612 792]", "[0 0 0 0]").into_bytes();
+    let whole = pdf(&objects);
+    let made = range(whole.clone(), 1, 1).unwrap();
+    assert!(has(&made, "[0 0 612 792]"));
+    assert_eq!(texts(whole), ["uno"]);
+    assert_eq!(texts(made), ["uno"]);
+}
+
+/// Forms and notes without fonts of their own have the page's, and forms can be
+/// deep in each other.
+#[test]
+fn what_is_drawn_takes_the_fonts_of_its_page() {
+    let word = "BT /F1 9 Tf 5 5 Td (sello) Tj ET";
+    let form = "/Subtype /Form /BBox [0 0 80 20]";
+    let note = "<< /Subtype /Stamp /Rect [10 10 90 30] /AP << /N 7 0 R >> >>";
+    for own in ["", "/Resources << >>", "/Resources << /ProcSet [/PDF] >>"] {
+        for (content, annotations) in [("/X Do", ""), (&*text("uno"), note)] {
+            let mut objects = page_with(content, "/XObject << /X 7 0 R >>", annotations);
+            objects.push(b"null".to_vec());
+            objects.push(stream(&format!("{form} {own}"), word.as_bytes()));
+            let whole = pdf(&objects);
+            assert!(texts(whole.clone())[0].contains("sello"), "{own} {content}");
+            assert!(texts(range(whole, 1, 1).unwrap())[0].contains("sello"), "{own} {content}");
+        }
+    }
+
+    let depth = 90;
+    let mut objects = page_with("/X Do", "/XObject << /X 7 0 R >>", "");
+    objects.push(b"null".to_vec());
+    for i in 1..depth {
+        let resources = format!("{form} /Resources << /XObject << /X {} 0 R >> >>", 7 + i);
+        objects.push(stream(&resources, b"/X Do"));
+    }
+    objects.push(stream(form, word.as_bytes()));
+    let whole = pdf(&objects);
+    let read = || {
+        assert_eq!(texts(whole.clone()), ["sello"]);
+        assert_eq!(texts(range(whole, 1, 1).unwrap()), ["sello"]);
+    };
+    // A test has less of a stack than the program
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    thread.spawn(read).unwrap().join().unwrap();
+}
+
+/// Text that goes up, down or left in a note's drawing.
+#[test]
+fn notes_are_read_in_any_direction() {
+    let look = "/Subtype /Form /BBox [0 0 60 60] /Resources << /Font << /F1 3 0 R >> >>";
+    for turn in [
+        "1 0 0 1 5 5",
+        "0 1 -1 0 60 0",
+        "-1 0 0 -1 60 60",
+        "0 -1 1 0 0 60",
+    ] {
+        let note = "<< /Subtype /FreeText /Rect [10 10 70 70] /AP << /N 7 0 R >> >>";
+        let mut objects = page_with(&text("uno"), "", note);
+        objects.push(b"null".to_vec());
+        objects.push(stream(look, format!("BT /F1 9 Tf {turn} Tm (sello) Tj ET").as_bytes()));
+        assert!(texts(pdf(&objects))[0].contains("sello"), "{turn}");
+    }
+}
+
+/// A note that has lost its drawing shows as much in a range as before, and
+/// what's in its place isn't a drawing for being there.
+#[test]
+fn what_is_in_a_drawings_place_is_left_out() {
+    for look in [
+        "",
+        "/N 99 0 R",
+        "/N << /Title (fuera) >>",
+        "/N << /On << /Title (fuera) >> >>",
+        // Neither is chosen, so neither shows
+        "/N << /On 5 0 R /Title (fuera) >>",
+    ] {
+        let note = format!("<< /Subtype /Stamp /Rect [10 10 90 30] /AP << {look} >> >>");
+        let whole = pdf(&page_with(&text("uno"), "", &note));
+        let made = range(whole.clone(), 1, 1).unwrap();
+        assert!(!has(&made, "fuera"), "{look}");
+        assert_eq!(texts(made), texts(whole), "{look}");
+    }
 }

@@ -4,9 +4,10 @@
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::for_each_wanted_operator;
 use crate::object::{Object, ObjectRef};
+use crate::optional_content::KnownLayers;
 use crate::{PdfDocument, Result};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 /// The most bytes that a stream which holds nothing takes, as compressing
@@ -59,18 +60,17 @@ pub(crate) fn is_lost(document: &PdfDocument, index: usize) -> Result<bool> {
         document,
         page: page.get("Resources"),
         seen: HashMap::new(),
+        hidden: document.default_off_layers(),
+        layers: KnownLayers::default(),
     };
     let shows = forms.shows(&content, forms.page, Paint::default(), 0);
-    Ok(shows == Shows::OnlyLost && !crate::range::shows_a_note(document, page))
+    Ok(shows == Shows::OnlyLost && !crate::range::shows_a_note(document, index, page))
 }
 
 /// What a stream of instructions says, unless it's lost: a part is enough.
 /// It's empty for one that isn't read, such as one that's too long.
-fn content(document: &PdfDocument, stream: &Object, of: ObjectRef) -> Option<Vec<u8>> {
-    let Object::Stream { dict, .. } = stream else {
-        return None;
-    };
-    if !crate::range::draws(document, dict) {
+pub(crate) fn content(document: &PdfDocument, stream: &Object, of: ObjectRef) -> Option<Vec<u8>> {
+    if !matches!(stream, Object::Stream { .. }) {
         return None;
     }
     let read = document.decode_stream_with_encryption(stream, of);
@@ -161,6 +161,9 @@ struct Forms<'a> {
     page: Option<&'a Object>,
     /// What each image and form seen so far shows.
     seen: HashMap<ObjectRef, Shows>,
+    /// The layers that the document hides.
+    hidden: HashSet<String>,
+    layers: KnownLayers,
 }
 
 impl Forms<'_> {
@@ -357,8 +360,23 @@ impl Forms<'_> {
         let Some(dict) = drawing.as_ref().ok().and_then(Object::as_dict) else {
             return Shows::OnlyLost;
         };
+        let layer = dict.get("OC");
+        if layer.is_some_and(|layer| {
+            self.layers
+                .layer(layer, None, Some(self.document), &self.hidden)
+                .is_hidden
+        }) {
+            return Shows::Nothing;
+        }
         let drawing = drawing.as_ref().unwrap();
         let subtype = self.document.entry_name(dict, "Subtype");
+        // Readers draw nothing else, such as what was only for some printers
+        if subtype
+            .as_deref()
+            .is_some_and(|kind| !["Form", "Image"].contains(&kind))
+        {
+            return Shows::Nothing;
+        }
         if subtype.as_deref() != Some("Form") {
             let is_left = decrypted(self.document, drawing, of).is_some_and(|(dict, data)| {
                 !data.is_empty() && inflates(self.document, &dict, &data) != Some(false)
