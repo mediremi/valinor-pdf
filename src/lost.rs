@@ -58,12 +58,15 @@ pub(crate) fn is_lost(document: &PdfDocument, index: usize) -> Result<bool> {
     }
     let mut forms = Forms {
         document,
-        page: page.get("Resources"),
         seen: HashMap::new(),
         hidden: document.default_off_layers(),
         layers: KnownLayers::default(),
     };
-    let shows = forms.shows(&content, forms.page, Paint::default(), 0);
+    let page_scope = Scope {
+        resources: page.get("Resources"),
+        outer: None,
+    };
+    let shows = forms.shows(&content, &page_scope, Paint::default(), 0);
     Ok(shows == Shows::OnlyLost && !crate::range::shows_a_note(document, index, page))
 }
 
@@ -155,10 +158,22 @@ fn is_seen(components: &[f32], one_is_white: bool) -> bool {
     }
 }
 
+/// The resources of a page or form, and of what draws it, where readers look for
+/// what they don't have.
+struct Scope<'a> {
+    resources: Option<&'a Object>,
+    outer: Option<&'a Scope<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    /// From the nearest.
+    fn all(&'a self) -> impl Iterator<Item = Option<&'a Object>> {
+        std::iter::successors(Some(self), |scope| scope.outer).map(|scope| scope.resources)
+    }
+}
+
 struct Forms<'a> {
     document: &'a PdfDocument,
-    /// The page's resources, where readers look for what a form's don't have.
-    page: Option<&'a Object>,
     /// What each image and form seen so far shows, as each is painted.
     seen: HashMap<(ObjectRef, Paint), Shows>,
     /// The layers that the document hides.
@@ -167,13 +182,7 @@ struct Forms<'a> {
 }
 
 impl Forms<'_> {
-    fn shows(
-        &mut self,
-        content: &[u8],
-        resources: Option<&Object>,
-        mut paint: Paint,
-        depth: usize,
-    ) -> Shows {
+    fn shows(&mut self, content: &[u8], scope: &Scope, mut paint: Paint, depth: usize) -> Shows {
         let shows_more = Cell::new(false);
         let mut names: Vec<(String, Paint)> = Vec::new();
         let mut drawn = HashSet::new();
@@ -203,7 +212,7 @@ impl Forms<'_> {
                     paint.fills = true;
                     paint.one_is_white = !*inks
                         .entry(name)
-                        .or_insert_with_key(|name| self.is_ink(name, resources));
+                        .or_insert_with_key(|name| self.is_ink(name, scope));
                 },
                 Operator::SetStrokeColorSpace { .. } => paint.strokes = true,
                 Operator::SetFillColor { components } => {
@@ -264,10 +273,10 @@ impl Forms<'_> {
         }
         let mut shows = Shows::Nothing;
         for (name, paint) in names {
-            shows = shows.max(match self.named(&name, resources) {
+            shows = shows.max(match self.named(&name, scope) {
                 Named::Nothing => Shows::Nothing,
                 Named::Lost => Shows::OnlyLost,
-                Named::Drawing(drawing) => self.drawing(drawing, resources, paint, depth),
+                Named::Drawing(drawing) => self.drawing(drawing, scope, paint, depth),
             });
             if shows == Shows::Something {
                 break;
@@ -277,10 +286,11 @@ impl Forms<'_> {
     }
 
     /// Whether a colour space is of inks, so that 0 is white in it.
-    fn is_ink(&self, name: &str, resources: Option<&Object>) -> bool {
-        let space = self.entry(resources, "ColorSpace").and_then(|spaces| {
-            let space = spaces.as_dict()?.get(name)?;
-            self.document.resolve_object(space).ok()
+    fn is_ink(&self, name: &str, scope: &Scope) -> bool {
+        let space = scope.all().find_map(|resources| {
+            let spaces = self.entry(resources, "ColorSpace")?;
+            let space = self.document.resolve_object(spaces.as_dict()?.get(name)?);
+            space.ok().filter(|space| !matches!(space, Object::Null))
         });
         let family = space
             .as_ref()
@@ -297,10 +307,11 @@ impl Forms<'_> {
             .ok()
     }
 
-    /// The image or form that has a `name`, in a form's resources or its page's.
-    fn named(&self, name: &str, resources: Option<&Object>) -> Named {
+    /// The image or form that has a `name` where it's drawn.
+    fn named(&self, name: &str, scope: &Scope) -> Named {
         let mut has_lists = true;
-        for resources in [resources, self.page] {
+        let mut is_lost = false;
+        for resources in scope.all() {
             let is_list = |object: Option<&Object>| {
                 object.is_some_and(|object| {
                     let object = self.document.resolve_object(object);
@@ -314,38 +325,34 @@ impl Forms<'_> {
             match self.entry(resources, "XObject") {
                 Some(Object::Dictionary(drawings)) => {
                     if let Some(Object::Reference(of)) = drawings.get(name) {
-                        return Named::Drawing(*of);
+                        let drawing = self.document.load_object_shared(*of);
+                        if !matches!(drawing.as_deref(), Ok(Object::Null)) {
+                            return Named::Drawing(*of);
+                        }
                     }
-                    // A stream is always an object of its own
-                    if drawings.contains_key(name) {
-                        return Named::Lost;
-                    }
+                    // A stream is always an object of its own, and one that's
+                    // gone is looked for further out
+                    is_lost |= drawings.contains_key(name);
                 },
                 Some(_) => has_lists = false,
                 None => {},
             }
         }
         // A name that nothing has was always blank
-        if has_lists {
+        if has_lists && !is_lost {
             Named::Nothing
         } else {
             Named::Lost
         }
     }
 
-    fn drawing(
-        &mut self,
-        of: ObjectRef,
-        resources: Option<&Object>,
-        paint: Paint,
-        depth: usize,
-    ) -> Shows {
+    fn drawing(&mut self, of: ObjectRef, scope: &Scope, paint: Paint, depth: usize) -> Shows {
         if let Some(shows) = self.seen.get(&(of, paint)) {
             return *shows;
         }
         // One that draws itself, or what draws it, shows nothing by it
         self.seen.insert((of, paint), Shows::Nothing);
-        let shows = self.drawing_unseen(of, resources, paint, depth);
+        let shows = self.drawing_unseen(of, scope, paint, depth);
         self.seen.insert((of, paint), shows);
         shows
     }
@@ -353,7 +360,7 @@ impl Forms<'_> {
     fn drawing_unseen(
         &mut self,
         of: ObjectRef,
-        resources: Option<&Object>,
+        scope: &Scope,
         paint: Paint,
         depth: usize,
     ) -> Shows {
@@ -394,8 +401,13 @@ impl Forms<'_> {
         if depth >= MAX_DEPTH {
             return Shows::Something;
         }
-        let resources = dict.get("Resources").or(resources);
-        self.shows(&content, resources, paint, depth + 1)
+        // Without any of its own, it's as if what draws it drew what it does
+        let own = Scope {
+            resources: dict.get("Resources"),
+            outer: Some(scope),
+        };
+        let scope = own.resources.map_or(scope, |_| &own);
+        self.shows(&content, scope, paint, depth + 1)
     }
 }
 

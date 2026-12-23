@@ -856,3 +856,19 @@ fn a_name_that_a_deep_form_lacks_costs_little() {
     assert_eq!(read.join().unwrap(), ["uno"]);
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
+
+/// A name that stands for nothing is the same as one that isn't there.
+#[test]
+fn a_form_uses_what_its_page_has_for_a_name_of_nothing() {
+    for nothing in ["null", "99 0 R"] {
+        let own = format!(
+            "/Resources << /Font << /F1 {nothing} >> /XObject << /Y {nothing} >> \
+             /Properties << /P {nothing} >> >>"
+        );
+        for content in [&*text("a"), "/Y Do"] {
+            assert_eq!(pages_with_a_form("abba", &own, content), ["a", "x", "x", "a"], "{own}");
+        }
+        let hidden = format!("/OC /P BDC {} EMC", text("a"));
+        assert_eq!(pages_with_a_form("ab", &own, &hidden), ["", ""], "{own}");
+    }
+}

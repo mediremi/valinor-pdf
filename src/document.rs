@@ -5370,6 +5370,10 @@ impl PdfDocument {
         // If already in object cache, check directly
         let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
         if let Some(cached) = cached_opt {
+            // As one that isn't in the table is, before it's known to be nothing
+            if matches!(*cached, Object::Null) {
+                return true;
+            }
             let is_form = cached
                 .as_dict()
                 .and_then(|d| d.get("Subtype"))
@@ -35184,6 +35188,13 @@ impl PdfDocument {
                         let built = self.font_cache.lock_or_recover().get(&font_ref).cloned();
                         match built {
                             Some(font) => extractor.add_font_shared((*name).clone(), font),
+                            // It's as if the name weren't there, so that it's
+                            // looked for in what draws this (ISO 32000-1,
+                            // 7.3.7 and 7.3.10)
+                            None if matches!(
+                                self.load_object_shared(font_ref).as_deref(),
+                                Ok(Object::Null)
+                            ) => {},
                             // A composite font is built with its set: the
                             // fonts that share TrueType cmaps are composite,
                             // and they choose from the set they are loaded
@@ -35198,7 +35209,7 @@ impl PdfDocument {
                                 extractor.add_pending_font(name, font_ref);
                             },
                         }
-                    } else {
+                    } else if !matches!(font_obj, Object::Null) {
                         // Written in place, so only what it says tells whether
                         // it's one that's built
                         let font = *font_obj;

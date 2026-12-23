@@ -229,6 +229,27 @@ mod tests {
         objects
     }
 
+    /// The objects of a PDF of 500 pages that share a list of 2,000 names of a
+    /// `kind`, each for the object `of`.
+    fn like_each_other_with_names(kind: &str, of: usize) -> Vec<Vec<u8>> {
+        let shared = 4 + 2 * 500;
+        let entries = format!("/Contents {} 0 R /Resources << /{kind} {shared} 0 R >>", shared + 1);
+        let mut objects = like_each_other(500, &entries);
+        let names: String = (0..2_000).map(|i| format!("/N{i} {of} 0 R ")).collect();
+        objects.push(format!("<< {names} >>").into_bytes());
+        objects.push(stream("", b"/N1 Do BT /N1 9 Tf (a) Tj ET"));
+        objects
+    }
+
+    /// Only the names that a page draws are looked for in a list of drawings, so
+    /// a long one that pages share takes no more for each.
+    #[test]
+    fn a_list_of_drawings_that_pages_share_takes_what_they_draw() {
+        assert!(takes(&like_each_other_with_names("XObject", 5))
+            .unwrap()
+            .is_ok());
+    }
+
     /// What many pages, fonts or marks share is looked at for each of them.
     #[test]
     fn what_is_shared_by_many_takes_its_size_each_time() {
@@ -257,16 +278,7 @@ mod tests {
         }
         assert_eq!(takes(&layers), None, "{}", "hidden layers");
 
-        for (kind, of) in [("Font", 3), ("XObject", 5)] {
-            let resources =
-                format!("/Contents {} 0 R /Resources << /{kind} {shared} 0 R >>", shared + 1);
-            let mut names = like_each_other(pages, &resources);
-            names.push(
-                format!("<< {} >>", list(2_000, &|i| format!("/N{i} {of} 0 R "))).into_bytes(),
-            );
-            names.push(stream("", b"/N1 Do BT /N1 9 Tf (a) Tj ET"));
-            assert_eq!(takes(&names), None, "{}", kind);
-        }
+        assert_eq!(takes(&like_each_other_with_names("Font", 3)), None, "{}", "fonts");
 
         let marks = "/OC /P BDC EMC ".repeat(500) + &text("uno");
         let mut members = objects(&[&marks]);

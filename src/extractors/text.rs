@@ -5009,7 +5009,14 @@ impl<'doc> TextExtractor<'doc> {
         let Some(doc) = self.document else {
             return false;
         };
-        let has_it = |entries: &Object| Some(entries.as_dict()?.contains_key(name));
+        // One that refers to nothing isn't there (ISO 32000-1, 7.3.7 and 7.3.10)
+        let has_it = |entries: &Object| {
+            Some(match entries.as_dict()?.get(name)? {
+                // An image needn't be read to know that it's something
+                Object::Reference(of) if list == "XObject" && !doc.is_form_xobject(*of) => true,
+                entry => !matches!(doc.resolve_shared(entry).as_deref(), Ok(Object::Null)),
+            })
+        };
         let list = |resources: &Object| {
             let list = doc.resolve_shared(resources.as_dict()?.get(list)?).ok()?;
             has_it(&list)
@@ -10982,7 +10989,7 @@ impl<'doc> TextExtractor<'doc> {
             return Ok(*cached);
         }
 
-        // Cache miss — resolve the full chain once and populate cache
+        // Cache miss — resolve the full chain once
         let Some(resources) = self.resources_with("XObject", name) else {
             return Ok(None);
         };
@@ -11022,30 +11029,11 @@ impl<'doc> TextExtractor<'doc> {
             None => return Ok(None),
         };
 
-        let is_own = self
-            .scope
-            .resources
-            .as_ref()
-            .is_some_and(|own| Arc::ptr_eq(own, &resources));
-        if !is_own {
-            let of = xobject_dict.get(name).and_then(Object::as_reference);
-            self.scope.xobject_refs.insert(name.to_string(), of);
-            return Ok(of);
-        }
-
-        // Populate the entire cache for this resources context
-        budget::spend(NAME_BUDGET_UNITS * xobject_dict.len());
-        #[expect(
-            clippy::iter_over_hash_type,
-            reason = "each entry is cached under its own name"
-        )]
-        for (key, val) in xobject_dict.iter() {
-            let obj_ref = val.as_reference();
-            self.scope.xobject_refs.insert(key.clone(), obj_ref);
-        }
-
-        // Return the requested name
-        Ok(self.scope.xobject_refs.get(name).copied().flatten())
+        // Only this one: another that's listed here may refer to nothing, and be
+        // found further out
+        let of = xobject_dict.get(name).and_then(Object::as_reference);
+        self.scope.xobject_refs.insert(name.to_string(), of);
+        Ok(of)
     }
 
     /// Glyphs smaller than anything can resolve, in points.
