@@ -591,6 +591,21 @@ fn page_with_a_hidden_layer(content: &str, form: &str) -> String {
     page
 }
 
+/// A page can be made of forms, such as one for each word.
+#[test]
+fn a_page_with_many_forms_has_the_text_of_each() {
+    let draw = |n: usize| format!("q 1 0 0 1 {} {} cm /X Do Q ", 50 * (n % 10), 700 - 8 * (n / 10));
+    let content: String = (0..800).map(draw).collect();
+    let form = "BT /F1 6 Tf 10 20 Td (uno) Tj ET";
+    let read = page_with_a_hidden_layer(&content, form);
+    assert_eq!(
+        read.split_whitespace()
+            .filter(|word| *word == "uno")
+            .count(),
+        800
+    );
+}
+
 /// The first time that a form is drawn can be where nobody sees it.
 #[test]
 fn a_form_that_was_hidden_is_read_where_it_is_shown() {

@@ -3111,7 +3111,7 @@ pub struct TextExtractor<'doc> {
     /// at index n - 1, so what a form drew is the tail from where it began.
     xobject_draw_order: Vec<(ObjectRef, [i64; 6])>,
     /// The draw order of each text-bearing XObject skipped on this page as
-    /// already drawn, and 0 for one skipped at the depth or decode cap. A
+    /// already drawn, and 0 for one skipped at the depth cap. A
     /// form read while one drawn before it was skipped, or while a cap cut it
     /// short, holds less than it shows on another page, so it is not cached
     /// for other pages; a skip of what the form itself drew first is the same
@@ -3150,8 +3150,6 @@ pub struct TextExtractor<'doc> {
     /// repeats `gs` does not parse the font again each time.
     ext_gstate_fonts: HashMap<ObjectRef, Option<Arc<FontInfo>>>,
     xobject_depth: u32,
-    /// Number of XObjects decoded on this page (for budget limiting)
-    xobject_decode_count: u32,
     /// Configuration for text extraction heuristics
     config: TextExtractionConfig,
     /// Configuration for span merging behavior
@@ -3524,7 +3522,6 @@ impl<'doc> TextExtractor<'doc> {
             reversed_chars_depth: 0,
             ext_gstate_fonts: HashMap::new(),
             xobject_depth: 0,
-            xobject_decode_count: 0,
             config,
             merging_config: SpanMergingConfig::default(),
             current_mcid: None,
@@ -11021,10 +11018,8 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// How deep forms draw each other at most, which is as deep as Poppler
-    /// draws them. [`Self::MAX_XOBJECT_DECODES`] limits what all of them take.
+    /// draws them. The document's budget limits what all of them take.
     const MAX_XOBJECT_DEPTH: u32 = 100;
-
-    const MAX_XOBJECT_DECODES: u32 = 500;
 
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
@@ -12217,22 +12212,10 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
-    /// Run a `Do` (§8.8). While glyphs are recorded, a form character mode
-    /// alone would no longer read — it stops at
-    /// [`Self::MAX_XOBJECT_DECODES`] decodes, and does not replay cached
-    /// forms — keeps its spans and leaves its characters out.
+    /// Run a `Do` (§8.8).
     fn process_xobject(&mut self, name: &str) -> Result<()> {
-        self.process_xobject_once(name)
-    }
-
-    fn process_xobject_once(&mut self, name: &str) -> Result<()> {
         if self.xobject_depth >= Self::MAX_XOBJECT_DEPTH {
             self.report_resource_cap("XObject nesting depth", Self::MAX_XOBJECT_DEPTH);
-            self.xobject_skips.push(0);
-            return Ok(());
-        }
-        if self.xobject_decode_count >= Self::MAX_XOBJECT_DECODES {
-            self.report_resource_cap("XObject decode count", Self::MAX_XOBJECT_DECODES);
             self.xobject_skips.push(0);
             return Ok(());
         }
@@ -12406,7 +12389,6 @@ impl<'doc> TextExtractor<'doc> {
                 log::debug!("Processing Form XObject: {}", name);
 
                 // Decode the stream — check cache first to avoid repeated FlateDecode.
-                self.xobject_decode_count += 1;
                 let cached_stream = {
                     doc.xobject_stream_cache
                         .lock_or_recover()
