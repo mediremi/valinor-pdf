@@ -1,7 +1,7 @@
 //! Joins the letters of headings set with room between them.
 //!
-//! Some documents set their headings as `R E S U L T A N D O`, by
-//! typing spaces or by moving each letter. Read as single letters, a heading
+//! Some documents set their headings as `R E S U L T A N D O`, by typing
+//! spaces or by moving each letter. Read as single letters, a heading
 //! can't be found by its word. So are some numbers: `1 2 3 / 2 0 0 0`.
 
 use crate::layout::TextSpan;
