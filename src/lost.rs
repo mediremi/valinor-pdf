@@ -107,7 +107,7 @@ enum Shows {
 }
 
 /// What decides whether something that's drawn can be seen.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Paint {
     fills: bool,
     strokes: bool,
@@ -159,8 +159,8 @@ struct Forms<'a> {
     document: &'a PdfDocument,
     /// The page's resources, where readers look for what a form's don't have.
     page: Option<&'a Object>,
-    /// What each image and form seen so far shows.
-    seen: HashMap<ObjectRef, Shows>,
+    /// What each image and form seen so far shows, as each is painted.
+    seen: HashMap<(ObjectRef, Paint), Shows>,
     /// The layers that the document hides.
     hidden: HashSet<String>,
     layers: KnownLayers,
@@ -190,7 +190,7 @@ impl Forms<'_> {
                     }
                 },
                 Operator::RestoreState => paint = saved.pop().unwrap_or(paint),
-                Operator::Tr { render } => paint.text = render,
+                Operator::Tr { render } => paint.text = render.min(7),
                 Operator::SetFillGray { gray } => paint.fill(&[gray]),
                 Operator::SetStrokeGray { gray } => paint.strokes = gray < 1.0,
                 Operator::SetFillRgb { r, g, b } => paint.fill(&[r, g, b]),
@@ -252,7 +252,7 @@ impl Forms<'_> {
                     shows_more.set(true);
                 },
                 Operator::Do { name } => {
-                    if drawn.insert(name.clone()) {
+                    if drawn.insert((name.clone(), paint)) {
                         names.push((name, paint));
                     }
                 },
@@ -340,13 +340,13 @@ impl Forms<'_> {
         paint: Paint,
         depth: usize,
     ) -> Shows {
-        if let Some(shows) = self.seen.get(&of) {
+        if let Some(shows) = self.seen.get(&(of, paint)) {
             return *shows;
         }
         // One that draws itself, or what draws it, shows nothing by it
-        self.seen.insert(of, Shows::Nothing);
+        self.seen.insert((of, paint), Shows::Nothing);
         let shows = self.drawing_unseen(of, resources, paint, depth);
-        self.seen.insert(of, shows);
+        self.seen.insert((of, paint), shows);
         shows
     }
 

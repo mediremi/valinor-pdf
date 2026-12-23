@@ -460,13 +460,15 @@ fn a_page_that_only_draws_what_is_lost_is_refused() {
         objects[3] = format!(
             "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << \
              /Font << /F1 {font} >> \
-             /XObject << /Im1 6 0 R /Fx1 7 0 R /Gone 9 0 R /Fx2 8 0 R >> >> >>"
+             /XObject << /Im1 6 0 R /Fx1 7 0 R /Gone 9 0 R /Fx2 8 0 R /Box 10 0 R >> >> >>"
         )
         .into_bytes();
         objects.push(image);
         let form = "/Subtype /Form /BBox [0 0 9 9]";
         objects.push(stream(form, b"q /Im1 Do Q"));
         objects.push(stream(form, b"/Fx2 Do"));
+        objects.push(b"null".to_vec());
+        objects.push(stream(form, b"0 0 9 9 re f"));
         range(pdf(&objects), 1, 1).is_ok()
     };
     let entries = "/Subtype /Image /Width 9 /Height 9 /BitsPerComponent 8 /ColorSpace /DeviceGray";
@@ -481,6 +483,10 @@ fn a_page_that_only_draws_what_is_lost_is_refused() {
         ("/Im1 Do 0 0 m 9 9 l S", true),
         ("/Fx2 Do", true),
         ("/Unknown Do", true),
+        // The same form in white and in black
+        ("1 g /Box Do /Im1 Do", false),
+        ("1 g /Box Do 0 g /Box Do /Im1 Do", true),
+        ("0 g /Box Do 1 g /Box Do /Im1 Do", true),
         ("0 0 9 9 re f", true),
     ] {
         assert!(page(content, image(), "3 0 R"), "{content}");
