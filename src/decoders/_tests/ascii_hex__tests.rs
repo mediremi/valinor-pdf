@@ -1,9 +1,4 @@
 #[test]
-fn test_a_bad_digit_costs_no_more_than_itself() {
-    assert_eq!(AsciiHexDecoder.decode(b"41 4\xFF2 43>").unwrap(), b"ABC");
-}
-
-#[test]
 fn test_no_digits_at_all_is_an_error() {
     assert!(AsciiHexDecoder.decode(b"Zz>").is_err());
 }
@@ -89,4 +84,14 @@ fn test_hex_digit_to_value() {
     assert_eq!(hex_digit_to_value(b'f'), Some(15));
     assert_eq!(hex_digit_to_value(b'G'), None);
     assert_eq!(hex_digit_to_value(b'z'), None);
+}
+
+#[test]
+fn a_damaged_digit_costs_one_byte() {
+    for (damaged, decoded) in [
+        (&b"48\x8F56C6C6F"[..], b"H\x05llo"),
+        (b"4865\x8FC6C6F", b"He\x0Clo"),
+    ] {
+        assert_eq!(AsciiHexDecoder.decode(damaged).unwrap(), decoded);
+    }
 }

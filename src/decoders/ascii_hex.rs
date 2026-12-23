@@ -20,16 +20,18 @@ impl StreamDecoder for AsciiHexDecoder {
             .iter()
             .position(|&c| c == b'>')
             .map_or(input, |eod| &input[..eod]);
-        // What isn't a digit is skipped as white space is. A damaged character
-        // then costs one byte of what's encoded, where stopping at it would
-        // cost the rest.
-        let mut digits = data
-            .iter()
-            .filter_map(|&c| hex_digit_to_value(c))
-            .peekable();
-        if digits.peek().is_none() && data.iter().any(|&c| !crate::lexer::is_pdf_whitespace(c)) {
+        // What's neither a digit nor white space is a digit that was damaged:
+        // it's read as 0, which costs one byte of what's encoded. Leaving it
+        // out would pair every digit after it with the wrong one.
+        if !data.iter().any(|&c| hex_digit_to_value(c).is_some())
+            && data.iter().any(|&c| !crate::lexer::is_pdf_whitespace(c))
+        {
             return Err(Error::Decode("ASCIIHexDecode: no hex digits".to_string()));
         }
+        let mut digits = data
+            .iter()
+            .filter(|&&c| !crate::lexer::is_pdf_whitespace(c))
+            .map(|&c| hex_digit_to_value(c).unwrap_or(0));
         while let Some(high) = digits.next() {
             // If odd length, pad with '0'
             output.push((high << 4) | digits.next().unwrap_or(0));
