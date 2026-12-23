@@ -20,8 +20,9 @@ jobs:
       contents: read
 
     env:
-      # The program doesn't say where it was built
-      CARGO_ENCODED_RUSTFLAGS: "--remap-path-prefix=/Users/runner=/build"
+      # The program doesn't say where it was built, and has the ciphers that
+      # .cargo/config.toml chooses. A flag ends where the next one's \x1f is.
+      CARGO_ENCODED_RUSTFLAGS: "--remap-path-prefix=/Users/runner=/build\x1f--cfg=aes_backend=\"soft\"\x1f--cfg=sha2_backend=\"soft\""
 
     steps:
     - name: Checkout
