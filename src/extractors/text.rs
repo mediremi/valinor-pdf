@@ -2558,6 +2558,48 @@ impl TjBuffer {
         self.accumulated_width -= trail;
     }
 
+    /// Leaves out each letter that's drawn over the same one before it, a hair
+    /// further, which makes it look bold.
+    fn leave_out_letters_drawn_over(&mut self) {
+        let count = self.char_widths.len();
+        if self.wmode != 0
+            || self.widths_spread
+            || self.folded_offsets.is_empty()
+            || self.char_extras.len() != count
+            || self.unicode.chars().count() != count
+        {
+            return;
+        }
+        let mut kept: Vec<(char, f32, f32)> = Vec::with_capacity(count);
+        // Where each letter is among those that are kept
+        let mut places = Vec::with_capacity(count);
+        let letters = self.unicode.chars();
+        for ((letter, &width), &extra) in letters.zip(&self.char_widths).zip(&self.char_extras) {
+            let drawn = width - extra;
+            match kept.last_mut() {
+                Some((before, advance, spacing))
+                    if *before == letter && advance.abs() < 0.3 * drawn =>
+                {
+                    *advance += width;
+                    *spacing = *advance - drawn;
+                    self.folded_offsets.push((places.len(), drawn));
+                },
+                _ => kept.push((letter, width, extra)),
+            }
+            places.push(kept.len() - 1);
+        }
+        if kept.len() == count {
+            return;
+        }
+        for (at, _) in &mut self.folded_offsets {
+            *at = places.get(*at).copied().unwrap_or(kept.len());
+        }
+        self.folded_offsets.sort_by_key(|(at, _)| *at);
+        self.unicode = kept.iter().map(|(letter, ..)| letter).collect();
+        self.char_widths = kept.iter().map(|(_, advance, _)| *advance).collect();
+        self.char_extras = kept.iter().map(|(.., spacing)| *spacing).collect();
+    }
+
     /// The run cut where the displacement a glyph adds beyond its own width
     /// leaves a gap of at least one space glyph, or `None` when it has no such
     /// gap.
@@ -12964,6 +13006,7 @@ impl<'doc> TextExtractor<'doc> {
             return Ok(());
         }
 
+        buffer.leave_out_letters_drawn_over();
         buffer.trim_taken_back_trailing_spacing();
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale

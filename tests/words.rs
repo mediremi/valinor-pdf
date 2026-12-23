@@ -165,3 +165,23 @@ fn turned_lines_that_touch_are_told_apart() {
         }
     }
 }
+
+/// Some programs make text bold by drawing each letter twice or more, with a
+/// step back in between.
+#[test]
+fn letters_drawn_over_themselves_are_read_once() {
+    // Each of these letters is 0.556 wide in Helvetica
+    for times in [1, 2, 3] {
+        let letter = |letter| {
+            let again = format!("({letter}) 536 ").repeat(times - 1);
+            format!("{again}({letter}) {} ", 20 * (times - 1))
+        };
+        let line: String = "once dos uno pheon".chars().map(letter).collect();
+        let line = line.replace("( ) 536", "( ) 258");
+        let content = format!("BT /F1 16 Tf 50 700 Td [{line}] TJ ET");
+        assert_eq!(words(pdf(&objects(&[&content]))), "once dos uno pheon", "{times}");
+    }
+    // Letters that are only close stay
+    let content = "BT /F1 16 Tf 50 700 Td [(cal) 60 (le Anna)] TJ ET";
+    assert_eq!(words(pdf(&objects(&[content]))), "calle Anna");
+}
