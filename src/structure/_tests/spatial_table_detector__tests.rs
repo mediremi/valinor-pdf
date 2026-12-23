@@ -7532,3 +7532,19 @@ fn test_column_rules_past_the_last_row_rule_close_a_row() {
     ];
     assert_eq!(open_end_edge(&xs, &ys, &[], &v, &beside, true), Some(40.0));
 }
+
+/// Each line is looked at beside every other that's as far along the page.
+#[test]
+fn test_looking_for_lines_that_touch_takes_what_their_pairs_do() {
+    let group = |count: usize| {
+        let lines: Vec<_> = (0..count)
+            .map(|i| make_h_line(100.0, 10.0 * i as f32, 300.0))
+            .collect();
+        let config = TableDetectionConfig::default();
+        crate::budget::within(crate::budget::MOST / 100, || {
+            group_lines_into_clusters(&lines, &config).len()
+        })
+    };
+    assert_eq!(group(4_000), Some(4_000));
+    assert_eq!(group(10_000), None);
+}

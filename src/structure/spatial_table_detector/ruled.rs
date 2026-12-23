@@ -190,6 +190,7 @@ pub(super) fn group_lines_into_clusters(
             if bbox_b.x > expanded_a.x + expanded_a.width {
                 break;
             }
+            crate::budget::spend(3);
 
             let expanded_b = crate::geometry::Rect::new(
                 bbox_b.x - EXPANSION,
