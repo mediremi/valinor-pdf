@@ -105,6 +105,7 @@ pub(crate) use error::{Error, Result};
 mod letter_spacing;
 mod lost;
 mod range;
+mod sideways;
 mod read;
 pub use read::{pages, range, Refusal};
 

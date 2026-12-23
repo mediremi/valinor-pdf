@@ -359,6 +359,30 @@ fn the_number_of_a_note_is_a_word_of_its_own() {
     assert_eq!(page(lowered), "A12");
 }
 
+/// A document can have a mark up the page, over its text.
+#[test]
+fn what_crosses_a_table_sideways_is_read_apart() {
+    let table = |sideways: &str| {
+        let mut rules = String::new();
+        let mut rows = String::from("BT /F1 10 Tf ");
+        for (i, name) in ["enero", "febrero", "marzo", "abril", "mayo", "junio"]
+            .iter()
+            .enumerate()
+        {
+            let y = 700 - 20 * i;
+            rules += &format!("72 {} 400 20 re S 272 {} 200 20 re S ", y - 6, y - 6);
+            rows += &format!("1 0 0 1 80 {y} Tm ({name}) Tj 1 0 0 1 300 {y} Tm ({i}00.00) Tj ");
+        }
+        page(&format!("{rules} {rows} {sideways} ET"))
+    };
+    let alone = table("");
+    let crossed =
+        table("0 1 -1 0 285 600 Tm (XYZ - Edici\\363n) Tj 0 1 -1 0 285 668 Tm (P\\372rpura) Tj");
+    assert_eq!(crossed, format!("{alone} XYZ - Edición Púrpura"));
+    // It's a part of the table if it's beside no more than one of its rows
+    assert_ne!(table("0 1 -1 0 285 696 Tm (mes) Tj"), format!("{alone} mes"));
+}
+
 #[test]
 fn ligatures_are_letters() {
     let mut objects = objects(&["BT /F1 12 Tf 72 700 Td (o\\001cio y con\\002icto) Tj ET"]);
