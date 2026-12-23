@@ -7,7 +7,7 @@
 //! names are found, and needs nothing of what draws it.
 
 use super::roles::{Role, LISTS};
-use super::{dictionary, name, reference, Dictionary, Writer};
+use super::{dictionary, name, reference, Dictionary, Writer, BYTE_BUDGET_UNITS};
 use crate::object::{Object, ObjectRef};
 use crate::{budget, Result};
 use std::collections::{HashMap, HashSet};
@@ -424,6 +424,10 @@ impl Writer<'_> {
             user.way.drawn.insert(of);
         }
         let written = self.drawings.written.entry((of, role)).or_default();
+        if let (false, Object::Stream { data, .. }) = (written.is_empty(), &copied) {
+            // A small file could have it written very many times
+            budget::spend(BYTE_BUDGET_UNITS * data.len());
+        }
         written.push(Written {
             number,
             way,

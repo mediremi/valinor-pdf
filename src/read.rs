@@ -356,6 +356,37 @@ mod tests {
         assert_eq!(drawn(500), None);
     }
 
+    /// Pages that name other fonts each have a form of their own, though a file
+    /// has it once.
+    #[test]
+    fn a_form_that_is_written_again_takes_its_size() {
+        let forms = |pages: usize| {
+            let mut objects = objects(&vec!["/X Do"; pages]);
+            let form = objects.len() + 1;
+            for i in 0..pages {
+                objects[3 + 2 * i] = format!(
+                    "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources \
+                     << /XObject << /X {form} 0 R >> /Font << /F1 {} 0 R >> >> >>",
+                    form + 1 + i
+                )
+                .into_bytes();
+            }
+            let mut noise = 1u32;
+            let noise: String = (0..100_000)
+                .map(|_| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    char::from(b'A' + (noise >> 24) as u8 % 26)
+                })
+                .collect();
+            let drawn = format!("%{noise}\nBT /F1 9 Tf (a) Tj ET");
+            objects.push(stream("/Subtype /Form /BBox [0 0 9 9]", drawn.as_bytes()));
+            objects.extend(vec![objects[2].clone(); pages]);
+            budget::within(budget::MOST / 100, || range_within(pdf(&objects), 1, pages))
+        };
+        assert!(forms(5).unwrap().is_ok());
+        assert_eq!(forms(50), None);
+    }
+
     /// Each letter is looked for among the others on its line.
     #[test]
     fn a_line_of_many_letters_takes_what_they_do() {
