@@ -9,7 +9,8 @@ same seed and folders give the same files in the same order; how many of them
 fit in the time depends on the computer.
 
 It fails if valinor-pdf crashes, runs out of time or memory, writes something
-broken, or misreads a PDF that it was told the text of. Any other difference is
+broken, gives pages in another order than Poppler or a range of other pages than
+those asked for, or misreads a PDF that was made up here. Any other difference is
 counted, by kind, and `--keep` saves the files. Poppler and qpdf are something to
 compare with, not what's right.
 """
@@ -257,6 +258,9 @@ def misread(ours, made, pages, folder, random):
         return [] if status == UNREADABLE else ["a range has a page that's lost"]
     if status != 0:
         return [f"a range of a made up PDF: status {status}"]
+    _, read = ours.pages(out)
+    if (read and [words(page) for page in read]) != [words(" ".join(page)) for page in made.pages[first - 1 : last]]:
+        return ["a range of a made up PDF is misread"]
     path = folder / "range.pdf"
     path.write_bytes(out)
     _, plain, _ = run(["qpdf", "--qdf", "--object-streams=disable", str(path), "-"])
@@ -432,6 +436,27 @@ def in_common(ours, theirs):
     return count / len(theirs), sum(block.size for block in blocks) / len(theirs)
 
 
+def misplaced(ours, theirs):
+    """Which of the pages say what another of `theirs` does, rather than what the
+    one with the same number does."""
+
+    def alike(a, b):
+        return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+    # Enough of a long document to tell, as each page can be compared with all
+    ours, theirs = ([words(page)[:300] for page in pages[:40]] for pages in (ours, theirs))
+    found = []
+    for index, (mine, same) in enumerate(zip(ours, theirs)):
+        # A few words can be on any page
+        if len(mine) < 5 or mine == same:
+            continue
+        others = theirs[:index] + theirs[index + 1 :]
+        # Pages that are damaged, or that say nearly the same, are a little like others
+        if max((alike(mine, other) for other in others), default=0) > max(0.8, alike(mine, same) + 0.2):
+            found.append(index + 1)
+    return found
+
+
 def compare(ours, pdf, folder, random):
     """The kinds of difference, and those that are failures."""
     differences, failures = [], []
@@ -492,6 +517,10 @@ def compare(ours, pdf, folder, random):
                 differences.append("text: the words, in another order")
         if len(mine) >= 10 and len(mine) > 1.2 * len(others):
             differences.append("text: over 20% more words than Poppler")
+        # Where the damage gives a page another's number, or has a page twice,
+        # one can be somewhere else than for Poppler
+        if len(moved := misplaced(pages, theirs)) > 1:
+            failures.append(f"pages: {len(moved)} are other pages than Poppler's")
 
     if status == 0:
         first = random.randrange(1, len(pages) + 1)
@@ -535,6 +564,9 @@ def differences_in_range(ours, pdf, path, pages, first, last, folder, difference
     before, after = words(" ".join(pages[first - 1 : last])), words(" ".join(again))
     if len(before) >= 10 and in_common(after, before)[0] < 0.98:
         differences.append("range: we read less of it than of the whole")
+    # Put where they are in the whole
+    if misplaced([""] * (first - 1) + again, pages):
+        failures.append("range: it has other pages than those asked for")
     in_theirs = poppler_pages(mine)
     if isinstance(in_theirs, str) or len(in_theirs) != last - first + 1:
         differences.append("range: Poppler doesn't read ours")
