@@ -1157,3 +1157,188 @@ fn what_is_in_a_drawings_place_is_left_out() {
         assert_eq!(texts(made), texts(whole), "{look}");
     }
 }
+
+/// `keys`, each with a number of its own, which goes in `wanted` with it.
+fn numbered(keys: &str, wanted: &mut Vec<String>) -> String {
+    let mut entries = String::new();
+    for key in keys.split_whitespace() {
+        let entry = format!("/{key} {}", 1001 + wanted.len());
+        entries.push_str(&entry);
+        entries.push(' ');
+        wanted.push(entry);
+    }
+    entries
+}
+
+/// A page would look different without any of these, so it has something of
+/// each kind, with all that it can have.
+#[test]
+fn all_that_draws_is_kept() {
+    let mut wanted = Vec::new();
+    let mut with = |keys: &str| numbered(keys, &mut wanted);
+    let lab = format!("[/Lab << {} >>]", with("BlackPoint Gamma Matrix Range WhitePoint"));
+    let information = format!("<< {} >>", with("Ordering Registry Supplement"));
+    let caption = with("BC BG CA R");
+    let style = with("D I S W");
+    let state = format!(
+        "{} /Font [40 0 R 1] /SMask << {} /G 25 0 R /TR 10 0 R >> /TR 11 0 R /TR2 41 0 R",
+        with("AIS BM CA D LC LJ LW ML OP OPM RI SA TK ca op"),
+        with("BC S"),
+    );
+    let annotations = format!(
+        "<< /Subtype /Square /Rect [0 0 90 90] /BS << {style} >> /BE << {} >> {} >> \
+         << /Subtype /Widget /Rect [0 0 90 90] /FT /Btn /MK << {caption} >> >>",
+        with("I S"),
+        with("Border C CA CL IC InkList L LE LL LLE LLO Q QuadPoints RD Rotate Vertices"),
+    );
+    let mut objects = page_with(
+        "/I Do /G gs /P scn /S sh /ICC cs /Ink cs /Inks cs /Table cs /Lab cs /F2 9 Tf /F3 9 Tf (a) Tj",
+        &format!(
+            "/Font << /F2 6 0 R /F3 43 0 R >> /XObject << /I 7 0 R >> /ExtGState << /G << {state} >> >> /Pattern << /P 14 0 R >> \
+             /Shading << /S 15 0 R >> /ColorSpace << /ICC [/ICCBased 16 0 R] \
+             /Ink [/Separation /Uno 19 0 R 20 0 R] /Inks [/DeviceN [/Dos] 21 0 R 22 0 R] \
+             /Table [/Indexed 23 0 R 9 24 0 R] /Lab {lab} \
+             /DefaultGray [/CalGray << /Gamma 4001 >>] /DefaultRGB [/CalRGB << /Gamma 4002 >>] \
+             /DefaultCMYK [/ICCBased 17 0 R] >>"
+        ),
+        &annotations,
+    );
+    // The page's own fonts are among the rest of what it draws with
+    objects[3] = String::from_utf8(objects[3].clone())
+        .unwrap()
+        .replacen("/Font << /F1 3 0 R /F2 6 0 R >>", "", 1)
+        .into_bytes();
+    let object = |entries: String| format!("<< {entries} >>").into_bytes();
+    // A stream whose data tells it from the others
+    let data = |entries: &str, number: usize| stream(entries, format!("data {number}").as_bytes());
+    let image = |number| data("/Subtype /Image /Width 1 /Height 1", number);
+    let space = |number: usize| format!("[/CalGray << /Gamma {number} >>]").into_bytes();
+    objects.extend([
+        // 6, a font of many characters, and 7, an image
+        object(format!(
+            "/Type /Font {} /CIDSystemInfo {information} /CIDToGIDMap 26 0 R \
+             /DescendantFonts [27 0 R] /Encoding 28 0 R /ToUnicode 29 0 R /FontDescriptor 30 0 R",
+            with("BaseFont DW DW2 FirstChar FontBBox FontMatrix LastChar Name Subtype W W2 Widths")
+        )),
+        data(
+            &format!(
+                "/Subtype /Image {} /CS 12 0 R /ColorSpace 13 0 R /Mask 8 0 R /SMask 9 0 R \
+                 /Group << {} /CS 18 0 R >> /Filter /JBIG2Decode \
+                 /DecodeParms << {} /JBIG2Globals 31 0 R >>",
+                with(
+                    "BBox BPC BitsPerComponent D Decode FormType H Height I IM ImageMask Intent \
+                     Interpolate Matrix Matte SMaskInData W Width"
+                ),
+                with("I K S"),
+                with(
+                    "BitsPerComponent BlackIs1 ColorTransform Colors Columns \
+                     DamagedRowsBeforeError EarlyChange EncodedByteAlign EndOfBlock EndOfLine K \
+                     Predictor Rows"
+                ),
+            ),
+            5007,
+        ),
+        image(5008),
+        image(5009),
+        // 10 and 11, functions
+        data(&with("BitsPerSample Decode Domain Encode FunctionType Order Range Size"), 5010),
+        object(format!("{} /Functions [42 0 R]", with("Bounds C0 C1 N"))),
+        space(5012),
+        space(5013),
+        // 14, a pattern, and 15, a shading
+        stream(
+            &format!(
+                "{} /Shading 32 0 R /ExtGState << /CA 5014 >> \
+                 /Resources << /ExtGState << /G << /CA 5045 >> >> >>",
+                with("BBox Matrix PaintType PatternType TilingType XStep YStep")
+            ),
+            b"/G gs",
+        ),
+        data(
+            &format!(
+                "{} /ColorSpace 33 0 R /Function 34 0 R",
+                with(
+                    "AntiAlias BBox Background BitsPerComponent BitsPerCoordinate BitsPerFlag \
+                     Coords Decode Domain Extend Matrix ShadingType VerticesPerRow"
+                )
+            ),
+            5015,
+        ),
+        // 16 and 17, profiles
+        data(&format!("{} /Alternate 35 0 R", with("N Range")), 5016),
+        data("/N 4", 5017),
+        space(5018),
+        space(5019),
+        data("/FunctionType 4", 5020),
+        space(5021),
+        data("/FunctionType 4", 5022),
+        space(5023),
+        data("", 5024),
+        stream(
+            "/Subtype /Form /BBox [0 0 9 9] /Resources << /ExtGState << /G << /CA 5046 >> >> >>",
+            b"data 5025 /G gs",
+        ),
+        data("", 5026),
+        object("/Type /Font /Subtype /CIDFontType2 /DW 5027".into()),
+        // 28 and 29, a font's encoding and what its characters say
+        data(
+            &format!(
+                "{} /CIDSystemInfo << /Supplement 5049 >> /UseCMap 36 0 R",
+                with("BaseEncoding CMapName Differences WMode")
+            ),
+            5028,
+        ),
+        data(
+            &format!(
+                "{} /CIDSystemInfo << /Supplement 5047 >> /UseCMap 48 0 R",
+                with("CMapName WMode")
+            ),
+            5029,
+        ),
+        object(format!(
+            "/Type /FontDescriptor {} /FontFile 37 0 R /FontFile2 38 0 R /FontFile3 39 0 R",
+            with(
+                "Ascent AvgWidth CapHeight CharSet Descent Flags FontBBox FontFamily FontName \
+                 FontStretch FontWeight ItalicAngle Leading MaxWidth MissingWidth StemH StemV \
+                 XHeight"
+            )
+        )),
+        data("", 5031),
+        data("/ShadingType 2", 5032),
+        space(5033),
+        data("/FunctionType 4", 5034),
+        space(5035),
+        data("/CMapName /Otro", 5036),
+        data(&with("Length1 Length2 Length3 Subtype"), 5037),
+        data("", 5038),
+        data("", 5039),
+        // 40, a font, 41 and 42, functions, and 43, a font with drawn characters
+        object("/Type /Font /Subtype /Type1 /DW 5040".into()),
+        data("/FunctionType 4", 5041),
+        data("/FunctionType 4", 5042),
+        object(
+            "/Type /Font /Subtype /Type3 /DW 5043 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >> \
+             /CharProcs << /a 44 0 R >> /Resources << /ExtGState << /G << /CA 5050 >> >> >>"
+                .into(),
+        ),
+        stream("", b"data 5044 /G gs"),
+        // 45 to 47 are only numbers above, and 48 is a map
+        b"null".to_vec(),
+        b"null".to_vec(),
+        b"null".to_vec(),
+        data("/CMapName /Mas", 5048),
+    ]);
+    let made = range(pdf(&objects), 1, 1).unwrap();
+    for wanted in &wanted {
+        assert!(has(&made, wanted), "{wanted}");
+    }
+    for own in 5007..=5050 {
+        let has = ["data", "/Gamma", "/CA", "/DW", "/Supplement"]
+            .iter()
+            .any(|entry| has(&made, &format!("{entry} {own}")));
+        // Two of them have only what's numbered above
+        assert!(has || own == 5011 || own == 5030, "{own}");
+    }
+    assert!(has(&made, "/Gamma 4001") && has(&made, "/Gamma 4002"));
+}
