@@ -2198,8 +2198,8 @@ pub(crate) struct CachedFormSpans {
     /// guess: a page that replays the form shows them too.
     code_mapping: CodeMapping,
     /// The (XObject, CTM) pairs the form drew, which a page replaying it has
-    /// drawn too.
-    nested: Vec<(ObjectRef, [i64; 6])>,
+    /// drawn too, each with where it was hidden (see `processed_xobjects`).
+    nested: Vec<((ObjectRef, [i64; 6]), Option<u64>)>,
     /// Per span, the font it was drawn with, from the form's own resources:
     /// a page replaying the form has the page's fonts loaded, which may name
     /// another font by the same resource name.
@@ -3100,7 +3100,11 @@ pub struct TextExtractor<'doc> {
     /// matrices (e.g., the same XObject stamped at different positions on a page).
     /// Each (XObject, CTM) drawn on this page, with the order it was first
     /// drawn in.
-    processed_xobjects: HashMap<(ObjectRef, [i64; 6]), usize>,
+    ///
+    /// The second number says where it was drawn if some of its text was hidden
+    /// there (see [`Self::hiding_context`]): what draws it elsewhere may show
+    /// that.
+    processed_xobjects: HashMap<(ObjectRef, [i64; 6]), (usize, Option<u64>)>,
     /// Families whose cmaps were too many to compare, warned of once.
     warned_cap_families: std::collections::HashSet<String>,
     /// The same pairs in the order they were drawn: the pair drawn n-th is
@@ -3671,19 +3675,36 @@ impl<'doc> TextExtractor<'doc> {
         h.finish()
     }
 
+    /// Record `key` as drawn on this page and return its draw order (1 for
+    /// the first pair drawn). `hidden` is where it was, if some of it was
+    /// hidden.
+    fn mark_xobject_drawn(&mut self, key: (ObjectRef, [i64; 6]), hidden: Option<u64>) -> usize {
+        self.xobject_draw_order.push(key);
+        let order = self.xobject_draw_order.len();
+        self.processed_xobjects.insert(key, (order, hidden));
+        order
+    }
+
+    /// What can hide all or some of what's drawn now, as a number: a hidden
+    /// layer or the clip.
+    fn hiding_context(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.is_content_suppressed().hash(&mut h);
+        if let Some(region) = &self.state_stack.current().text_clip {
+            for r in region.iter() {
+                for v in [r.x, r.y, r.width, r.height] {
+                    ((v * 1000.0).round() as i64).hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    }
+
     /// Append a cached form's spans as executing the form here would have:
     /// numbered from the current counters, marked-content sequences the form
     /// opened renumbered after the caller's, the ones it inherited taken from
     /// the caller, and both counters advanced past the form.
-    /// Record `key` as drawn on this page and return its draw order (1 for
-    /// the first pair drawn).
-    fn mark_xobject_drawn(&mut self, key: (ObjectRef, [i64; 6])) -> usize {
-        self.xobject_draw_order.push(key);
-        let order = self.xobject_draw_order.len();
-        self.processed_xobjects.insert(key, order);
-        order
-    }
-
     fn replay_cached_form_spans(&mut self, cached: &CachedFormSpans) {
         // The form's codes are shown again without being decoded again; they
         // count in the open scope, so a form enclosing this one counts them.
@@ -12257,7 +12278,12 @@ impl<'doc> TextExtractor<'doc> {
 
         // Skip already-processed (XObject, CTM) pairs — each unique combination
         // is processed at most once per page for text extraction.
-        if let Some(&drawn_at) = self.processed_xobjects.get(&xobj_key) {
+        // One that was hidden where it was drawn is drawn again elsewhere.
+        let context = self.hiding_context();
+        let drawn = self.processed_xobjects.get(&xobj_key).copied();
+        if let Some((drawn_at, _)) =
+            drawn.filter(|(_, hidden)| hidden.is_none_or(|hidden| hidden == context))
+        {
             // An image or a form known to hold no text loses nothing here.
             let textless = self.document.is_none_or(|d| {
                 !d.is_form_xobject(xobject_ref)
@@ -12271,7 +12297,8 @@ impl<'doc> TextExtractor<'doc> {
             return Ok(());
         }
 
-        let drawn_at = self.mark_xobject_drawn(xobj_key);
+        let is_suppressed = self.is_content_suppressed();
+        let drawn_at = self.mark_xobject_drawn(xobj_key, is_suppressed.then_some(context));
 
         // Get document reference for loading objects.
         let doc = match self.document {
@@ -12319,14 +12346,18 @@ impl<'doc> TextExtractor<'doc> {
             // holds at the same place, or is drawing one: read again, the form
             // skips it.
             let replayable = |c: &std::sync::Arc<CachedFormSpans>| {
-                !c.nested.iter().any(|k| {
+                !c.nested.iter().any(|(k, _)| {
                     self.processed_xobjects.contains_key(k)
                         || self.open_forms.iter().any(|(of, _)| *of == k.0)
                 })
             };
             if let Some(cached) = cached_spans.filter(replayable) {
-                for key in &cached.nested {
-                    self.mark_xobject_drawn(*key);
+                if cached.spans.iter().any(|span| span.clipped) {
+                    self.processed_xobjects
+                        .insert(xobj_key, (drawn_at, Some(context)));
+                }
+                for (key, hidden) in &cached.nested {
+                    self.mark_xobject_drawn(*key, *hidden);
                 }
                 self.replay_cached_form_spans(&cached);
                 #[cfg(test)]
@@ -12751,6 +12782,13 @@ impl<'doc> TextExtractor<'doc> {
                     self.bbox_judged.push(layer_end);
                 }
 
+                if self.spans[spans_before..].iter().any(|s| s.clipped)
+                    || self.chars[chars_before..].iter().any(|c| c.clipped)
+                {
+                    self.processed_xobjects
+                        .insert(xobj_key, (drawn_at, Some(context)));
+                }
+
                 // Cache span results for self-contained Form XObjects.
                 //
                 // The cache key `spans_cache_key` already encodes (ObjectRef, ctm_key),
@@ -12811,7 +12849,10 @@ impl<'doc> TextExtractor<'doc> {
                     };
                     // What the form drew, read off the draw order's tail rather
                     // than by walking every pair the page drew.
-                    cached.nested = self.xobject_draw_order[drawn_at..].to_vec();
+                    cached.nested = self.xobject_draw_order[drawn_at..]
+                        .iter()
+                        .map(|key| (*key, self.processed_xobjects.get(key).and_then(|of| of.1)))
+                        .collect();
                     cached.fonts = self.spans[spans_before..]
                         .iter()
                         .map(|span| self.span_font(span.sequence).cloned())

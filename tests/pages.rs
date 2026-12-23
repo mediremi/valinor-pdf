@@ -591,6 +591,27 @@ fn page_with_a_hidden_layer(content: &str, form: &str) -> String {
     page
 }
 
+/// The first time that a form is drawn can be where nobody sees it.
+#[test]
+fn a_form_that_was_hidden_is_read_where_it_is_shown() {
+    let form = text("uno dos");
+    let in_a_layer = "/OC /L BDC /X Do EMC";
+    let outside_a_clip = "q 0 0 1 1 re W n /X Do Q";
+    let in_part = "q 0 0 90 792 re W n /X Do Q";
+    let in_the_other_part = "q 90 0 522 792 re W n /X Do Q";
+    for (content, seen) in [
+        (format!("{in_a_layer} /X Do"), "uno dos"),
+        (format!("{outside_a_clip} /X Do"), "uno dos"),
+        (format!("{outside_a_clip} {in_a_layer} /X Do /X Do"), "uno dos"),
+        (format!("/X Do {outside_a_clip} {in_a_layer} /X Do"), "uno dos"),
+        (format!("{in_a_layer} {outside_a_clip}"), ""),
+        (format!("{in_part} {in_the_other_part}"), "uno dos"),
+        (format!("{in_the_other_part} {in_part} /X Do"), "uno dos"),
+    ] {
+        assert_eq!(page_with_a_hidden_layer(&content, &form), seen, "{content}");
+    }
+}
+
 /// A part of the page that's in a layer ends where the form that starts it
 /// does, and not where a form within it says so.
 #[test]
