@@ -6,10 +6,11 @@
 //! there's none left: a part of its text would pass for all of it.
 
 use std::cell::Cell;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 /// How much a document can take, in units that are about a nanosecond on a fast
-/// computer. Of 1,900 documents, the one that takes most takes 13% of it, and
-/// 8,768 pages of text take 37%.
+/// computer. Of 1,900 documents, the one that takes most takes 14% of it, and
+/// 8,768 pages of text take 40%.
 pub(crate) const MOST: u64 = if cfg!(fuzzing) {
     // As it takes ten times as long there
     500_000_000
@@ -36,19 +37,23 @@ pub(crate) fn within<T>(most: u64, read: impl FnOnce() -> T) -> Option<T> {
     }
     LEFT.set(Some(most));
     let _limit = Limit;
-    let result = read();
-    (LEFT.get() != Some(0)).then_some(result)
+    let result = catch_unwind(AssertUnwindSafe(read));
+    if LEFT.get() == Some(0) {
+        return None;
+    }
+    Some(result.unwrap_or_else(|bug| resume_unwind(bug)))
 }
 
 /// Takes `units` of what's left. When there's none it unwinds, as a panic does
-/// but without its message, up to where a page's bugs are caught.
+/// but without its message, up to where a page's bugs are caught, or to
+/// [`within`].
 #[inline]
 pub(crate) fn spend(units: usize) {
     if let Some(left) = LEFT.get() {
         let left = left.saturating_sub(units as u64);
         LEFT.set(Some(left));
         if left == 0 {
-            std::panic::resume_unwind(Box::new(Spent));
+            resume_unwind(Box::new(Spent));
         }
     }
 }
@@ -60,6 +65,7 @@ mod tests {
     #[test]
     fn what_takes_too_much_is_stopped() {
         assert_eq!(within(10, || spend(9)), Some(()));
+        assert_eq!(within(10, || spend(10)), None);
         // Whoever catches it can go on, but not for long
         let goes_on = || (0..3).filter(|_| std::panic::catch_unwind(|| spend(9)).is_ok());
         assert_eq!(within(28, || goes_on().count()), Some(3));

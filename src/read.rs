@@ -7,6 +7,10 @@ use crate::converters::ConversionOptions;
 use crate::{budget, Error, PdfDocument};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+/// What a page costs of a document's budget, whatever is on it: a kilobyte can
+/// list a page half a million times.
+const PAGE_BUDGET_UNITS: usize = 10_000;
+
 /// Why a PDF isn't read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -40,6 +44,7 @@ fn pages_within(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
     let mut pages = Vec::new();
     let mut lost = 0;
     for page in 0..count {
+        budget::spend(PAGE_BUDGET_UNITS);
         let text = attempt(|| match document.extract_text_with_options(page, &options) {
             Err(Error::EncryptedPdf) => Ok(Err(Refusal::Protected)),
             text => text.map(Ok),
@@ -174,6 +179,22 @@ mod tests {
             pdf.extend(b"\nendstream\nendobj\n");
         }
         pdf
+    }
+
+    #[test]
+    fn a_page_that_is_listed_often_costs_each_time() {
+        let pdf = |times: usize| {
+            format!(
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                 2 0 obj\n<< /Type /Pages /Kids [{}] /Count {times} >>\nendobj\n\
+                 3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n",
+                "3 0 R ".repeat(times)
+            )
+            .into_bytes()
+        };
+        let read = |times| budget::within(5_000_000, || pages_within(pdf(times)));
+        assert_eq!(read(100).map(|pages| pages.unwrap().len()), Some(100));
+        assert_eq!(read(1000), None);
     }
 
     #[test]
