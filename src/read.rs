@@ -4,7 +4,7 @@
 //! PDF has in it.
 
 use crate::converters::ConversionOptions;
-use crate::{Error, PdfDocument};
+use crate::{budget, Error, PdfDocument};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Why a PDF isn't read.
@@ -14,11 +14,17 @@ pub enum Refusal {
     Protected,
     /// It's damaged, isn't a PDF, or doesn't have all the pages asked for.
     Unreadable,
+    /// It takes more work than any real document.
+    TooMuch,
 }
 
 /// The text of each page, in order: `""` for one that has none, such as a
 /// scanned one, or that is damaged when others aren't.
 pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
+    budget::within(budget::MOST, || pages_within(pdf)).unwrap_or(Err(Refusal::TooMuch))
+}
+
+fn pages_within(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
     let document = open(pdf)?;
     // Only its files, say, may need the password, so it's a page that tells
     // whether the text does
@@ -54,6 +60,10 @@ pub fn pages(pdf: Vec<u8>) -> Result<Vec<String>, Refusal> {
 /// A PDF of the pages from `first` to `last`, counting from 1, with what
 /// draws them and nothing else.
 pub fn range(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal> {
+    budget::within(budget::MOST, || range_within(pdf, first, last)).unwrap_or(Err(Refusal::TooMuch))
+}
+
+fn range_within(pdf: Vec<u8>, first: usize, last: usize) -> Result<Vec<u8>, Refusal> {
     let document = open(pdf)?;
     opens(&document).map_err(|error| refusal(&error))?;
     let count = count(&document)?;
@@ -129,4 +139,52 @@ fn without_ligatures(text: &str) -> String {
         }
     }
     plain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PDF whose pages draw one form, of a million spaces, `times` in all.
+    fn drawing(times: usize) -> Vec<u8> {
+        let compressed = {
+            use std::io::Write;
+            let mut form = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+            form.write_all(&vec![b' '; 1_000_000]).unwrap();
+            form.finish().unwrap()
+        };
+        let list = |of: &dyn Fn(usize) -> String| (0..times).map(of).collect::<String>();
+        let mut pdf = format!(
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+             /Resources << /Font << >> /XObject << {} >> >> >>\nendobj\n\
+             4 0 obj\n<< >>\nstream\n{}\nendstream\nendobj\n",
+            list(&|i| format!("/X{i} {} 0 R ", i + 5)),
+            list(&|i| format!("/X{i} Do ")),
+        )
+        .into_bytes();
+        for i in 0..times {
+            pdf.extend(format!(
+                "{} 0 obj\n<< /Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode /Length {} >>\nstream\n",
+                i + 5,
+                compressed.len()
+            ).bytes());
+            pdf.extend(&compressed);
+            pdf.extend(b"\nendstream\nendobj\n");
+        }
+        pdf
+    }
+
+    #[test]
+    fn a_document_has_a_limit_of_its_own() {
+        for (times, is_read) in [(1, true), (30, false)] {
+            let pdf = drawing(times);
+            let pages = budget::within(50_000_000, || pages_within(pdf.clone()));
+            assert_eq!(pages.is_some(), is_read, "{times}");
+            assert!(!is_read || pages.unwrap().is_ok());
+            let range = budget::within(50_000_000, || range_within(pdf, 1, 1));
+            assert_eq!(range.is_some(), is_read, "{times}");
+        }
+    }
 }

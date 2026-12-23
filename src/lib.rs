@@ -32,6 +32,8 @@ mod text_string;
 
 // Core PDF parsing
 mod document;
+// How much work a document can take
+mod budget;
 // A document's bytes: in memory, or a file read by offset
 mod byte_source;
 mod lexer;

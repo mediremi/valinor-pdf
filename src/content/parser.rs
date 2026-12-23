@@ -40,6 +40,10 @@ const MAX_OPERATORS: usize = 1_000_000;
 static MAX_OPERATORS_OVERRIDE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+/// What reading an operator and doing what it says takes of the document's
+/// budget.
+const OPERATOR_BUDGET_UNITS: usize = 150;
+
 /// Current effective operator cap. Reads the override if set; otherwise
 /// returns [`MAX_OPERATORS`]. Internal hot-path helper.
 #[inline]
@@ -537,6 +541,7 @@ pub(crate) fn for_each_wanted_operator(
 ) {
     #[cfg(test)]
     LEAN_SCANS.with(|n| n.set(n.get() + 1));
+    crate::budget::spend(data.len());
     let data = match operator_cap_cut(data) {
         Some(cut) => &data[..cut],
         None => data,
@@ -2712,6 +2717,7 @@ pub fn parse_and_execute_text_only<F>(data: &[u8], mut handler: F) -> Result<()>
 where
     F: FnMut(Operator) -> Result<()>,
 {
+    crate::budget::spend(data.len());
     // Stop where the renderer stops (see `operator_cap_cut`).
     let data = match operator_cap_cut(data) {
         Some(cut) => {
@@ -3348,6 +3354,7 @@ fn scan_text_object(data: &[u8]) -> (Option<&[u8]>, Vec<(usize, usize)>) {
 /// allocation for the common case (most PDF operators have 0-6 operands).
 /// Only spills to the heap for rare operators with more than 6 operands.
 fn parse_operator_with_operands(input: &[u8]) -> IResult<&[u8], Operator> {
+    crate::budget::spend(OPERATOR_BUDGET_UNITS);
     // Collect operands until we hit an operator name.
     // SmallVec<[Object; 6]>: stack-allocated for <= 6 operands (covers all
     // standard PDF operators: cm/Tm need 6, most need 0-4). Only spills to
@@ -5374,6 +5381,7 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
 /// Returns `Some((remaining_input, operator))` on success, `None` on failure
 /// (caller should fall back to the generic `parse_operator_with_operands`).
 fn parse_text_operator_fast(input: &[u8]) -> Option<(&[u8], Operator)> {
+    crate::budget::spend(OPERATOR_BUDGET_UNITS);
     let mut pos = 0;
     // Small inline operand stack (max 8 operands for any PDF operator)
     let mut operands: [Option<FastOperand>; 8] = [None, None, None, None, None, None, None, None];

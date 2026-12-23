@@ -177,6 +177,10 @@ pub(crate) fn decode_stream_chain_with_early_change(
 /// crafted chain before any of it runs.
 const MAX_FILTER_CHAIN: usize = 16;
 
+/// What decoding a byte takes of the document's budget, and reading it at least
+/// once.
+const BUDGET_UNITS_PER_BYTE: usize = 3;
+
 /// [`decode_stream_chain_with_early_change`] with the chain's output budget
 /// `limit`, in bytes.
 fn decode_chain_within(
@@ -214,6 +218,7 @@ fn decode_chain_within(
                 current = std::borrow::Cow::Owned(decode_predictor(&current, params)?);
             }
         }
+        crate::budget::spend(current.len().saturating_mul(BUDGET_UNITS_PER_BYTE));
         if i + 1 == chain.len() {
             break;
         }

@@ -2,8 +2,8 @@
 //! that pin how that work grows with a page: a count is the same on any
 //! machine, in any build, under any load, where a time is not.
 //!
-//! The counts are kept per thread and only in test builds and under the
-//! `test-support` feature; elsewhere `add` compiles to nothing.
+//! The counts are kept per thread and only in test builds; elsewhere `add` only
+//! spends the document's budget.
 
 /// A kind of work counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +196,9 @@ pub enum Work {
     StripRowRuns,
 }
 
+/// What each takes of the document's budget: a few memory reads.
+const BUDGET_UNITS: usize = 5;
+
 #[cfg(test)]
 const KINDS: usize = 75;
 
@@ -209,9 +212,11 @@ thread_local! {
     static COUNTS: std::cell::Cell<[usize; KINDS]> = const { std::cell::Cell::new([0; KINDS]) };
 }
 
-/// Count `n` units of `w` on this thread.
+/// Count `n` units of `w` on this thread, and spend them of the document's
+/// budget, as these are the passes that can grow faster than it does.
 #[inline]
 pub(crate) fn add(w: Work, n: usize) {
+    crate::budget::spend(n.saturating_mul(BUDGET_UNITS));
     #[cfg(test)]
     COUNTS.with(|c| {
         let mut all = c.get();

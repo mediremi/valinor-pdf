@@ -22,6 +22,10 @@ use std::sync::Mutex;
 // Re-export MutexExt from cache module for local use and backward compatibility
 pub(crate) use crate::cache::MutexExt;
 
+/// What copying an entry of an array or a dictionary takes of the document's
+/// budget.
+const COPY_BUDGET_UNITS: usize = 30;
+
 /// Maximum recursion depth for object resolution
 const MAX_RECURSION_DEPTH: u32 = 100;
 
@@ -5087,8 +5091,10 @@ impl PdfDocument {
         // The caller's own copy, made here at the boundary: the cache keeps
         // the object shared, and an object too large to cache is handed over
         // without a copy.
-        self.load_object_shared(obj_ref)
-            .map(std::sync::Arc::unwrap_or_clone)
+        self.load_object_shared(obj_ref).map(|object| {
+            crate::budget::spend(COPY_BUDGET_UNITS * object.entries());
+            std::sync::Arc::unwrap_or_clone(object)
+        })
     }
 
     /// [`load_object`](Self::load_object) without a copy: the cached object
@@ -27124,6 +27130,8 @@ impl PdfDocument {
                 && by_left.starting_near(g.x1, &|k| parts(k, g), spans.len())
         })
     }
+        /// What comparing two blocks takes of the document's budget.
+        const PAIR_BUDGET_UNITS: usize = 5;
 
     /// [`Self::block_order_and_regions_with`] on runs whose boxes are
     /// measured as the order needs them, reading out `originals`, the runs
@@ -27260,6 +27268,7 @@ impl PdfDocument {
         // Each line of `l` paired with the line of `r` on its baseline, that
         // line starting the same gap after the label's end on every line
         // (within a sixth of an em) while the lines of `r` start on no common
+            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
         // edge: a term and its description set on one line with one wide
         // space (`term — description`), the description starting where its
         // own term leaves off. Such labels are read with their lines however
@@ -27268,6 +27277,7 @@ impl PdfDocument {
             if l.lines.len() < 3 {
                 return false;
             }
+                crate::budget::spend(PAIR_BUDGET_UNITS * blocks.len());
             let mut gaps = Vec::with_capacity(l.lines.len());
             let mut starts = Vec::with_capacity(l.lines.len());
             for &(y, _, end, em) in &l.lines {
@@ -27358,6 +27368,7 @@ impl PdfDocument {
                 .lines
                 .iter()
                 .map(|&(_, a, b, _)| (b - a) / width)
+            crate::budget::spend(PAIR_BUDGET_UNITS * shapes.len());
                 .collect();
             fill.sort_by(|p, q| safe_float_cmp(*p, *q));
             fill.get(fill.len() / 2)
@@ -27369,6 +27380,7 @@ impl PdfDocument {
         // clear of that line's end by `NOTE_CLEAR_MIN_EM` or more,
         // and the lines of `a` ragged, short of their measure on the middle
         // line, or all of them twice that clear: notes in open space after
+                crate::budget::spend(2 * PAIR_BUDGET_UNITS * blocks.len());
         // short lines, not a column of prose a gutter from the other's
         // fullest lines, set to its measure. A merge of the two lists, top
         // first.

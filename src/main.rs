@@ -15,16 +15,17 @@ use valinor_pdf::Refusal;
 const WRONG_USAGE: u8 = 2;
 const PROTECTED: u8 = 3;
 const UNREADABLE: u8 = 4;
+const OVER_A_LIMIT: u8 = 5;
 
 /// A page's boxes, forms and tables go inside each other, and reading them
 /// goes as deep. It's reserved, not used.
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() -> ExitCode {
-    // A panic's message could quote the document
     // Its buffer is made here, as it can't be while the program ends for having
     // too much memory
     let mut stdout = std::io::stdout();
+    // A panic's message could quote the document
     std::panic::set_hook(Box::new(|_| {}));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::from(UNREADABLE),
         },
         Ok(Ok(Err(Refusal::Protected))) => ExitCode::from(PROTECTED),
+        Ok(Ok(Err(Refusal::TooMuch))) => ExitCode::from(OVER_A_LIMIT),
         _ => ExitCode::from(UNREADABLE),
     }
 }

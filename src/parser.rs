@@ -206,6 +206,11 @@ pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
 /// crate.
 pub(crate) const MAX_OBJECT_DEPTH: usize = 256;
 
+/// Whether parsing stopped at [`MAX_OBJECT_DEPTH`].
+fn is_too_deep(error: &nom::Err<nom::error::Error<&[u8]>>) -> bool {
+    matches!(error, nom::Err::Failure(error) if error.code == nom::error::ErrorKind::TooLarge)
+}
+
 fn parse_object_at_depth(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
     if depth > MAX_OBJECT_DEPTH {
         return Err(nom::Err::Failure(nom::error::Error::new(
@@ -213,6 +218,8 @@ fn parse_object_at_depth(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
             nom::error::ErrorKind::TooLarge,
         )));
     }
+    // About what reading a token takes
+    crate::budget::spend(30);
     let (input, tok) = token(input)?;
 
     match tok {
@@ -618,7 +625,10 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                     Token::Name(key) => {
                         // Parse the value; fall back to lenient token for bare words
                         // (e.g. `OBJR` without a `/` prefix in malformed PDFs)
-                        let value_result = parse_object_at_depth(inp, depth + 1).or_else(|_| {
+                        let value_result = parse_object_at_depth(inp, depth + 1).or_else(|e| {
+                            if is_too_deep(&e) {
+                                return Err(e);
+                            }
                             token_lenient(inp).and_then(|(inp2, tok)| {
                                 if let Token::Name(name) = tok {
                                     Ok((inp2, Object::Name(name)))
@@ -642,6 +652,9 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
                                 dict.insert(key, value);
                                 remaining = inp;
                             },
+                            // Each dictionary that it's in would recover from it,
+                            // and read what's after it again
+                            Err(e) if is_too_deep(&e) => return Err(e),
                             Err(e) => {
                                 // If we can't parse the value, check if it's EOF
                                 if inp.is_empty() {
@@ -708,18 +721,21 @@ fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
 /// dictionary lost the page it described, and every word on it; a
 /// conforming reader can drop the broken entry and keep the rest, as MuPDF and
 /// pdfium do. Arrays, dictionaries and strings are skipped whole, so a `/` or
-/// `>>` inside them is not mistaken for the dictionary's own. Dictionaries and
-/// arrays are counted apart: a stray `]` closes no `<<`, or resumption would
-/// land inside a nested dictionary already parsed once as the failed value,
-/// and every nesting level would parse its subtree twice.
+/// `>>` inside them is not mistaken for the dictionary's own. What's open is
+/// kept in order, as the parser has it: a `]` closes no `<<`, and a `>>`
+/// closes the arrays that its dictionary left open. Otherwise reading would
+/// resume inside a value already parsed once as the failed one, and every
+/// nesting level would parse its subtree twice.
 ///
 /// `None` when the input ends first: there is nothing to resume.
 fn skip_to_next_dictionary_key(input: &[u8]) -> Option<&[u8]> {
     let mut i = 0;
-    let mut dicts = 0usize;
-    let mut arrays = 0usize;
-    while i < input.len() {
-        match input[i] {
+    let mut open: Vec<u8> = Vec::new();
+    let resumed = loop {
+        let Some(&byte) = input.get(i) else {
+            break None;
+        };
+        match byte {
             b'(' => {
                 // Literal string: balanced parentheses, backslash escapes.
                 let mut level = 0usize;
@@ -739,7 +755,7 @@ fn skip_to_next_dictionary_key(input: &[u8]) -> Option<&[u8]> {
                 }
             },
             b'<' if input.get(i + 1) == Some(&b'<') => {
-                dicts += 1;
+                open.push(b'<');
                 i += 1;
             },
             b'<' => {
@@ -749,15 +765,17 @@ fn skip_to_next_dictionary_key(input: &[u8]) -> Option<&[u8]> {
                 }
             },
             b'>' if input.get(i + 1) == Some(&b'>') => {
-                if dicts == 0 {
-                    return Some(&input[i..]);
+                while open.pop_if(|opener| *opener == b'[').is_some() {}
+                if open.pop().is_none() {
+                    break Some(&input[i..]);
                 }
-                dicts -= 1;
                 i += 1;
             },
-            b'[' => arrays += 1,
-            b']' => arrays = arrays.saturating_sub(1),
-            b'/' if dicts == 0 && arrays == 0 => return Some(&input[i..]),
+            b'[' => open.push(b'['),
+            b']' => {
+                open.pop_if(|opener| *opener == b'[');
+            },
+            b'/' if open.is_empty() => break Some(&input[i..]),
             b'%' => {
                 while i < input.len() && input[i] != b'\n' && input[i] != b'\r' {
                     i += 1;
@@ -766,9 +784,14 @@ fn skip_to_next_dictionary_key(input: &[u8]) -> Option<&[u8]> {
             _ => {},
         }
         i += 1;
-    }
-    None
+    };
+    // What's skipped was parsed before, and may be again
+    crate::budget::spend(i.saturating_mul(BUDGET_UNITS_PER_SKIPPED_BYTE));
+    resumed
 }
+
+/// About what parsing one takes.
+const BUDGET_UNITS_PER_SKIPPED_BYTE: usize = 10;
 
 /// A parse failure described by its kind and a short excerpt of where it
 /// happened. nom's own `Debug` and `Display` print the whole unparsed rest of

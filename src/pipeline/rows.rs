@@ -1084,6 +1084,8 @@ fn rows_nearest(
             break;
         }
         f.cursor.take_value(v, &mut entries);
+        // Runs drawn over each other have a row each, all at one value
+        crate::budget::spend(20 * entries.len());
         f.next = f.cursor.peek().filter(|&w| in_reach(w, f.lo, f.hi));
         for p in &entries {
             crate::work::add(crate::work::Work::RowsGathered, 1);
