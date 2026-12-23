@@ -8,8 +8,9 @@
 use std::cell::Cell;
 
 /// How much a document can take, in units that are about a nanosecond on a fast
-/// computer. Of 1,900 documents, the one that takes most takes 6% of it.
-pub(crate) const MOST: u64 = 12_000_000_000;
+/// computer. Of 1,900 documents, the one that takes most takes 13% of it, and
+/// 8,768 pages of text take 37%.
+pub(crate) const MOST: u64 = 5_000_000_000;
 
 thread_local! {
     /// What's left for the document that this thread reads, if it's limited.

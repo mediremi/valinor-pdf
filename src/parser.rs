@@ -524,6 +524,7 @@ fn find_endstream(input: &[u8]) -> Option<usize> {
 /// - Array is not properly closed with `]`
 /// - Array contains malformed objects
 fn parse_array(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
+    crate::budget::spend(BUDGET_UNITS_PER_LIST);
     let mut objects = Vec::new();
     let mut remaining = input;
 
@@ -606,6 +607,7 @@ pub(crate) fn parse_closed_dictionary(input: &[u8]) -> Option<HashMap<String, Ob
 /// - A key is not a name
 /// - Values are malformed
 fn parse_dictionary(input: &[u8], depth: usize) -> IResult<&[u8], Object> {
+    crate::budget::spend(BUDGET_UNITS_PER_LIST);
     let mut dict = HashMap::new();
     let mut remaining = input;
 
@@ -789,6 +791,9 @@ fn skip_to_next_dictionary_key(input: &[u8]) -> Option<&[u8]> {
     crate::budget::spend(i.saturating_mul(BUDGET_UNITS_PER_SKIPPED_BYTE));
     resumed
 }
+
+/// What making a dictionary or an array takes, and freeing it.
+const BUDGET_UNITS_PER_LIST: usize = 120;
 
 /// About what parsing one takes.
 const BUDGET_UNITS_PER_SKIPPED_BYTE: usize = 10;
