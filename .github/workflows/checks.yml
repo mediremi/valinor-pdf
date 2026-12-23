@@ -53,7 +53,7 @@ jobs:
     - name: Install Poppler and qpdf
       run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends poppler-utils qpdf
 
-    # As it's released, to run it on Linux too
+    # With optimisations, to run it on Linux too
     - run: cargo build --locked --release --target x86_64-unknown-linux-musl
     # With a limit on its memory from outside, which leaves room for its own
     - run: |
