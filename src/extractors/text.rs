@@ -3146,13 +3146,9 @@ pub struct TextExtractor<'doc> {
     /// When content is marked as `/Artifact`, it should be excluded from text extraction.
     marked_content_stack: Vec<MarkedContentContext>,
     /// The depth of `marked_content_stack` when the innermost form now being
-    /// walked was entered, and whether the form's own EMCs have closed a
-    /// sequence opened outside it: such a form's spans depend on the marked
-    /// content around it, and under layer filters are not recorded.
+    /// walked was entered. A sequence is within one content stream (§14.6.1):
+    /// a form closes none from outside it, and leaves none open.
     form_mc_floor: usize,
-    /// Whether the walk of the form now being drawn closed a marked-content
-    /// sequence it did not open (see [`Self::form_mc_floor`]).
-    form_mc_breached: bool,
     /// Whether the walk of the form now being drawn hid characters outside
     /// its /BBox: the warning it raises is reported once per page, so its
     /// spans are not recorded for a replay that would raise none.
@@ -3513,7 +3509,6 @@ impl<'doc> TextExtractor<'doc> {
             next_bdc_seq: 0,
             marked_content_stack: Vec::new(), // Track marked content contexts
             form_mc_floor: 0,
-            form_mc_breached: false,
             form_hid_outside_bbox: false,
             filter_digest: 0,
             mark_inherit: Vec::new(),
@@ -10530,8 +10525,10 @@ impl<'doc> TextExtractor<'doc> {
                 // attribute to its enclosing scope. Blanking
                 // `current_mcid` here would orphan that `Tj`'s span
                 // (MAJOR-1 regression #...).
+                // One of a form's that closes no sequence of its own closes none:
+                // a sequence is within one content stream (§14.6.1).
                 if self.marked_content_stack.len() <= self.form_mc_floor {
-                    self.form_mc_breached = true;
+                    return Ok(());
                 }
                 if let Some(popped) = self.marked_content_stack.pop() {
                     if popped.tag == "ReversedChars" {
@@ -12427,13 +12424,10 @@ impl<'doc> TextExtractor<'doc> {
                 // relative to where it was drawn.
                 let sequence_at_entry = self.span_sequence_counter;
                 let bdc_at_entry = self.next_bdc_seq;
-                // Under filters, a form recorded only when its walk leaves the
-                // marked content around it alone and raises no warning: a
-                // replay re-raises none, and the suppression it records
-                // depends on the sequences it was drawn in.
+                // Under filters, a form is recorded only when its walk raises
+                // no warning, as a replay re-raises none.
                 let mc_floor_before =
                     std::mem::replace(&mut self.form_mc_floor, self.marked_content_stack.len());
-                let mc_breached_before = std::mem::replace(&mut self.form_mc_breached, false);
                 let hid_before = std::mem::replace(&mut self.form_hid_outside_bbox, false);
                 let warnings_at_entry = crate::extractors::warnings::warnings_raised();
                 // The page's code counts at entry, so the cache can keep the
@@ -12510,6 +12504,12 @@ impl<'doc> TextExtractor<'doc> {
                 // and span cache still take it and its font is in effect.
                 if let Err(e) = self.flush_tj_span_buffer() {
                     log::warn!("flushing a form's last run failed: {e}");
+                }
+                // What it left open would hide, or name, what's drawn after it
+                for _ in self.form_mc_floor..self.marked_content_stack.len() {
+                    if let Err(e) = self.execute_operator(Operator::EndMarkedContent) {
+                        log::warn!("ending a form's marked content failed: {e}");
+                    }
                 }
                 self.xobject_depth -= 1;
                 self.current_mcid = mcid_before_form;
@@ -12635,18 +12635,11 @@ impl<'doc> TextExtractor<'doc> {
                 // in which a nested form was skipped as already drawn at that
                 // place on this page: what it holds then depends on the page,
                 // and another page drawing it shows the nested form's text.
-                // A sequence the form opened and left open shapes what is
-                // drawn after it, and a replay restores no such sequence.
-                let mc_breached =
-                    self.form_mc_breached || self.marked_content_stack.len() != self.form_mc_floor;
                 let hid = self.form_hid_outside_bbox;
                 self.form_hid_outside_bbox = hid_before || hid;
                 self.form_mc_floor = mc_floor_before;
-                // A breach of an inner form's floor may be one of this one's.
-                self.form_mc_breached = mc_breached_before || mc_breached;
                 let recordable_under_filters = !has_filters
-                    || (!mc_breached
-                        && !hid
+                    || (!hid
                         && crate::extractors::warnings::warnings_raised() == warnings_at_entry);
                 if has_own_resources
                     && self.extract_spans

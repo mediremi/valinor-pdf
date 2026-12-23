@@ -94,11 +94,10 @@ fn test_a_form_is_replayed_on_the_pages_of_a_document_with_a_hidden_layer() {
     }
 }
 
-/// A form whose own EMC closes a marked-content sequence the page opened
-/// around it reads differently in different surroundings, and under a
-/// layer filter its spans are not kept for replay.
+/// A form's EMC closes no sequence that the page opened around it (§14.6.1), so
+/// the form reads the same wherever it's drawn, and is replayed as it's read.
 #[test]
-fn test_a_form_closing_its_callers_marked_content_is_not_replayed_under_a_layer_filter() {
+fn test_a_form_with_an_emc_of_its_callers_is_replayed_as_it_is_read_under_a_layer_filter() {
     let page_content = "/P <</MCID 0>> BDC q /Fm1 Do Q BT /F1 11 Tf 72 700 Td (Page line) Tj ET";
     let form = "EMC BT /F2 10 Tf 72 500 Td (Form line) Tj ET";
     let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R \
@@ -122,18 +121,21 @@ fn test_a_form_closing_its_callers_marked_content_is_not_replayed_under_a_layer_
         "<< /Type /OCG /Name (Hidden notes) >>".to_string(),
     ]);
     crate::extractors::text::form_replay_probe::take();
-    let doc = PdfDocument::from_bytes(pdf).expect("parse");
-    for page in [0, 0, 1, 2] {
-        let spans = doc
-            .extract_spans_raw_with_default_layers(page)
-            .expect("spans");
-        assert!(spans.iter().any(|s| s.text.contains("Form line")), "page {page}");
+    let read = |doc: &PdfDocument, page| -> Vec<(String, Option<u32>)> {
+        doc.extract_spans_raw_with_default_layers(page)
+            .expect("spans")
+            .iter()
+            .map(|s| (s.text.clone(), s.mcid))
+            .collect()
+    };
+    let doc = PdfDocument::from_bytes(pdf.clone()).expect("parse");
+    let pages: Vec<_> = [0, 0, 1, 2].map(|page| (page, read(&doc, page))).to_vec();
+    assert!(crate::extractors::text::form_replay_probe::take() > 0);
+    for (page, spans) in pages {
+        let fresh = PdfDocument::from_bytes(pdf.clone()).expect("parse");
+        assert_eq!(spans, read(&fresh, page), "page {page}");
+        assert!(spans.iter().any(|(text, _)| text.contains("Form line")), "page {page}");
     }
-    assert_eq!(
-        crate::extractors::text::form_replay_probe::take(),
-        0,
-        "a form that closed its caller's sequence was replayed"
-    );
 }
 
 /// The pages of a document with a hidden layer, each drawing `contents`

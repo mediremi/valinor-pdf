@@ -561,3 +561,51 @@ fn deep_nesting_is_an_answer() {
         assert_eq!(pages(pdf(&objects)).unwrap().len(), 1);
     }
 }
+
+/// The text of a page that draws `content`, in a document with a layer `/L`
+/// that's hidden and a form `/X` that draws `form`.
+fn page_with_a_hidden_layer(content: &str, form: &str) -> String {
+    let resources = "/Resources << /Font << /F1 3 0 R >> /Properties << /L 6 0 R >> \
+                     /XObject << /X 7 0 R >> >>";
+    let mut objects = objects(&[content]);
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R \
+        /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"
+        .to_vec();
+    objects[3] =
+        format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {resources} >>").into_bytes();
+    objects.push(b"<< /Type /OCG /Name (Capa) >>".to_vec());
+    let form_entries = format!("/Subtype /Form /BBox [0 0 612 792] {resources}");
+    objects.push(stream(&form_entries, form.as_bytes()));
+    let pdf = pdf(&objects);
+    let page = trimmed(pdf.clone()).remove(0);
+    assert_eq!(trimmed(range(pdf, 1, 1).unwrap()), [page.as_str()]);
+    page
+}
+
+/// A part of the page that's in a layer ends where the form that starts it
+/// does, and not where a form within it says so.
+#[test]
+fn a_form_ends_only_the_marks_that_it_starts() {
+    let (uno, dos) = (text("uno"), text("dos"));
+    let page = page_with_a_hidden_layer(&format!("/X Do {uno}"), &format!("/OC /L BDC {dos}"));
+    assert_eq!(page, "uno");
+    let hidden = format!("/OC /L BDC /X Do {uno} EMC");
+    assert_eq!(page_with_a_hidden_layer(&hidden, &format!("EMC {dos}")), "");
+    let after = format!("/OC /L BDC /X Do EMC {uno}");
+    assert_eq!(page_with_a_hidden_layer(&after, &format!("EMC EMC {dos}")), "uno");
+}
+
+/// Content has no streams in it, so nothing after the word is one's data.
+#[test]
+fn a_stray_stream_in_a_page_takes_nothing() {
+    for stray in [
+        "<< >> stream",
+        "<< /Length 9 >>\nstream\n",
+        "[<< >>] stream",
+        "/A << >> stream",
+    ] {
+        let content = format!("{stray} {}", text("uno"));
+        assert_eq!(page_with_a_hidden_layer(&content, ""), "uno", "{stray}");
+        assert_eq!(page(&content), "uno", "{stray}");
+    }
+}
