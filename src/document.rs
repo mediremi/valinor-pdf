@@ -35336,8 +35336,8 @@ impl PdfDocument {
                 // of the caches below, so the next page that names it meets,
                 // and reports, the same failure.
                 let mut any_font_failed = false;
-                // The names this dictionary resolved, for Layer 4 below.
-                let mut resolved: Vec<String> = Vec::new();
+                // The names this dictionary resolved.
+                let mut resolved: HashSet<String> = HashSet::new();
 
                 for (name, font_obj) in &sorted_font_entries {
                     if let Some(font_ref) = font_obj.as_reference() {
@@ -35367,7 +35367,7 @@ impl PdfDocument {
                                 extractor.add_pending_font(name, font_ref)?;
                             },
                         }
-                        resolved.push((*name).clone());
+                        resolved.insert((*name).clone());
                     } else {
                         // Direct font object — parse without caching (no stable key)
                         all_from_cache = false;
@@ -35375,7 +35375,7 @@ impl PdfDocument {
                         match FontInfo::from_dict(font, self) {
                             Ok(font_info) => {
                                 extractor.add_font((*name).clone(), font_info);
-                                resolved.push((*name).clone());
+                                resolved.insert((*name).clone());
                             },
                             Err(e) => {
                                 log::error!(
@@ -35408,9 +35408,16 @@ impl PdfDocument {
                     return Ok(());
                 }
 
+                // Exactly the fonts this dictionary names, as resolved here:
+                // the enclosing scope's are another page's where the set is put
+                // back. Storing only the names that are new to the extractor
+                // would leave out a dictionary's own `/F1` whenever the scope it
+                // is loaded under also has an `/F1`.
+                let mut font_set = extractor.font_slots();
+                font_set.retain(|(name, _)| resolved.contains(name));
                 // Cache font set by both ObjectRef and fingerprint, shared:
                 // a hit puts it back without a copy of every name.
-                let font_set = Arc::new(extractor.font_slots());
+                let font_set = Arc::new(font_set);
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()
@@ -35422,9 +35429,7 @@ impl PdfDocument {
                         .insert(fp, Arc::clone(&font_set));
                 }
 
-                // Cache by font names for Layer 4. Store only the delta — fonts
-                // added by THIS load_fonts call — so that a cache hit never pollutes
-                // a different page's extractor with stale parent-page fonts.
+                // Cache by font names for Layer 4.
                 // The check covers ALL fonts (sorted by name) by their full
                 // identity digests, so a hit requires every font in the
                 // Resources dict to match, not just one. This prevents false
@@ -35435,16 +35440,6 @@ impl PdfDocument {
                     let Some(check) = self.font_set_check_digest(&sorted_font_entries, true) else {
                         return Ok(());
                     };
-                    // Exactly the fonts this dictionary names, as resolved here —
-                    // never the enclosing scope's. Storing only the names that
-                    // were new to the extractor dropped a dictionary's own `/F1`
-                    // whenever the scope it was loaded under also had an `/F1`,
-                    // and a later hit then left that name unresolved.
-                    let l4_set: Vec<(String, FontSlot)> = font_set
-                        .iter()
-                        .filter(|(k, _)| resolved.contains(k))
-                        .cloned()
-                        .collect();
                     let entries: Vec<(String, Object)> = sorted_font_entries
                         .iter()
                         .map(|(k, v)| ((*k).clone(), (*v).clone()))
@@ -35452,7 +35447,7 @@ impl PdfDocument {
                     self.font_name_set_cache.lock_or_recover().insert(
                         name_hash,
                         FontNameSet {
-                            fonts: Arc::new(l4_set),
+                            fonts: font_set,
                             skeleton_check: check,
                             entries: Arc::new(entries),
                             full_check: Arc::default(),

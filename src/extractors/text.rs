@@ -3096,6 +3096,13 @@ pub struct TextExtractor<'doc> {
     /// drawing resources give it, so a font that fails to load is reported
     /// against the dictionary that names it.
     resource_scope_form: Option<String>,
+    /// The resources that a form with some of its own is drawn with, for each
+    /// of the open ones, from the page's.
+    outer_resources: Vec<Option<Arc<Object>>>,
+    /// The fewest of `outer_resources` left when something was looked up: a
+    /// form that took something from what draws it says something else where
+    /// that's drawn with other resources.
+    outermost_used: usize,
     /// How many unreadable resources this extractor has met, so a form
     /// extracted around one is not cached for reuse by another page.
     resource_failures: u32,
@@ -3486,6 +3493,8 @@ impl<'doc> TextExtractor<'doc> {
             unresolved_fonts_reported: HashSet::new(),
             diagnostic_page: None,
             resource_scope_form: None,
+            outer_resources: Vec::new(),
+            outermost_used: usize::MAX,
             resource_failures: 0,
             strict_failure: None,
             text_before_tf_reported: false,
@@ -4382,14 +4391,22 @@ impl<'doc> TextExtractor<'doc> {
     /// even on a freshly-constructed extractor with no document attached (used
     /// by unit tests).
     fn resolve_bdc_properties(
-        &self,
+        &mut self,
         properties: &Object,
     ) -> Option<std::collections::HashMap<String, Object>> {
+        let resources = self.resources_of_properties(properties);
         crate::optional_content::resolve_bdc_properties(
             properties,
-            self.resources.as_deref(),
+            resources.as_deref(),
             self.document,
         )
+    }
+
+    fn resources_of_properties(&mut self, properties: &Object) -> Option<Arc<Object>> {
+        match properties {
+            Object::Name(name) => self.resources_with("Properties", name),
+            _ => self.resources.clone(),
+        }
     }
 
     /// Resolve a named color space from the /Resources /ColorSpace dictionary.
@@ -4776,6 +4793,7 @@ impl<'doc> TextExtractor<'doc> {
         // same name is the same font only in the same resources: a form's
         // fonts may give the name the page last selected to another font, and
         // the name selects that one there (ISO 32000-1:2008 §9.3.1, §7.8.3).
+        self.resources_with("Font", &font);
         let named = self.font_named(&font)?;
         let same_font = {
             let state = self.state_stack.current();
@@ -4953,6 +4971,40 @@ impl<'doc> TextExtractor<'doc> {
             self.font_named(name)?;
         }
         Ok(())
+    }
+
+    /// The resources with `name` in their `list`: the current ones, or else, as
+    /// other readers do, those of the nearest form that draws this one, or of
+    /// the page.
+    fn resources_with(&mut self, list: &str, name: &str) -> Option<Arc<Object>> {
+        let Some(doc) = self.document.filter(|_| !self.outer_resources.is_empty()) else {
+            return self.resources.clone();
+        };
+        let has_it = |resources: &Object| {
+            let entries = |resources: &Object| match resources.as_dict()?.get(list)? {
+                Object::Reference(list) => {
+                    let list = doc.load_object_shared(*list).ok()?;
+                    Some(list.as_dict()?.contains_key(name))
+                },
+                list => Some(list.as_dict()?.contains_key(name)),
+            };
+            let has_it = match resources {
+                Object::Reference(resources) => entries(&*doc.load_object_shared(*resources).ok()?),
+                resources => entries(resources),
+            };
+            has_it.filter(|has_it| *has_it)
+        };
+        let has_it = |resources: &Object| has_it(resources).is_some();
+        if self.resources.as_deref().is_some_and(has_it) {
+            return self.resources.clone();
+        }
+        let mut outer = self.outer_resources.iter();
+        let place = outer.rposition(|outer| outer.as_deref().is_some_and(has_it));
+        self.outermost_used = self.outermost_used.min(place.unwrap_or(0));
+        match place {
+            Some(place) => self.outer_resources[place].clone(),
+            None => self.resources.clone(),
+        }
     }
 
     /// The font `name` selects: a built one, or one named and not yet built,
@@ -10212,7 +10264,8 @@ impl<'doc> TextExtractor<'doc> {
                 // parameter the dictionary names. Text reads only its font
                 // (`/Font [font size]` is `Tf`); the stroke parameters, the
                 // dash and the rest change no text, so they are not read.
-                let font = match (self.document, self.resources.as_deref()) {
+                let resources = self.resources_with("ExtGState", &dict_name);
+                let font = match (self.document, resources.as_deref()) {
                     (Some(doc), Some(resources)) => {
                         crate::content::ext_gstate::ext_gstate_dict(resources, &dict_name, doc)
                             .and_then(|d| {
@@ -10448,9 +10501,10 @@ impl<'doc> TextExtractor<'doc> {
                     // artwork whether it is on or off.
                     if tag == "OC" {
                         use crate::optional_content::PageElement;
+                        let resources = self.resources_of_properties(&properties);
                         let layer = self.known_layers.layer(
                             &properties,
-                            self.resources.as_deref(),
+                            resources.as_deref(),
                             self.document,
                             &self.excluded_layers,
                         );
@@ -10859,9 +10913,8 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Cache miss — resolve the full chain once and populate cache
-        let resources = match &self.resources {
-            Some(res) => res.clone(),
-            None => return Ok(None),
+        let Some(resources) = self.resources_with("XObject", name) else {
+            return Ok(None);
         };
 
         let doc = match self.document {
@@ -10873,7 +10926,7 @@ impl<'doc> TextExtractor<'doc> {
         // (shared from the object cache), not copying them.
         let resources_obj = match resources.as_reference() {
             Some(res_ref) => doc.load_object_shared(res_ref)?,
-            None => resources,
+            None => Arc::clone(&resources),
         };
 
         let resources_dict = match resources_obj.as_dict() {
@@ -10898,6 +10951,16 @@ impl<'doc> TextExtractor<'doc> {
             Some(d) => d,
             None => return Ok(None),
         };
+
+        let is_own = self
+            .resources
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, &resources));
+        if !is_own {
+            let of = xobject_dict.get(name).and_then(Object::as_reference);
+            self.cached_xobject_refs.insert(name.to_string(), of);
+            return Ok(of);
+        }
 
         // Populate the entire cache for this resources context
         #[expect(
@@ -12378,14 +12441,12 @@ impl<'doc> TextExtractor<'doc> {
                 let has_own_resources = own_resources.is_some();
 
                 let saved_fonts;
-                let saved_resources;
                 let saved_xobj_cache;
                 let mut saved_form_scope = None;
 
                 if let Some(xobj_res) = own_resources {
                     self.begin_form_fonts();
                     saved_fonts = true;
-                    saved_resources = self.resources.clone();
                     saved_xobj_cache = Some(std::mem::take(&mut self.cached_xobject_refs));
                     saved_form_scope = Some(self.resource_scope_form.replace(name.to_string()));
 
@@ -12408,13 +12469,12 @@ impl<'doc> TextExtractor<'doc> {
                         );
                     }
 
-                    self.resources = Some(xobj_res);
+                    self.outer_resources.push(self.resources.replace(xobj_res));
                     self.color_space_plans.clear();
                     self.ext_gstate_font_names.clear();
                     self.device_cmyk_transform = None;
                 } else {
                     saved_fonts = false;
-                    saved_resources = None;
                     saved_xobj_cache = None;
                 }
 
@@ -12426,6 +12486,7 @@ impl<'doc> TextExtractor<'doc> {
                 let bdc_at_entry = self.next_bdc_seq;
                 // Under filters, a form is recorded only when its walk raises
                 // no warning, as a replay re-raises none.
+                let outermost_before = std::mem::replace(&mut self.outermost_used, usize::MAX);
                 let mc_floor_before =
                     std::mem::replace(&mut self.form_mc_floor, self.marked_content_stack.len());
                 let hid_before = std::mem::replace(&mut self.form_hid_outside_bbox, false);
@@ -12627,7 +12688,8 @@ impl<'doc> TextExtractor<'doc> {
                 // different CTMs produce different cache entries and therefore cannot
                 // pollute each other (this was the root cause of issue B1).
                 //
-                // We still require `has_own_resources` so that font lookups are
+                // We still require `has_own_resources`, and that it took nothing
+                // from those of what draws it, so that font lookups are
                 // self-contained; XObjects that inherit page-level fonts would
                 // produce spans whose glyph mappings depend on caller context.
                 // A form that met an unreadable resource is not cached: another page
@@ -12641,7 +12703,10 @@ impl<'doc> TextExtractor<'doc> {
                 let recordable_under_filters = !has_filters
                     || (!hid
                         && crate::extractors::warnings::warnings_raised() == warnings_at_entry);
+                let is_whole = self.outermost_used >= self.outer_resources.len();
+                self.outermost_used = self.outermost_used.min(outermost_before);
                 if has_own_resources
+                    && is_whole
                     && self.extract_spans
                     && recordable_under_filters
                     && self.resource_failures == failures_before_form
@@ -12706,8 +12771,8 @@ impl<'doc> TextExtractor<'doc> {
                 self.saved_fonts
                     .retain(|(level, _)| *level <= depth_before_form);
                 self.cached_current_font = font_before_form;
-                if let Some(res) = saved_resources {
-                    self.resources = Some(res);
+                if saved_fonts {
+                    self.resources = self.outer_resources.pop().flatten();
                     self.color_space_plans.clear();
                     self.ext_gstate_font_names.clear();
                     self.device_cmyk_transform = None;

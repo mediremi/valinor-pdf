@@ -609,3 +609,66 @@ fn a_stray_stream_in_a_page_takes_nothing() {
         assert_eq!(page(&content), "uno", "{stray}");
     }
 }
+
+/// Pages that draw the same form, whose own resources are `own`, with one of
+/// two fonts under the same name: `a` is as it is or an `x`.
+fn pages_with_a_form(fonts: &str, own: &str, content: &str) -> Vec<String> {
+    let mut objects = objects(&vec!["/X Do"; fonts.len()]);
+    let first = objects.len() + 1;
+    for (i, font) in fonts.chars().enumerate() {
+        let font = if font == 'a' { 3 } else { first };
+        objects[3 + 2 * i] = format!(
+            "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 {font} 0 R \
+             >> /XObject << /X {} 0 R /Y {} 0 R >> /Properties << /P {} 0 R >> >> >>",
+            5 + 2 * i,
+            first + 1,
+            first + 2,
+            first + 3,
+        )
+        .into_bytes();
+    }
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+    objects[0] = format!(
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{0} 0 R] /D << /OFF [{0} 0 R] >> \
+         >> >>",
+        first + 3
+    )
+    .into_bytes();
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [97 /x] >> \
+          >>"
+        .to_vec(),
+    );
+    let own = own.replace("OTHER", &format!("{first} 0 R"));
+    objects.push(stream(&format!("{form} {own}"), content.as_bytes()));
+    objects.push(stream(form, text("a").as_bytes()));
+    objects.push(b"<< /Type /OCG /Name (oculta) >>".to_vec());
+    let read = pages(pdf(&objects)).unwrap();
+    read.iter().map(|page| page.trim().to_string()).collect()
+}
+
+/// A form can use what its page names, though it has resources of its own, and
+/// another page that draws it can name something else.
+#[test]
+fn a_form_uses_the_fonts_of_the_page_that_draws_it() {
+    let owns = [
+        "",
+        "/Resources << >>",
+        "/Resources << /ProcSet [/PDF] >>",
+        "/Resources << /Font << >> >>",
+        "/Resources << /Font << /F9 OTHER >> >>",
+    ];
+    for own in owns {
+        for fonts in ["aabba", "bbaab", "ab", "ba", "aaaa"] {
+            let wanted: Vec<String> = fonts
+                .chars()
+                .map(|f| f.to_string().replace('b', "x"))
+                .collect();
+            for content in [&*text("a"), "/Y Do"] {
+                assert_eq!(pages_with_a_form(fonts, own, content), wanted, "{own} {content}");
+            }
+        }
+        let hidden = format!("/OC /P BDC {} EMC", text("a"));
+        assert_eq!(pages_with_a_form("aab", own, &hidden), ["", "", ""], "{own}");
+    }
+}
