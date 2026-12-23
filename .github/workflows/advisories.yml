@@ -37,7 +37,7 @@ jobs:
 
   zizmor:
     name: zizmor
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
 
     permissions:
@@ -62,7 +62,7 @@ jobs:
   # GitHub runs. After changing a `uses:`, run `gh actions-lock`.
   lockfile:
     name: Lockfile of the actions
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
 
     permissions:
