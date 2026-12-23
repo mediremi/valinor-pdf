@@ -10846,29 +10846,11 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
-    /// How deep a chain of `Do` invocations is followed.
-    ///
-    /// ISO 32000-1:2008 sets **no** limit here. §8.10.1 permits a form
-    /// XObject's content stream to invoke other form XObjects, and Annex C's
-    /// Table C.1 — which does enumerate architectural limits — lists no nesting
-    /// bound for XObjects. So this is our guard, not the standard's, and its
-    /// value is ours to justify.
-    ///
-    /// It was 10, which lost text a reference implementation recovers: a chain
-    /// `X0 → … → X40` with a `Tj` at the bottom extracts at every depth in
-    /// MuPDF and stopped extracting here at exactly 11. Ten was also
-    /// the outlier among this crate's own caps on structurally similar
-    /// traversals — `MAX_PARSE_DEPTH`, `MAX_SMASK_DEPTH` and
-    /// `MAX_DETECTION_RECURSION` are all 32, and `document.rs` uses 50 and 100.
-    ///
-    /// Thirty-two, not unbounded, because the depth cap is not the only thing
-    /// standing between a hostile file and the stack — and not the first thing
-    /// either. `processed_xobjects` already refuses to re-enter the same
-    /// (XObject, CTM) pair, which breaks a plain cycle outright, and
-    /// `MAX_XOBJECT_DECODES` bounds total work at 500 however the graph is
-    /// shaped. This bounds the one case those two do not: a cycle that varies
-    /// its CTM at every level, so each re-entry looks new.
-    const MAX_XOBJECT_DEPTH: u32 = 32;
+    /// How deep forms draw each other at most, which is as deep as Poppler
+    /// draws them. One that draws itself is stopped before, unless it moves
+    /// each time, and [`Self::MAX_XOBJECT_DECODES`] limits what all of them
+    /// take.
+    const MAX_XOBJECT_DEPTH: u32 = 100;
 
     const MAX_XOBJECT_DECODES: u32 = 500;
 
@@ -12242,45 +12224,6 @@ impl<'doc> TextExtractor<'doc> {
                 let form_page_element = layer.and_then(|layer| layer.page_element);
                 // Form XObject - extract text from it
                 log::debug!("Processing Form XObject: {}", name);
-
-                // Pre-decode resource check: if the XObject's own /Resources has
-                // neither /Font nor /XObject entries, it cannot render text directly
-                // and cannot invoke nested XObjects. Skip it without decoding the
-                // stream, which avoids expensive FlateDecode decompression.
-                if let Some(xobj_resources) = xobject_dict.get("Resources") {
-                    // Read where it is, shared from the object cache.
-                    let loaded_res;
-                    let xobj_res: Option<&Object> = match xobj_resources.as_reference() {
-                        Some(res_ref) => {
-                            loaded_res = doc.load_object_shared(res_ref).ok();
-                            loaded_res.as_deref()
-                        },
-                        None => Some(xobj_resources),
-                    };
-
-                    if let Some(res_obj) = xobj_res {
-                        if let Some(res_dict) = res_obj.as_dict() {
-                            let has_font = res_dict.contains_key("Font");
-                            let has_xobject = res_dict.contains_key("XObject");
-                            if !has_font && !has_xobject {
-                                log::debug!(
-                                    "Skipping Form XObject '{}': no Font/XObject in Resources",
-                                    name
-                                );
-                                doc.xobject_text_free_cache
-                                    .lock_or_reset()
-                                    .insert(xobject_ref);
-                                return Ok(());
-                            }
-                        }
-                    }
-                } else {
-                    // No Resources at all — XObject inherits page-level fonts but
-                    // still must be decoded to check for text operators. However,
-                    // Form XObjects that are pure graphics often omit Resources
-                    // entirely when they have no font/xobject needs. Check if the
-                    // page has any active fonts; if not, skip.
-                }
 
                 // Decode the stream — check cache first to avoid repeated FlateDecode.
                 self.xobject_decode_count += 1;
