@@ -600,7 +600,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "valinor-pdf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "brotli-decompressor",
