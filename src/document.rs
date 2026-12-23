@@ -33889,11 +33889,10 @@ impl PdfDocument {
         use crate::extractors::paths::FillRule;
         use crate::layout::Color;
 
-        let xobject_ref =
-            match extractor.resolve_xobject_ref(name, |ref_obj| self.load_object(ref_obj)) {
-                Some(r) => r,
-                None => return Ok(()),
-            };
+        let xobject_ref = match extractor.resolve_xobject_ref(self, name) {
+            Some(r) => r,
+            None => return Ok(()),
+        };
 
         // Cycle detection
         if !extractor.can_process_xobject(xobject_ref) {

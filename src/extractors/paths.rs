@@ -114,7 +114,6 @@ impl<T> ResourceResults<T> {
 /// XObject-name cache and what its names resolved to.
 pub(crate) type SavedResourceScope = (
     Option<std::sync::Arc<crate::object::Object>>,
-    Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
     ScopeResults<crate::extractors::text_color::ColorSpacePlan>,
     ScopeResults<crate::content::ext_gstate::ExtGStateParams>,
     u32,
@@ -301,8 +300,6 @@ pub struct PathExtractor {
     processed_xobjects: std::collections::HashSet<(crate::object::ObjectRef, [i32; 6])>,
     /// Maximum XObject nesting depth (prevent stack overflow)
     max_xobject_depth: usize,
-    /// Cached XObject name → ObjectRef mapping, built on first lookup.
-    cached_xobject_dict: Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
     /// Stack of active Optional Content Group (PDF "layer") names. Each
     /// `BDC`/`BMC` operator (any tag) pushes one entry and each `EMC` pops
     /// one, so the depth tracks the marked-content nesting precisely
@@ -377,7 +374,6 @@ impl PathExtractor {
             xobject_processing_stack: Vec::new(),
             processed_xobjects: std::collections::HashSet::new(),
             max_xobject_depth: 100,
-            cached_xobject_dict: None,
             oc_layer_stack: Vec::new(),
             clip: None,
             clip_stack: Vec::new(),
@@ -528,10 +524,8 @@ impl PathExtractor {
     }
 
     /// Swap in a new resource scope for `Do` name lookups and return the
-    /// previous (resources, cached_dict) pair so the caller can restore it
-    /// after descending into a nested Form XObject. Clears the name→ref
-    /// cache so the next `resolve_xobject_ref` call rebuilds it against the
-    /// new scope.
+    /// previous one so the caller can restore it after descending into a
+    /// nested Form XObject.
     ///
     /// Needed because Form XObjects that carry their own /Resources define a
     /// fresh XObject name scope — without swapping, nested `/Name Do`
@@ -543,21 +537,19 @@ impl PathExtractor {
         new_resources: Option<std::sync::Arc<crate::object::Object>>,
     ) -> SavedResourceScope {
         let prev_resources = std::mem::replace(&mut self.resources, new_resources);
-        let prev_cache = self.cached_xobject_dict.take();
         // A name means another colour space in another scope.
         let prev_plans = self.color_space_plans.take_scope();
         let prev_gstates = self.ext_gstates.take_scope();
         let prev_reads = std::mem::take(&mut self.ext_gstate_reads);
-        (prev_resources, prev_cache, prev_plans, prev_gstates, prev_reads)
+        (prev_resources, prev_plans, prev_gstates, prev_reads)
     }
 
     /// Restore a scope previously returned by [`swap_resources`].
     pub(crate) fn restore_resources(&mut self, saved: SavedResourceScope) {
         self.resources = saved.0;
-        self.cached_xobject_dict = saved.1;
-        self.color_space_plans.restore_scope(saved.2);
-        self.ext_gstates.restore_scope(saved.3);
-        self.ext_gstate_reads = saved.4;
+        self.color_space_plans.restore_scope(saved.1);
+        self.ext_gstates.restore_scope(saved.2);
+        self.ext_gstate_reads = saved.3;
     }
 
     /// Pass `read` the entry `name` of resource category `category`
@@ -575,8 +567,10 @@ impl PathExtractor {
         let loaded_resources;
         let resources = match self.resources.as_deref() {
             Some(r) if r.as_reference().is_some() => {
-                loaded_resources = r.as_reference().and_then(|r| doc.load_object(r).ok());
-                loaded_resources.as_ref()
+                loaded_resources = r
+                    .as_reference()
+                    .and_then(|r| doc.load_object_shared(r).ok());
+                loaded_resources.as_deref()
             },
             other => other,
         };
@@ -593,8 +587,8 @@ impl PathExtractor {
                     if let std::collections::hash_map::Entry::Vacant(slot) =
                         self.indirect_categories.entry(r)
                     {
-                        if let Ok(loaded) = doc.load_object(r) {
-                            slot.insert(std::sync::Arc::new(loaded));
+                        if let Ok(loaded) = doc.load_object_shared(r) {
+                            slot.insert(loaded);
                         }
                     }
                     indirect = self.indirect_categories.get(&r).cloned();
@@ -607,47 +601,13 @@ impl PathExtractor {
         read(entries.and_then(|e| e.as_dict()).and_then(|d| d.get(name)))
     }
 
-    /// Resolve an XObject name to its ObjectRef, caching the XObject dict on first call.
-    pub(crate) fn resolve_xobject_ref<F>(
+    /// The object that an XObject's name refers to.
+    pub(crate) fn resolve_xobject_ref(
         &mut self,
+        doc: &crate::document::PdfDocument,
         name: &str,
-        mut load_object: F,
-    ) -> Option<crate::object::ObjectRef>
-    where
-        F: FnMut(crate::object::ObjectRef) -> crate::error::Result<crate::object::Object>,
-    {
-        // Build cache on first call
-        if self.cached_xobject_dict.is_none() {
-            let mut map = std::collections::HashMap::new();
-
-            let resources = self.resources.as_deref()?;
-            let resolved_resources = if let Some(ref_obj) = resources.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                resources.clone()
-            };
-            let resources_dict = resolved_resources.as_dict()?;
-            let xobject_obj = resources_dict.get("XObject")?;
-            let resolved_xobject_obj = if let Some(ref_obj) = xobject_obj.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                xobject_obj.clone()
-            };
-            if let Some(xobject_dict) = resolved_xobject_obj.as_dict() {
-                #[expect(
-                    clippy::iter_over_hash_type,
-                    reason = "each entry is inserted into a map under its own name"
-                )]
-                for (key, val) in xobject_dict.iter() {
-                    if let Some(obj_ref) = val.as_reference() {
-                        map.insert(key.clone(), obj_ref);
-                    }
-                }
-            }
-            self.cached_xobject_dict = Some(map);
-        }
-
-        self.cached_xobject_dict.as_ref()?.get(name).copied()
+    ) -> Option<crate::object::ObjectRef> {
+        self.with_resource_entry(doc, "XObject", name, |entry| entry?.as_reference())
     }
 
     /// Compute a rounded fingerprint of the current CTM for dedup purposes.

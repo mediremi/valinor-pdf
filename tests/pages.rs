@@ -857,6 +857,32 @@ fn a_name_that_a_deep_form_lacks_costs_little() {
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
 
+/// Forms can share a long list, which isn't gone through for each of them.
+#[test]
+fn a_long_list_that_forms_share_costs_little() {
+    let forms = 400;
+    let drawn: String = (0..forms).map(|i| format!("/Y{i} Do ")).collect();
+    let mut objects = objects(&[&(drawn + &text("uno"))]);
+    let names: String = (0..forms)
+        .map(|i| format!("/Y{i} {} 0 R ", 7 + i))
+        .collect();
+    objects[3] = format!(
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources \
+         << /Font << /F1 3 0 R >> /XObject << {names} >> >> >>"
+    )
+    .into_bytes();
+    let shared: String = (0..50_000).map(|i| format!("/X{i} 3 0 R ")).collect();
+    objects.push(format!("<< {shared} >>").into_bytes());
+    for _ in 0..forms {
+        let form = "/Subtype /Form /BBox [0 0 9 9] /Resources << /XObject 6 0 R >>";
+        objects.push(stream(form, b"0 0 9 9 re f /X1 Do"));
+    }
+    let whole = pdf(&objects);
+    let start = std::time::Instant::now();
+    assert_eq!(trimmed(whole), ["uno"]);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 /// A name that stands for nothing is the same as one that isn't there.
 #[test]
 fn a_form_uses_what_its_page_has_for_a_name_of_nothing() {
