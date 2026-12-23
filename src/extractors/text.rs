@@ -4139,8 +4139,14 @@ impl<'doc> TextExtractor<'doc> {
         let axes = if span.wmode == 0 { axes } else { None };
         // White space lays down no ink a clip could hide: it is never
         // judged, and the line and block breaks it carries stay.
-        span.clipped =
-            !span.text.trim().is_empty() && self.is_clipped(&run_extent(&span.bbox, axes));
+        let extent = run_extent(&span.bbox, axes);
+        let mut shown = span.text.trim().chars();
+        span.clipped = match (shown.next(), shown.next()) {
+            (None, _) => false,
+            (Some(_), second) => {
+                self.is_clipped(&extent) && !self.is_clipped_to_ink(&extent, second.is_none())
+            },
+        };
         if let Some(role) = self.pagination_role_by_position(&span) {
             span.artifact_type = Some(ArtifactType::Pagination(role));
         }
@@ -10879,6 +10885,26 @@ impl<'doc> TextExtractor<'doc> {
         }
         let visible: f32 = region.iter().filter_map(overlap).sum();
         visible < CLIP_VISIBLE_SHARE * area
+    }
+
+    /// Whether a clip was cut to the ink of a mark whose box is `bbox`: it
+    /// lies inside the box, and is all of a glyph's (`alone`) or most of a
+    /// run's length. Some producers clip each glyph that way, and a full
+    /// stop's ink is too small a part of its box for [`Self::is_clipped`].
+    fn is_clipped_to_ink(&self, bbox: &Rect, alone: bool) -> bool {
+        let Some(region) = &self.state_stack.current().text_clip else {
+            return false;
+        };
+        let t = CLIP_EDGE_TOLERANCE;
+        region.iter().any(|r| {
+            r.width > 0.0
+                && r.height > 0.0
+                && r.x >= bbox.x - t
+                && r.y >= bbox.y - t
+                && r.x + r.width <= bbox.x + bbox.width + t
+                && r.y + r.height <= bbox.y + bbox.height + t
+                && (alone || r.width >= bbox.width / 2.0)
+        })
     }
 
     /// Leave out the text a clip hides, unless the document's read options

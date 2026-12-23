@@ -95,3 +95,20 @@ fn a_programs_encoding_is_the_base_of_a_fonts_differences() {
     let encoding = "/Encoding << /Type /Encoding /Differences [2 /p] >>";
     assert_eq!(words(with_program(codes, encoding, &program)), "opale");
 }
+
+/// Some programs clip each glyph to its own ink, which is a small part of
+/// the box of a full stop.
+#[test]
+fn a_glyph_that_is_clipped_to_its_ink_is_read() {
+    let glyph = |x: f32, clip: &str, text: &str| {
+        format!("q {clip} re W n BT /F1 60 Tf 1 0 0 1 {x} 700 Tm ({text}) Tj ET Q ")
+    };
+    let page = |clip: &str| {
+        let content = glyph(100.0, "100 700 33 33", "o") + &glyph(133.4, clip, ".");
+        words(pdf(&objects(&[&content])))
+    };
+    assert_eq!(page("138 700 5 5"), "o.");
+    // Outside its clip, or with nothing left of it
+    assert_eq!(page("300 700 5 5"), "o");
+    assert_eq!(page("138 700 0 0"), "o");
+}
