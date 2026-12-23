@@ -22,6 +22,9 @@ const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() -> ExitCode {
     // A panic's message could quote the document
+    // Its buffer is made here, as it can't be while the program ends for having
+    // too much memory
+    let mut stdout = std::io::stdout();
     std::panic::set_hook(Box::new(|_| {}));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,7 +47,7 @@ fn main() -> ExitCode {
         .spawn(move || work(pdf))
         .map(|thread| thread.join());
     match result {
-        Ok(Ok(Ok(output))) => match std::io::stdout().write_all(&output) {
+        Ok(Ok(Ok(output))) => match stdout.write_all(&output) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(UNREADABLE),
         },

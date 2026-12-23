@@ -1,27 +1,29 @@
 //! Stops the program when it has too much memory, as macOS can't limit it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Reading a document of a thousand pages takes less than a tenth of this.
 const MAX_BYTES: usize = 1024 * 1024 * 1024;
 
-const OUT_OF_MEMORY: i32 = 5;
+const OVER_A_LIMIT: i32 = 5;
 
 struct Limited;
 
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
 
+/// Ending the program can take a little memory, which mustn't end it again.
+static IS_ENDING: AtomicBool = AtomicBool::new(false);
+
 #[global_allocator]
 static ALLOCATOR: Limited = Limited;
 
 fn take(bytes: usize) {
-    if IN_USE
+    let in_use = IN_USE
         .fetch_add(bytes, Ordering::Relaxed)
-        .saturating_add(bytes)
-        > MAX_BYTES
-    {
-        std::process::exit(OUT_OF_MEMORY);
+        .saturating_add(bytes);
+    if in_use > MAX_BYTES && !IS_ENDING.swap(true, Ordering::Relaxed) {
+        std::process::exit(OVER_A_LIMIT);
     }
 }
 
